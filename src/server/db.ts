@@ -67,7 +67,12 @@ CREATE TABLE IF NOT EXISTS leads (id TEXT PRIMARY KEY, workspace_id TEXT NOT NUL
 CREATE INDEX IF NOT EXISTS leads_ws ON leads(workspace_id, status, updated_at DESC);
 CREATE TABLE IF NOT EXISTS held_orders (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, page_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE, variant TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('test','duplicate')), idem TEXT NOT NULL UNIQUE, payload TEXT NOT NULL, country TEXT NOT NULL, match TEXT NOT NULL, attribution TEXT NOT NULL, dedupe TEXT, created_at INTEGER NOT NULL);
 `);
-// SQLite cannot widen a CHECK in place, so the table is rebuilt once; foreign keys stay off so sessions survive.
+addColumn('image_cache', 'url480', 'TEXT');
+addColumn('image_cache', 'bytes480', 'INTEGER');
+addColumn('image_cache', 'width', 'INTEGER');
+addColumn('image_cache', 'height', 'INTEGER');
+// Copies made before the phone size existed are made again, once.
+run(`UPDATE image_cache SET status='pending', attempts=0, next_at=0 WHERE status='done' AND url480 IS NULL`);
 if (!(get(`SELECT sql FROM sqlite_master WHERE type='table' AND name='users'`)!.sql as string).includes('publisher')) {
   db.exec(`PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE;
 CREATE TABLE users_new (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id), email TEXT NOT NULL UNIQUE, pass TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('owner','publisher','editor','viewer')), created_at INTEGER NOT NULL);

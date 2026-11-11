@@ -8,7 +8,7 @@ import { phoneForMatching } from '../shared/phone-rules.ts';
 import type { OmsOrderCreated, OmsOrderInput } from '../shared/oms-types.ts';
 import type { PublicPixel } from './render/page.ts';
 import { GOOGLE_EVENT, SNAP_EVENT, TIKTOK_EVENT } from '../shared/pixel-events.ts';
-import { drainImages } from './images.ts';
+import { compressNow, drainImages } from './images.ts';
 
 // ── page HTML cache ─────────────────────────────────────────────────────
 export const pageCache = new Map<string, { html: string; etag: string; at: number }>();

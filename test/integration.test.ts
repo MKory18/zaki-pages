@@ -448,6 +448,22 @@ test('roles: an editor drafts, a publisher publishes, only the owner holds code'
   assert.equal(await as('publisher@x.co', '/code?scope=store', 'GET'), 403);
 });
 
+test('publishing compresses every picture to a phone and a large copy, and cuts the fonts to the page', async () => {
+  const c = await j(await admin('/pages', { method: 'POST', body: JSON.stringify({ name: 'خفيفة', slug: 'light-page', productId: 'prod-honey', structure: 'offer-first', design: 'cod-clean' }) }));
+  assert.equal((await admin(`/pages/${c.id}/publish`, { method: 'POST' })).status, 200);
+  const html = await (await fetch(`${BASE}/lp/light-page`)).text();
+  assert.match(html, /<img[^>]+src="\/m\/[\w-]+\.webp" srcset="\/m\/[\w-]+\.webp 480w, \/m\/[\w-]+\.webp 800w"[^>]+width="\d+" height="\d+"/);
+  assert.ok(!html.includes('/a/f/'), 'a full font file is still referenced');
+  const font = /url\((\/a\/fs\/[\w]+\.woff2)\)/.exec(html)![1];
+  const r = await fetch(BASE + font);
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get('cache-control') ?? '', /immutable/);
+  assert.ok((await r.arrayBuffer()).byteLength < 12 * 1024);
+  const w = await j(await admin(`/pages/${c.id}/weight`));
+  assert.ok(w.total > 0 && w.total <= w.budget, JSON.stringify(w));
+  assert.ok(w.parts.hero > 0 && w.parts.hero <= 29 * 1024, JSON.stringify(w.parts));
+});
+
 test('audit log cannot be edited', async () => {
   const { DatabaseSync } = await import('node:sqlite');
   const d = new DatabaseSync(join(dir, 'zaki-pages.db'));

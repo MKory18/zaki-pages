@@ -9,6 +9,7 @@ import { checkPreview, encrypt, hmac, safeEqual, sha256 } from './secrets.ts';
 import { oms, OmsDown, OmsRejected } from './oms.ts';
 import { handleOmsEvent, pageCache, parseStored, pixelsForPage, placeOrder } from './services.ts';
 import { localizeImages } from './images.ts';
+import { subsetFontsIn } from './fonts-subset.ts';
 import { renderPage } from './render/page.ts';
 import { isValidPhone, phoneError, phoneForMatching } from '../shared/phone-rules.ts';
 import type { PageContent } from '../shared/sections.ts';
@@ -35,6 +36,12 @@ export const CUSTOM_CODE_CSP = [
 export function customCodeFor(page: Row): { head: string; foot: string } {
   const w = get('SELECT code_head, code_foot FROM workspaces WHERE id=?', page.workspace_id)!;
   return { head: w.code_head, foot: `${w.code_foot}${page.custom_code ?? ''}` };
+}
+
+/** The public page as visitors get it: compressed pictures and fonts cut to the page's letters. */
+export async function finishPublic(html: string): Promise<string> {
+  const withImages = localizeImages(html);
+  try { return await subsetFontsIn(withImages); } catch { return withImages; }
 }
 
 export function clientIp(c: Context): string {
@@ -96,6 +103,13 @@ function chooseVariant(c: Context, page: Row): { variant: 'a' | 'b'; content: Pa
   return { variant, content: variant === 'b' ? parseStored(exp.content) : base, expId: exp.id };
 }
 
+/** The live page's HTML before pictures and fonts are swapped: one builder for visitors, publishing and the weight meter. */
+export async function buildPublicHtml(page: Row, content: PageContent, canonical = `${config.publicBase}/lp/${page.slug}`, known: { product?: Awaited<ReturnType<typeof oms.product>>; customCode?: { head: string; foot: string } } = {}): Promise<string> {
+  const product = known.product !== undefined ? known.product : page.product_id ? await oms.product(page.product_id).catch(() => null) : null;
+  const geo = product ? await oms.geo(product.country).catch(() => null) : null;
+  return renderPage({ mode: 'public', page: page as any, variant: 'a', content, product, geo, brand: brandOf(page.workspace_id), catalog: catalogFor(page.workspace_id, page.id), pixels: pixelsForPage(page.workspace_id, page.id), canonical, islandSrc: `/a/${manifest.lp}`, customCode: known.customCode ?? customCodeFor(page) });
+}
+
 async function servePage(c: Context, page: Row, canonical: string) {
   const previewToken = c.req.query('p');
   const isPreview = !!previewToken && checkPreview(page.id, previewToken);
@@ -124,8 +138,7 @@ async function servePage(c: Context, page: Row, canonical: string) {
   const key = `${page.id}:${variant}:${canonical}`;
   let hit = pageCache.get(key);
   if (!hit || Date.now() - hit.at > 30_000) {
-    const geo = product ? await oms.geo(product.country) : null;
-    const html = localizeImages(renderPage({ mode: 'public', page: page as any, variant, content, product, geo, brand: brandOf(page.workspace_id), catalog: catalogFor(page.workspace_id, page.id), pixels: pixelsForPage(page.workspace_id, page.id), canonical, islandSrc: `/a/${manifest.lp}`, customCode }));
+    const html = await finishPublic(await buildPublicHtml(page, content, canonical, { product, customCode }));
     hit = { html, etag: `"${createHash('sha1').update(html).digest('hex').slice(0, 20)}"`, at: Date.now() };
     pageCache.set(key, hit);
   }

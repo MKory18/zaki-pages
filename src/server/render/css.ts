@@ -1,19 +1,20 @@
 import type { SectionType, Theme } from '../../shared/sections.ts';
 import { RICH_COLORS } from '../../shared/rich-text.ts';
+import { FONTS } from '../../shared/fonts.ts';
 
 const BASE = `*,*::before,*::after{box-sizing:border-box}html{-webkit-text-size-adjust:100%;scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font);font-size:16px;line-height:1.7;-webkit-font-smoothing:antialiased}img{max-width:100%;height:auto;display:block}h1,h2,h3,p{margin:0}button,input,select,textarea{font:inherit;color:inherit}a{color:inherit}
 .s{padding-block:var(--look-pad,clamp(28px,6vw,56px));padding-inline:16px;color:var(--look-text,inherit);font-size:var(--look-scale,1em);text-align:var(--look-align,start)}.w{margin-inline:auto;width:min(100%,var(--look-w,44rem))}
-.h2{font-family:var(--hfont);font-size:clamp(23px,5.4vw,34px);line-height:1.3;font-weight:800;margin-block-end:clamp(14px,3vw,24px);color:var(--look-h,var(--text));text-wrap:balance;text-align:center}
+.h2{font-family:var(--hfont);font-size:calc(clamp(23px,5.4vw,34px)*var(--hs,1));line-height:1.3;font-weight:800;margin-block-end:clamp(14px,3vw,24px);color:var(--look-h,var(--text));text-wrap:balance;text-align:center}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:54px;padding:12px 28px;border:0;border-radius:var(--rb);background:var(--look-btn-bg,var(--accent));color:var(--look-btn-fg,var(--accent-text));font-weight:800;font-size:18px;text-decoration:none;cursor:pointer;transition:transform .15s,background .15s,box-shadow .15s;box-shadow:0 8px 20px -10px var(--accent)}.btn:hover{background:var(--look-btn-bg,var(--accent-dark))}.btn:active{transform:scale(.98)}.btn[disabled]{opacity:.65;cursor:progress}.btn.wide{width:100%}
 .ph{border:2px dashed var(--line);border-radius:var(--r);padding:26px 16px;text-align:center;color:var(--muted);background:var(--tint);font-size:14px}
 b,strong{font-weight:800}mark{background:var(--tint);color:inherit;padding-inline:.2em;border-radius:4px}[data-s=xl]{font-size:1.4em}[data-s=l]{font-size:1.18em}[data-s=s]{font-size:.9em}[data-s=xs]{font-size:.8em}[data-c=a]{color:var(--accent-ink)}${Object.entries(RICH_COLORS).map(([k, v]) => `[data-c="${k}"]{color:${v}}`).join('')}
-[data-f=cairo]{font-family:'Cairo'}[data-f=tajawal]{font-family:'Tajawal'}[data-f=almarai]{font-family:'Almarai'}[data-f=plex]{font-family:'Plex Arabic'}[data-f=messiri]{font-family:'El Messiri'}
+${FONTS.filter((f) => f.family).map((f) => `[data-f=${f.key}]{font-family:'${f.family}'}`).join('')}
 .price{display:inline-flex;align-items:baseline;gap:10px;flex-wrap:wrap;justify-content:center}.price b{font-size:clamp(28px,7.5vw,40px);color:var(--accent-ink);line-height:1.15}.price s{color:var(--muted);font-size:17px}.ok-del{display:inline-block;font-size:13px;font-weight:700;color:#027a48;background:#ecfdf3;border-radius:999px;padding:1px 10px}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{animation:none!important;transition:none!important}}`;
 
 const BLOCKS: Partial<Record<SectionType, string>> = {
   announcement: `.ann{background:var(--accent);color:var(--look-text,var(--accent-text));font-weight:700;font-size:14px;padding:9px 14px;text-align:center}`,
-  hero: `.hero{padding-block:clamp(18px,4vw,44px);text-align:center}.hero .w{display:grid;gap:clamp(14px,3vw,22px);width:min(100%,var(--look-w,44rem))}.hero h1{font-family:var(--hfont);font-size:clamp(28px,7.2vw,48px);line-height:1.22;font-weight:900;color:var(--look-h,var(--text));text-wrap:balance}.hero .sub{font-size:clamp(16px,3.8vw,20px);color:var(--muted);text-wrap:pretty}.hero .img{width:100%;max-width:520px;margin-inline:auto;aspect-ratio:1/.72;object-fit:cover;border-radius:var(--r);background:var(--tint)}.hero .buy{display:grid;gap:10px;justify-items:center}.hero .cod{font-size:14px;color:var(--muted);font-weight:600}.hero .oline{font-size:15px;font-weight:700;color:var(--accent-ink);text-decoration:none}
+  hero: `.hero{padding-block:clamp(18px,4vw,44px);text-align:center}.hero .w{display:grid;gap:clamp(14px,3vw,22px);width:min(100%,var(--look-w,44rem))}.hero h1{font-family:var(--hfont);font-size:calc(clamp(28px,7.2vw,48px)*var(--hs,1));line-height:1.22;font-weight:900;color:var(--look-h,var(--text));text-wrap:balance}.hero .sub{font-size:clamp(16px,3.8vw,20px);color:var(--muted);text-wrap:pretty}.hero .img{width:100%;max-width:520px;margin-inline:auto;aspect-ratio:1/.72;object-fit:cover;border-radius:var(--r);background:var(--tint)}.hero .buy{display:grid;gap:10px;justify-items:center}.hero .cod{font-size:14px;color:var(--muted);font-weight:600}.hero .oline{font-size:15px;font-weight:700;color:var(--accent-ink);text-decoration:none}
 .hero[data-v=worldFirst]{position:relative;color:#fff;padding-block:clamp(60px,14vw,130px);background:#111 center/cover no-repeat}.hero[data-v=worldFirst]::before{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,.35),rgba(0,0,0,.72))}.hero[data-v=worldFirst] .w{position:relative}.hero[data-v=worldFirst] h1,.hero[data-v=worldFirst] .sub,.hero[data-v=worldFirst] .cod,.hero[data-v=worldFirst] .price b,.hero[data-v=worldFirst] .oline{color:#fff}.hero[data-v=worldFirst] .price s{color:#ddd}
 .hero[data-v=editorial]{text-align:start}.hero[data-v=editorial] h1{font-size:clamp(34px,9vw,64px)}.hero[data-v=editorial] .buy{justify-items:start}.hero[data-v=editorial] .img{max-width:none;aspect-ratio:16/10;order:9}
 .ostrip{display:flex;gap:8px;overflow-x:auto;padding-block-end:4px;scrollbar-width:none;justify-content:safe center}.ostrip a{flex:none;min-width:130px;background:var(--surface);border:1.5px solid var(--line);border-radius:var(--r);padding:10px 12px;font-size:14px;text-decoration:none;display:grid;gap:2px;color:var(--text)}.ostrip a b{color:var(--accent-ink);font-size:18px}.ostrip a[data-on]{border-color:var(--accent);background:var(--tint)}
@@ -53,8 +54,23 @@ const TREATMENTS: Record<Theme['treatment'], string> = {
   organic: `.h2{font-weight:700}.h2::before{content:"❧";display:block;color:var(--accent-ink);font-size:22px;line-height:1;margin-block-end:4px}.card{border-style:dashed;border-width:2px}.btn{box-shadow:none}`,
 };
 
+// The seller's finish. Written after the treatment so it wins; body attributes say which applies.
+const CARDS = '.card,.ben li,.rv article,.fq details,.tr>div,.ofc,.oc,.cmp';
+const FINISH = `[data-btn=gradient] .btn{background:linear-gradient(135deg,var(--accent),var(--accent-dark));background-color:var(--accent)}
+[data-btn=outline] .btn{background:transparent;color:var(--accent-ink);border:2px solid var(--accent);box-shadow:none}[data-btn=outline] .btn:hover{background:var(--tint)}[data-btn=outline] .st .btn{background:var(--surface)}
+[data-btn=glow] .btn{box-shadow:0 10px 32px -6px var(--accent),0 0 0 4px var(--tint)}
+[data-btn=raised] .btn{box-shadow:0 6px 0 var(--accent-dark);transform:translateY(-2px)}[data-btn=raised] .btn:active{transform:translateY(3px);box-shadow:0 1px 0 var(--accent-dark)}
+[data-shadow=none] :is(${CARDS}){box-shadow:none}[data-shadow=strong] :is(${CARDS}){box-shadow:0 20px 44px -26px rgba(0,0,0,.5)}
+[data-pattern=dots]{background:radial-gradient(var(--line) 1.2px,transparent 1.6px) 0 0/18px 18px,var(--bg)}
+[data-pattern=grid]{background:linear-gradient(var(--line) 1px,transparent 1px) 0 0/28px 28px,linear-gradient(90deg,var(--line) 1px,transparent 1px) 0 0/28px 28px,var(--bg)}
+[data-pattern=diagonal]{background:repeating-linear-gradient(45deg,var(--tint) 0 10px,transparent 10px 22px),var(--bg)}
+[data-pattern=glow]{background:radial-gradient(700px 380px at 85% -5%,var(--glow),transparent 70%),radial-gradient(600px 340px at 0% 40%,var(--tint),transparent 70%),var(--bg)}
+[data-pattern=waves]{background:radial-gradient(120% 60px at 50% 0,var(--tint) 98%,transparent 100%) 0 0/100% 140px,var(--bg)}
+[data-pulse] .hero .btn,[data-pulse] .st .btn{animation:pls 2.4s infinite}@keyframes pls{0%{box-shadow:0 0 0 0 var(--accent)}70%{box-shadow:0 0 0 14px transparent}100%{box-shadow:0 0 0 0 transparent}}
+.js [data-anim] .s:not(.hero):not(.fs){opacity:0;transform:translateY(18px);transition:opacity .55s ease,transform .55s ease}.js [data-anim] .s.in{opacity:1;transform:none}`;
+
 export function pageCss(types: Set<SectionType>, treatment: Theme['treatment']): string {
   let css = BASE;
   for (const t of types) css += BLOCKS[t] ?? '';
-  return css + TREATMENTS[treatment];
+  return css + TREATMENTS[treatment] + FINISH;
 }

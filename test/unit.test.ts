@@ -10,6 +10,11 @@ import { renderFragment, renderPage, type RenderInput } from '../src/server/rend
 import { contrast } from '../src/server/render/theme.ts';
 import type { OmsProduct } from '../src/shared/oms-types.ts';
 import { stripEmoji } from '../src/shared/pixel-events.ts';
+import { FONTS, FONT_BUDGET_KB, fontPairKb } from '../src/shared/fonts.ts';
+import { fontFaces, themeVars as vars } from '../src/server/render/theme.ts';
+import { themeSchema } from '../src/shared/sections.ts';
+import { existsSync } from 'node:fs';
+import { isPrivateAddress } from '../src/server/net-guard.ts';
 
 const product: OmsProduct = {
   id: 'p', sku: 's', name: 'منتج', description: '', images: ['/x.png'], basePrice: 15, currency: 'JOD', minorUnit: 3, country: 'JO', storeName: 'متجر', status: 'ACTIVE', storeActive: true, availableStock: 5,
@@ -170,4 +175,38 @@ test('custom code reaches the live page only', () => {
   assert.ok(live.indexOf('x-head') < live.indexOf('</head>'));
   assert.ok(live.indexOf('x-foot') > live.indexOf('lp-cfg'));
   assert.ok(!renderPage({ ...input(c, 'preview'), customCode }).includes('x-head'));
+});
+
+test('every registered font ships both weights, Arabic and Latin', () => {
+  assert.ok(FONTS.length >= 20);
+  for (const f of FONTS.filter((x) => x.pkg)) for (const w of new Set(f.weights)) for (const part of ['arabic', 'latin']) {
+    assert.ok(existsSync(`node_modules/@fontsource/${f.pkg}/files/${f.pkg}-${part}-${w}-normal.woff2`), `${f.key} ${part} ${w}`);
+  }
+  assert.equal(fontFaces(['system']).css, '');
+  assert.match(fontFaces(['lalezar']).css, /font-weight:100 900/);
+});
+
+test('custom colours: the text stays readable whatever the seller picks', () => {
+  const t = themeSchema.parse({ accent: '#16a34a', bg: '#000000', surface: '#111111', text: '#151515' });
+  const v = vars(t);
+  const text = /--text:(#\w+)/.exec(v)![1], surface = /--surface:(#\w+)/.exec(v)![1];
+  assert.equal(surface, '#111111');
+  assert.ok(contrast(text, surface) >= 4.5, text);
+});
+
+test('the page carries the finish the seller chose', () => {
+  const c = buildContent('offer-first', 'fire-deal', product);
+  const html = renderPage(input(c));
+  assert.match(html, /data-btn="raised"/); assert.match(html, /data-pattern="glow"/); assert.match(html, /data-pulse/);
+  assert.match(html, /font-family:'Changa'/.source ? /@font-face\{font-family:'Changa'/ : /x/);
+});
+
+test('pictures are never fetched from inside the server network', () => {
+  for (const ip of ['127.0.0.1', '10.2.3.4', '172.20.0.5', '192.168.1.9', '169.254.169.254', '100.64.1.1', '0.0.0.0', '::1', 'fd00::1', 'fe80::1', '::ffff:10.0.0.1']) assert.ok(isPrivateAddress(ip), ip);
+  for (const ip of ['65.109.139.95', '8.8.8.8', '2a01:4f8::1']) assert.ok(!isPrivateAddress(ip), ip);
+});
+
+test('every ready-made design keeps its fonts inside the first-screen budget', () => {
+  assert.ok(DESIGNS.length >= 38);
+  for (const d of DESIGNS) assert.ok(fontPairKb(d.theme.font, d.theme.headingFont) <= FONT_BUDGET_KB, `${d.id}: ${fontPairKb(d.theme.font, d.theme.headingFont)}KB`);
 });

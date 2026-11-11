@@ -37,6 +37,10 @@ app.use('/m/*', async (c, next) => {
 });
 app.use('/m/*', serveStatic({ root: `${config.dataDir}/media`, rewriteRequestPath: (p) => p.replace(/^\/m/, '') }));
 
+// Fonts cut down to one page's letters: named by their content, so they never change.
+app.use('/a/fs/*', async (c, next) => { await next(); c.header('Cache-Control', 'public, max-age=31536000, immutable'); });
+app.use('/a/fs/*', serveStatic({ root: `${config.dataDir}/fonts`, rewriteRequestPath: (p) => p.replace(/^\/a\/fs/, '') }));
+
 app.route('/admin-api', adminApp);
 
 app.use('/admin/assets/*', serveStatic({ root: 'dist/admin', rewriteRequestPath: (p) => p.replace(/^\/admin/, '') }));

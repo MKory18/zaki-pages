@@ -8,14 +8,14 @@ import { FIELDS, HINT } from './meta.ts';
 import { Field, FieldControl, ImageInput, Toggle } from './Fields.tsx';
 import { LOCKED_SECTIONS, SECTION_LABEL, SECTION_TYPES, SINGLETON, newSection, type Look, type PageContent, type Section, type SectionType } from '../../src/shared/sections.ts';
 import { DESIGNS } from '../../src/shared/designs.ts';
-import { FONT_KEYS } from '../../src/shared/rich-text.ts';
+import { themeSchema } from '../../src/shared/sections.ts';
+import { ThemePanel, WeightChip } from './ThemePanel.tsx';
 import type { OmsProduct } from '../../src/shared/oms-types.ts';
 
 type Save = 'saved' | 'dirty' | 'saving' | 'error' | 'conflict';
 interface Detail { id: string; slug: string; name: string; productId: string | null; status: string; publishAt: number | null; publishedAt: number | null; hasUnpublished: boolean; rev: number; content: PageContent; experiment: { id: string; split: number; content: PageContent } | null }
 
 const WIDTHS = { mobile: 390, tablet: 768, desktop: 1200 } as const;
-const FONT_AR: Record<string, string> = { cairo: 'القاهرة', tajawal: 'تجوّل', almarai: 'المراعي', plex: 'بلكس', messiri: 'المسيري' };
 
 function setPath(obj: any, path: string, value: unknown): any {
   const [head, ...rest] = path.split('.');
@@ -59,12 +59,19 @@ function LookPanel({ look, onChange }: { look: Look; onChange: (l: Look) => void
   </div></details>;
 }
 
+const CATEGORIES = [...new Set(DESIGNS.map((d) => d.category))];
+
+/** Designs by kind of product: a handful at a time, so the finer controls stay within reach. */
 function DesignGrid({ current, onPick }: { current: string; onPick: (id: string) => void }) {
-  return <div className="designs">{DESIGNS.map((d) => (
+  const [cat, setCat] = useState(() => DESIGNS.find((d) => d.id === current)?.category ?? CATEGORIES[0]);
+  return <>
+    <div className="cat-chips">{CATEGORIES.map((c) => <button key={c} type="button" className={cat === c ? 'on' : ''} onClick={() => setCat(c)}>{c}</button>)}</div>
+    <div className="designs">{DESIGNS.filter((d) => d.category === cat).map((d) => (
     <button type="button" key={d.id} className={`design ${current === d.id ? 'on' : ''}`} onClick={() => onPick(d.id)}>
       <span className="design-frame"><iframe title={d.name} loading="lazy" src={`/admin-api/design-preview/${d.id}`} tabIndex={-1} /></span>
       <span className="design-name">{d.name}{current === d.id && <Check size={13} />}</span>
-    </button>))}</div>;
+    </button>))}</div>
+  </>;
 }
 
 export function Editor({ id, canPublish }: { id: string; canPublish: boolean }) {
@@ -224,6 +231,7 @@ export function Editor({ id, canPublish }: { id: string; canPublish: boolean }) 
       <header className="ed-top">
         <button type="button" className="icon-btn" aria-label="رجوع" onClick={async () => { await persist(); navigate('/'); }}><ArrowRight size={18} /></button>
         <div className="ed-title"><b>{page.name}</b><span className={`pill ${page.status}`}>{statusLabel}</span></div>
+        <WeightChip id={id} tick={save === 'saved' ? JSON.stringify(doc) : 'wait'} />
         <span className={`save ${save}`}>{save === 'saved' && <CheckCircle2 size={14} />}{(save === 'error' || save === 'conflict') && <TriangleAlert size={14} />}{saveLabel}</span>
         <div className="ed-mid">
           <button type="button" className="icon-btn" aria-label="تراجع" disabled={!past.current.length} onClick={undo}><Undo2 size={16} /></button>
@@ -257,10 +265,8 @@ export function Editor({ id, canPublish }: { id: string; canPublish: boolean }) 
               {adding && <div className="add-grid">{addable.map((t) => <button type="button" key={t} onClick={() => addSection(t)}><b>{SECTION_LABEL[t]}</b><small>{HINT[t]}</small></button>)}</div>}
             </>}
             {tab === 'design' && <>
-              <Field label="لون الهوية"><div className="color-row"><input type="color" value={doc.theme.accent} aria-label="لون الهوية" onChange={(e) => commit({ ...doc, theme: { ...doc.theme, accent: e.target.value } })} /><input dir="ltr" value={doc.theme.accent} maxLength={7} onChange={(e) => /^#[0-9a-f]{6}$/i.test(e.target.value) && commit({ ...doc, theme: { ...doc.theme, accent: e.target.value } })} /></div></Field>
-              <Field label="الخط"><select value={doc.theme.font} onChange={(e) => commit({ ...doc, theme: { ...doc.theme, font: e.target.value as any } })}>{FONT_KEYS.map((f) => <option key={f} value={f}>{FONT_AR[f]}</option>)}</select></Field>
-              <Field label="الزوايا"><div className="seg wide">{([['sharp', 'حادة'], ['soft', 'ناعمة'], ['round', 'دائرية']] as const).map(([v, l]) => <button key={v} type="button" className={doc.theme.corners === v ? 'on' : ''} onClick={() => commit({ ...doc, theme: { ...doc.theme, corners: v } })}>{l}</button>)}</div></Field>
-              <Field label="التصميم" hint="تبديل التصميم يبقي كل كلامك وأقسامك"><DesignGrid current={doc.theme.design} onPick={(d) => { const x = DESIGNS.find((y) => y.id === d)!; commit({ ...doc, theme: { ...doc.theme, ...x.theme, design: d } }, false); }} /></Field>
+              <Field label="التصميم" hint="تبديل التصميم يبقي كل كلامك وأقسامك، ويرجّع الألوان والخطوط لتبعه"><DesignGrid current={doc.theme.design} onPick={(d) => { const x = DESIGNS.find((y) => y.id === d)!; commit({ ...doc, theme: themeSchema.parse({ ...x.theme, design: d }) }, false); }} /></Field>
+              <ThemePanel theme={doc.theme} onChange={(t) => commit({ ...doc, theme: t })} />
             </>}
             {tab === 'page' && <PagePanel canPublish={canPublish} page={page} doc={doc} products={products} commit={commit} reload={load} flash={flash} publicUrl={publicUrl} />}
           </div>

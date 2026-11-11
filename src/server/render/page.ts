@@ -6,7 +6,7 @@ import { PHONE_RULES, phoneError } from '../../shared/phone-rules.ts';
 import type { OmsGeo, OmsProduct } from '../../shared/oms-types.ts';
 import { renderSections, type BlockCtx } from './blocks.ts';
 import { pageCss } from './css.ts';
-import { fontFaces, themeVars } from './theme.ts';
+import { fontFaces, fontsUsed, themeVars } from './theme.ts';
 
 export interface PublicPixel {
   platform: 'META' | 'TIKTOK' | 'SNAPCHAT' | 'GOOGLE';
@@ -47,9 +47,10 @@ function ctxFor(i: RenderInput): BlockCtx {
 export function renderFragment(i: RenderInput): { html: string; css: string; vars: string } {
   const sections = i.mode === 'public' ? ensureSellingCore(i.content.sections) : i.content.sections;
   const types = new Set(sections.filter((s) => s.enabled).map((s) => s.type));
-  const faces = fontFaces([i.content.theme.font, i.content.theme.headingFont || i.content.theme.font]);
+  const html = renderSections(sections, ctxFor({ ...i, content: { ...i.content, sections } }));
+  const faces = fontFaces(fontsUsed(i.content.theme, html));
   return {
-    html: renderSections(sections, ctxFor({ ...i, content: { ...i.content, sections } })),
+    html,
     css: faces.css + pageCss(types, i.content.theme.treatment),
     vars: themeVars(i.content.theme),
   };
@@ -81,8 +82,10 @@ export function renderPage(i: RenderInput): string {
     up: { t: thanks?.upsellTitle ?? 'لحظة! عرض خاص قبل ما نجهّز طلبك', x: thanks?.upsellText ?? '', i: thanks?.upsellImage || p?.images?.[0] || '', y: thanks?.upsellYes ?? 'أيوه، بدي العرض', n: thanks?.upsellNo ?? 'لا شكرًا' },
     cc: !!i.brand.consentRequired,
   } : null;
-  const faces = fontFaces([i.content.theme.font, i.content.theme.headingFont || i.content.theme.font]);
+  const faces = fontFaces(fontsUsed(i.content.theme, f.html));
   const code = i.mode === 'public' ? i.customCode : undefined;
+  const t = i.content.theme;
+  const finish = ` data-btn="${t.buttonStyle}" data-shadow="${t.shadow}" data-pattern="${t.pattern}"${t.animate ? ' data-anim' : ''}${t.pulse ? ' data-pulse' : ''}`;
   const firstImg = seo.image || p?.images?.[0] || '';
   const ld = p ? jsonForScript({
     '@context': 'https://schema.org', '@type': 'Product', name: p.name, description: p.description || undefined, image: p.images?.length ? p.images : undefined,
@@ -93,5 +96,5 @@ export function renderPage(i: RenderInput): string {
 <link rel="canonical" href="${e(i.canonical)}"><meta property="og:type" content="product"><meta property="og:title" content="${e(title)}">${seo.description ? `<meta property="og:description" content="${e(seo.description)}">` : ''}${firstImg ? `<meta property="og:image" content="${e(firstImg)}">` : ''}
 <meta name="theme-color" content="${e(i.content.theme.accent)}">${faces.preload.map((h) => `<link rel="preload" as="font" type="font/woff2" crossorigin href="${h}">`).join('')}
 <style id="lp-vars">:root{${f.vars}}</style><style id="lp-css">${f.css}</style>${ld && i.mode === 'public' ? `<script type="application/ld+json">${ld}</script>` : ''}${code?.head ?? ''}</head>
-<body data-t="${i.content.theme.treatment}"><div id="lp-root">${f.html}</div>${cfg ? `<script type="application/json" id="lp-cfg">${jsonForScript(cfg)}</script><script src="${i.islandSrc}" defer></script>` : ''}${i.previewSrc ? `<script src="${i.previewSrc}" defer></script>` : ''}${code?.foot ?? ''}</body></html>`;
+<body data-t="${i.content.theme.treatment}"${finish}><div id="lp-root">${f.html}</div>${cfg ? `<script type="application/json" id="lp-cfg">${jsonForScript(cfg)}</script><script src="${i.islandSrc}" defer></script>` : ''}${i.previewSrc ? `<script src="${i.previewSrc}" defer></script>` : ''}${code?.foot ?? ''}</body></html>`;
 }

@@ -41,3 +41,12 @@ textarea.code{font-family:ui-monospace,Consolas,monospace;font-size:13px;width:1
 .card:has(> .tbl){overflow-x:auto}
 td small.mono,td small[dir=ltr]{display:block}
 td .pill+.pill{margin-inline-start:4px}
+
+.weight{position:relative}
+.weight-chip{display:inline-flex;align-items:center;gap:5px;border:1px solid #e4e7ec;background:#fff;border-radius:999px;padding:3px 10px;font-size:12.5px;font-weight:700;cursor:pointer;direction:ltr}
+.weight-chip.ok{color:#027a48;border-color:#abefc6;background:#ecfdf3}.weight-chip.warn{color:#b54708;border-color:#fedf89;background:#fffaeb}.weight-chip.bad{color:#b42318;border-color:#fecdca;background:#fef3f2}
+.weight-pop{position:absolute;inset-block-start:calc(100% + 6px);inset-inline-start:0;z-index:30;width:280px;background:#fff;border:1px solid #e4e7ec;border-radius:12px;box-shadow:0 16px 40px -16px rgba(16,24,40,.3);padding:12px 14px;display:grid;gap:8px;font-size:13px}
+.weight-pop ul{list-style:none;margin:0;padding:0;display:grid;gap:4px}.weight-pop li{display:flex;justify-content:space-between;gap:8px}.weight-pop li span:last-child{font-weight:700;direction:ltr}
+.seg.wide{flex-wrap:wrap}
+
+.cat-chips{display:flex;flex-wrap:wrap;gap:6px;margin-block-end:10px}.cat-chips button{border:1px solid #e4e7ec;background:#fff;border-radius:999px;padding:4px 11px;font-size:12.5px;cursor:pointer}.cat-chips button.on{background:#0f766e;border-color:#0f766e;color:#fff}

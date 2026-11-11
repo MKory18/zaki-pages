@@ -17,6 +17,7 @@ interface Cfg {
 
 const $ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = document) => r.querySelector<T>(s);
 const $$ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = document) => Array.from(r.querySelectorAll<T>(s));
+document.documentElement.classList.add('js');
 const cfgEl = $('#lp-cfg');
 const c: Cfg = JSON.parse(cfgEl!.textContent!);
 const qs = new URLSearchParams(location.search);
@@ -296,6 +297,12 @@ function upsell(j: any) {
   document.documentElement.style.overflow = 'hidden';
   yes.focus();
 }
+
+// ── sections rise in as they reach the screen ──
+if (document.body.hasAttribute('data-anim') && 'IntersectionObserver' in window && !matchMedia('(prefers-reduced-motion:reduce)').matches) {
+  const io = new IntersectionObserver((list) => list.forEach((en) => { if (en.isIntersecting) { en.target.classList.add('in'); io.unobserve(en.target); } }), { rootMargin: '0px 0px -8% 0px' });
+  $$('.s').forEach((s) => io.observe(s));
+} else $$('.s').forEach((s) => s.classList.add('in'));
 
 // ── small widgets ──
 $$('[data-slider]').forEach((root) => {

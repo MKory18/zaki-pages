@@ -21,13 +21,11 @@ for (const [name, entry] of [['lp', 'src/island/page.ts'], ['preview', 'src/isla
 }
 writeFileSync(`${out}/manifest.json`, JSON.stringify(manifest));
 
-const fontDirs = ['@fontsource-variable/cairo', '@fontsource-variable/el-messiri', '@fontsource/tajawal', '@fontsource/almarai', '@fontsource/ibm-plex-sans-arabic']
-  .map((p) => join('node_modules', p, 'files'));
 let copied = 0;
-for (const f of allFontFiles()) {
-  const dir = fontDirs.find((d) => existsSync(join(d, f)));
-  if (!dir) throw new Error(`font file missing: ${f}`);
-  copyFileSync(join(dir, f), `${out}/f/${f}`);
+for (const { pkg, file } of allFontFiles()) {
+  const from = join('node_modules', '@fontsource', pkg, 'files', file);
+  if (!existsSync(from)) throw new Error(`font file missing: ${from}`);
+  copyFileSync(from, `${out}/f/${file}`);
   copied++;
 }
 console.log(`fonts: ${copied}`, readdirSync(`${out}/f`).reduce((n, f) => n + readFileSync(`${out}/f/${f}`).length, 0), 'B total on disk');

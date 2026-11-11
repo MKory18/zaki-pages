@@ -3,7 +3,8 @@
 const TAGS = new Set(['b', 'i', 'u', 's', 'mark', 'span', 'br']);
 const COLORS = new Set(['a', '0', '1', '2', '3', '4', '5', '6', '7']);
 const SIZES = new Set(['xl', 'l', 's', 'xs']);
-export const FONT_KEYS = ['cairo', 'tajawal', 'almarai', 'plex', 'messiri'] as const;
+import { FONT_KEYS } from './fonts.ts';
+export { FONT_KEYS };
 const FONTS = new Set<string>(FONT_KEYS);
 const MAX_DEPTH = 6;
 export const MAX_RICH_LENGTH = 4000;

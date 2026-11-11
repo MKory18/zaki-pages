@@ -7,7 +7,14 @@ import { config } from './config.ts';
 import { domainToken, encrypt, hashPassword, secretHint, decrypt, sha256, signPreview, verifyPassword } from './secrets.ts';
 import { oms, OmsDown, OmsRejected } from './oms.ts';
 import { pageCache, parseStored, publishPage, purgePage, releaseHeld, verifyDomain } from './services.ts';
-import { storeMedia, toWebp } from './images.ts';
+import { compressNow, storeMedia, toWebp } from './images.ts';
+import { buildPublicHtml, finishPublic } from './public.ts';
+import { subsetFontsMap } from './fonts-subset.ts';
+import { localizeImages } from './images.ts';
+import { fontByKey, fontFiles } from '../shared/fonts.ts';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
+import { join } from 'node:path';
 import { renderFragment, renderPage } from './render/page.ts';
 import { brandOf, catalogFor, clientIp, manifest } from './public.ts';
 import { contentRefusal, contentSchema, starterSections, themeSchema, type PageContent } from '../shared/sections.ts';
@@ -212,7 +219,43 @@ adminApp.post('/pages/:id/publish', need('publisher'), async (c) => {
   const refused = countdownRefused(parseStored(p.draft), product);
   if (refused) return c.json({ error: refused }, 400);
   publishPage(p, c.get('user').email);
+  // The first visitor should already get the light pictures and the cut-down fonts.
+  try { const live = get('SELECT * FROM pages WHERE id=?', p.id)!; const html = await buildPublicHtml(live, parseStored(live.live)); await compressNow(html); await finishPublic(html); purgePage(p.id); } catch (e) { console.error('[publish] warm-up', e); }
   return c.json(await pageDetail(get('SELECT * FROM pages WHERE id=?', p.id)!));
+});
+
+// ── what the first screen of this draft weighs on a phone ──
+export const WEIGHT_BUDGET = 70 * 1024;
+let islandGz = 0;
+function fileBytes(url: string): number {
+  const path = url.startsWith('/a/fs/') ? join(config.dataDir, 'fonts', url.slice(6)) : url.startsWith('/a/') ? join('dist/public', url.slice(3)) : url.startsWith('/m/') ? join(config.dataDir, 'media', url.slice(3)) : '';
+  return path && existsSync(path) ? statSync(path).size : 0;
+}
+adminApp.get('/pages/:id/weight', async (c) => {
+  const p = pageOf(c);
+  if (!p) return c.json({ error: 'الصفحة غير موجودة' }, 404);
+  const content = parseStored(p.draft);
+  const { html, map } = await subsetFontsMap(localizeImages(await buildPublicHtml(p, content)));
+  if (!islandGz && manifest.lp && existsSync(join('dist/public', manifest.lp))) islandGz = gzipSync(readFileSync(join('dist/public', manifest.lp))).length;
+  // What a phone downloads: the body font in both weights; a separate headline font only in bold, since headlines are bold.
+  const body = fontByKey(content.theme.font), head = fontByKey(content.theme.headingFont || content.theme.font);
+  const needed = new Set<string>();
+  for (const [f, weights] of [[body, body?.weights ?? []], [head, head ? [head.weights[1]] : []]] as const) {
+    if (!f?.pkg) continue;
+    for (const w of weights) { const x = fontFiles(f, w); needed.add(x.arabic); needed.add(x.latin); }
+  }
+  const fonts = [...needed].map((file) => map[file] ?? `/a/f/${file}`);
+  const fontBytes = fonts.reduce((n, u) => n + fileBytes(u), 0);
+  const imgs = [...html.matchAll(/<img\b[^>]*>/g)].map((m) => m[0]);
+  const srcOf = (tag: string) => /\ssrc="([^"]+)"/.exec(tag)?.[1] ?? '';
+  const heroTag = imgs.find((t) => t.includes('fetchpriority="high"'));
+  const bgHero = /class="s hero" data-v="worldFirst"[^>]*url\(&#39;([^&]+)&#39;\)/.exec(html)?.[1];
+  const heroSrc = heroTag ? srcOf(heroTag) : bgHero ?? '';
+  const pending = imgs.map(srcOf).filter((s) => s && !s.startsWith('/m/')).length + (bgHero && !bgHero.startsWith('/m/') ? 1 : 0);
+  const hero = heroSrc.startsWith('/m/') ? fileBytes(heroSrc) : 0;
+  const rest = imgs.filter((t) => t !== heroTag).map(srcOf).filter((s) => s.startsWith('/m/'));
+  const parts = { html: gzipSync(html).length, js: islandGz, fonts: fontBytes, hero };
+  return c.json({ total: parts.html + parts.js + parts.fonts + parts.hero, budget: WEIGHT_BUDGET, parts, fontFiles: fonts.length, later: { count: rest.length, bytes: rest.reduce((n, s) => n + fileBytes(s), 0) }, pending });
 });
 
 adminApp.post('/pages/:id/schedule', need('publisher'), async (c) => {

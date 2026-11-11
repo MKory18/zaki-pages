@@ -152,6 +152,16 @@ export const themeSchema = z.object({
   corners: z.enum(['sharp', 'soft', 'round']).default('soft'),
   design: z.string().max(40).default(''),
   treatment: z.enum(['clean', 'bold', 'soft', 'luxe', 'editorial', 'pop', 'clinic', 'organic']).default('clean'),
+  // The seller's own finish on top of the design. Every field has a default, so a page saved before keeps its look.
+  buttonStyle: z.enum(['solid', 'gradient', 'outline', 'glow', 'raised']).default('solid'),
+  shadow: z.enum(['none', 'soft', 'strong']).default('soft'),
+  pattern: z.enum(['none', 'dots', 'grid', 'diagonal', 'glow', 'waves']).default('none'),
+  headingScale: z.enum(['s', 'm', 'l', 'xl']).default('m'),
+  bg: z.string().regex(/^(#[0-9a-fA-F]{6})?$/).default(''),
+  surface: z.string().regex(/^(#[0-9a-fA-F]{6})?$/).default(''),
+  text: z.string().regex(/^(#[0-9a-fA-F]{6})?$/).default(''),
+  animate: z.boolean().default(true),
+  pulse: z.boolean().default(false),
 });
 export type Theme = z.infer<typeof themeSchema>;
 
