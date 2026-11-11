@@ -128,7 +128,8 @@ async function compressOne(row: Record<string, any>): Promise<boolean> {
     run(`UPDATE image_cache SET url=?, url480=?, bytes=?, bytes480=?, width=?, height=?, status='done' WHERE src=?`,
       storeMedia(large.data), storeMedia(small.data), large.data.length, small.data.length, large.width, large.height, row.src);
     return true;
-  } catch {
+  } catch (e) {
+    console.error('[images] could not compress', row.src.slice(0, 120), '-', e instanceof Error ? e.message : e);
     const attempts = row.attempts + 1;
     run(`UPDATE image_cache SET attempts=?, next_at=?, status=? WHERE src=?`, attempts, Date.now() + 3600_000, attempts >= 5 ? 'failed' : 'pending', row.src);
     return false;
