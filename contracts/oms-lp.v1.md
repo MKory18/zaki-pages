@@ -1,0 +1,106 @@
+# عقد الربط: نظام صفحات الهبوط ↔ نظام الطلبات (v1)
+
+المالك: نظام الطلبات هو المصدر الوحيد للمنتج والعروض وأجرة التوصيل وحساب المبلغ والطلب والزبون والمخزون والحظر.
+نظام الصفحات لا يحسب مالًا أبدًا؛ يعرض ما يرجعه هذا العقد ويرسل طلبًا فيه معرّف عرض.
+
+التنفيذ في OMS: `src/app/api/v1/landing/**` و`src/lib/v1/landing-door.ts` (الفرع `feat/landing-door-v1`).
+الخادم الوهمي `src/mock-oms/server.ts` يطابقه للتطوير والاختبار.
+
+## المصادقة
+
+كل نداء من خادم الصفحات إلى خادم OMS، والمتصفح لا يكلم OMS أبدًا.
+
+`Authorization: Bearer <مفتاح نظام>` يُنشأ من إعدادات OMS ← مفاتيح الأنظمة ← نوع «نظام صفحات الهبوط»
+(الصلاحيتان `products.read` و`orders.create`، بحد 600 نداء في الدقيقة).
+
+الشركة تُستنتج من المفتاح. لا يُقرأ معرّف شركة من أي طلب.
+
+أعطال النظامين تعود بالغلاف `{ "error": { "code", "message", "details" }, "request_id" }`.
+رفض يقرؤه الزائر يعود بـ `{ "error": "جملة عربية", "fieldErrors": { … } }`.
+نظام الصفحات يميّز بينهما بنوع `error`: النص يُعرض، والغلاف عطل يبقي الطلب في الطابور.
+
+القاعدة أدناه `/api/v1/landing`.
+
+## 1. المنتجات
+
+`GET /products` يرجع `{ "products": [Product] }`: **كل** منتجات الشركة في كل متاجرها وبلدانها، بدون سقف، عدا مقاعد الاختبار.
+`status` غير `ACTIVE` يعني أن المنتج يظهر للبحث ولا يقبل طلبات.
+
+`GET /products/:id` يرجع `Product` واحدًا، و404 إن لم يكن لهذه الشركة.
+
+```json
+{
+  "id": "…", "sku": "…", "name": "…", "description": "…", "images": ["https://…/api/public/media/…"],
+  "basePrice": 15, "currency": "JOD", "minorUnit": 3, "country": "JO", "storeName": "…",
+  "status": "ACTIVE", "storeActive": true, "availableStock": null,
+  "offers": [{ "id": "…", "name": "عبوتان", "quantity": 2, "freeQuantity": 0, "price": 22, "listPrice": 25,
+               "compareAtPrice": null, "isDefault": true, "deliveryIncluded": true, "endsAt": null, "sortOrder": 1 }]
+}
+```
+
+`availableStock` رقم فقط إذا كان بين 1 و20 في `GET /products/:id`، وإلا `null`.
+
+## 2. المناطق
+
+`GET /geo/:country` يرجع `{ "country": "JO", "regions": [{ "id": "…", "name": "عمّان" }] }`.
+
+## 3. عرض السعر
+
+`GET /quote?productId=&offerId=&city=`
+
+```json
+{ "subtotal": 25, "discount": 3, "net": 22, "deliveryFee": 2.5, "deliveryIncluded": false,
+  "feeKnown": true, "feeExact": true, "cod": 24.5, "currency": "JOD", "minorUnit": 3,
+  "region": { "id": "…", "name": "عمّان" } }
+```
+
+الأجرة في OMS تتبع (شركة الشحن × المنطقة)، وشركة الشحن لا تُختار إلا عند الشحن. لذلك:
+
+- `deliveryFee` هو **أعلى** أجرة فعّالة لشركات هذا المتجر في المنطقة، فما يُحصَّل يساويه أو أقل.
+- `feeExact: false` يعني أن الشركات مختلفة، والصفحة تكتب «بحد أقصى».
+- `feeKnown: false` يعني لا صف أجرة للمنطقة: `0` هنا «غير معروف» لا «مجاني».
+
+## 4. إنشاء الطلب
+
+`POST /orders` مع `Idempotency-Key` (حتى 200 حرف). المفتاح نفسه يرجع الرد نفسه ولا ينشئ طلبًا ثانيًا. الرفض يعيد المفتاح فتصير المحاولة المصححة محاولة جديدة.
+
+```json
+{ "productId": "…", "offerId": "…", "landingPageId": "…",
+  "full_name": "…", "phone": "…", "alt_phone": "…", "address": "…", "city": "…", "notes": "…",
+  "campaign": "SUMMER1", "deviceClass": "mobile" }
+```
+
+النجاح 201 (و200 عند الإعادة):
+
+```json
+{ "success": true, "orderNumber": "JO-2026-0007", "addonToken": "…",
+  "postOrderOffer": { "id": "…", "name": "…", "quantity": 1, "freeQuantity": 0, "price": 15, "listPrice": null },
+  "postOrderWindowMinutes": 15, "total": 22, "currency": "JOD", "recommendations": [],
+  "cod": 24.5, "deliveryFee": 2.5, "deliveryIncluded": false, "feeKnown": true, "feeExact": true }
+```
+
+`total` هو المخزَّن على الطلب اليوم (البضاعة بعد الحسم)، وأحداث التحويل تستعمله. `cod` للعرض على الزبون.
+الأجرة تُكتب على الطلب عند وضعه على شحنة كما كانت، فلم يتغير أي حساب مال في OMS.
+
+الطلب يمر بـ `createPublicOrder` نفسها: التحقق والحظر وخانة الهاتف والتسعير والأحداث.
+منتج غير نشط أو متجر موقوف: 409.
+
+حقول الإسناد (`utm_*` و`fbclid`) تبقى في نظام الصفحات. تخزينها في OMS يغيّر إنشاء الطلب ويحتاج قرارًا منفصلًا.
+
+## 5. العرض بعد الطلب
+
+`POST /orders/:orderNumber/post-order-offer` مع `Idempotency-Key` وبالجسم `{ "token": "<addonToken>", "offerId": "…" }`.
+العرض يحلّ محل عرض نفس الطلب على نفس السطر، ولا يُضاف سطر ثانٍ. `postOrderOffer` في رد إنشاء الطلب هو أصغر عرض في الكتالوج يحمل وحدات أكثر وسعره أعلى، و`null` إذا لم يوجد.
+الرد `{ "total": 40, "added": 20, "currency": "JOD", "offer": { "id": "…", "name": "…", "quantity": 3, "freeQuantity": 0, "price": 40 }, "cod": 40, "deliveryFee": 0, "deliveryIncluded": true, "feeKnown": true, "feeExact": true }`. الرمز خطأ 401، والرفض بسبب حالة الطلب 409 أو 404. التبديل مرة واحدة، وطالما الطلب جديد ولم يتواصل معه أحد.
+
+## 6. الفحص
+
+`GET /health` يرجع `{ "ok": true }` ويثبت أن المفتاح صالح.
+
+## 7. الأحداث (OMS ← الصفحات)
+
+`POST <PUBLIC_BASE_URL>/webhooks/oms` بالعقد الحرفي `oms-app-events.v1`، بتسجيل نظام الصفحات كتطبيق في OMS وأخذ سرّه إلى `OMS_WEBHOOK_SECRET`.
+
+يُستهلك `order.confirmed` و`order.shipped` و`order.delivered` و`order.cancelled` و`order.returned`، ويُطابق الطلب بـ `data.orderNumber`.
+
+عقد الأحداث لا يُوسَّع من هذا الجانب، فلا يوجد حدث لتغيّر المنتج: الصفحة تقرأ المنتج من جديد خلال دقيقة من أي تعديل.

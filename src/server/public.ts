@@ -1,0 +1,348 @@
+import { Hono, type Context } from 'hono';
+import { getConnInfo } from '@hono/node-server/conninfo';
+import { readFileSync, existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { z } from 'zod';
+import { audit, get, all, bumpStats, bumpSource, rateLimit, run, uid, type Row } from './db.ts';
+import { config, primaryHost } from './config.ts';
+import { checkPreview, encrypt, hmac, safeEqual, sha256 } from './secrets.ts';
+import { oms, OmsDown, OmsRejected } from './oms.ts';
+import { handleOmsEvent, pageCache, parseStored, pixelsForPage, placeOrder } from './services.ts';
+import { localizeImages } from './images.ts';
+import { renderPage } from './render/page.ts';
+import { isValidPhone, phoneError, phoneForMatching } from '../shared/phone-rules.ts';
+import type { PageContent } from '../shared/sections.ts';
+import { escapeHtml } from '../shared/rich-text.ts';
+
+export const manifest: Record<string, string> = existsSync('dist/public/manifest.json') ? JSON.parse(readFileSync('dist/public/manifest.json', 'utf8')) : { lp: 'missing.js', preview: 'missing.js' };
+
+const PIXEL_SCRIPT = 'https://connect.facebook.net https://analytics.tiktok.com https://sc-static.net https://www.googletagmanager.com';
+const PIXEL_CONNECT = 'https://www.facebook.com https://connect.facebook.net https://analytics.tiktok.com https://*.tiktok.com https://tr.snapchat.com https://*.snapchat.com https://www.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com';
+export const SELLING_CSP = [
+  `default-src 'self'`, `script-src 'self' ${PIXEL_SCRIPT}`, `connect-src 'self' ${PIXEL_CONNECT}`,
+  `img-src 'self' data: https:${config.production ? '' : ' http:'}`, `style-src 'self' 'unsafe-inline'`, `font-src 'self'`,
+  `frame-src https://www.facebook.com https://td.doubleclick.net https://www.googletagmanager.com`,
+  `object-src 'none'`, `base-uri 'self'`, `form-action 'self'`, `frame-ancestors 'self'`,
+].join('; ');
+
+// Only a page carrying the owner's own snippets gets this looser policy; every other page keeps the strict one.
+export const CUSTOM_CODE_CSP = [
+  `default-src 'self'`, `script-src 'self' 'unsafe-inline' https:`, `connect-src 'self' https:`,
+  `img-src 'self' data: https:${config.production ? '' : ' http:'}`, `style-src 'self' 'unsafe-inline' https:`, `font-src 'self' data: https:`,
+  `frame-src https:`, `object-src 'none'`, `base-uri 'self'`, `form-action 'self'`, `frame-ancestors 'self'`,
+].join('; ');
+
+export function customCodeFor(page: Row): { head: string; foot: string } {
+  const w = get('SELECT code_head, code_foot FROM workspaces WHERE id=?', page.workspace_id)!;
+  return { head: w.code_head, foot: `${w.code_foot}${page.custom_code ?? ''}` };
+}
+
+export function clientIp(c: Context): string {
+  if (config.trustProxy) {
+    const xff = (c.req.header('x-forwarded-for') ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    const ip = xff[xff.length - config.trustProxyHops];
+    if (ip) return ip.includes(':') ? ip.split(':').slice(0, 4).join(':') : ip;
+    return 'local';
+  }
+  try { return getConnInfo(c).remote.address ?? 'local'; } catch { return 'local'; }
+}
+
+const BOT = /bot|crawl|spider|facebookexternalhit|whatsapp|preview|slurp|headless/i;
+const isBot = (ua: string) => !ua || BOT.test(ua);
+function deviceClass(ua: string): string | null {
+  if (isBot(ua)) return null;
+  if (/ipad|tablet/i.test(ua)) return 'tablet';
+  return /mobi|android|iphone/i.test(ua) ? 'mobile' : 'desktop';
+}
+
+function sameOrigin(c: Context): boolean {
+  const origin = c.req.header('origin');
+  if (!origin) return true;
+  try { return new URL(origin).host === c.req.header('host'); } catch { return false; }
+}
+
+function limited(c: Context, retryAfter: number) {
+  c.header('Retry-After', String(retryAfter));
+  return c.json({ error: `محاولات كثيرة جدًا. أعد المحاولة بعد ${retryAfter} ثانية` }, 429);
+}
+
+export interface PageData { catalog: Row[]; brand: RenderBrand }
+interface RenderBrand { name: string; logo: string; phone: string; whatsapp: string; messenger: string; consentRequired: boolean }
+
+export const workspaceSettings = (workspaceId: string): Record<string, any> => JSON.parse(get('SELECT settings FROM workspaces WHERE id=?', workspaceId)?.settings ?? '{}');
+
+export function brandOf(workspaceId: string): RenderBrand {
+  const s = workspaceSettings(workspaceId);
+  return { name: s.name ?? '', logo: s.logo ?? '', phone: s.phone ?? '', whatsapp: s.whatsapp ?? '', messenger: s.messenger ?? '', consentRequired: !!s.consentRequired };
+}
+
+export function catalogFor(workspaceId: string, exceptId: string) {
+  return all(`SELECT id,slug,name,live FROM pages WHERE workspace_id=? AND status='published' AND id<>? ORDER BY published_at DESC LIMIT 60`, workspaceId, exceptId).map((p) => {
+    const hero = (JSON.parse(p.live ?? '{}').sections ?? []).find((s: any) => s.type === 'hero');
+    return { slug: p.slug as string, name: p.name as string, image: (hero?.image as string) ?? '' };
+  });
+}
+
+const notAvailable = (msg: string) => `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>غير متاح</title><body style="font-family:system-ui,Tahoma;display:grid;place-items:center;min-height:90vh;color:#475467;text-align:center;padding:24px"><p>${escapeHtml(msg)}</p></body></html>`;
+
+function chooseVariant(c: Context, page: Row): { variant: 'a' | 'b'; content: PageContent; expId: string | null } {
+  const base = parseStored(page.live);
+  const exp = get(`SELECT * FROM experiments WHERE page_id=? AND status='running'`, page.id);
+  if (!exp || isBot(c.req.header('user-agent') ?? '')) return { variant: 'a', content: base, expId: null };
+  const name = `lpx_${page.id.slice(0, 8)}`;
+  const cookie = (c.req.header('cookie') ?? '').split('; ').find((x) => x.startsWith(`${name}=`))?.split('=')[1];
+  const variant: 'a' | 'b' = cookie === 'a' || cookie === 'b' ? cookie : Math.random() * 100 < exp.split ? 'b' : 'a';
+  if (cookie !== variant) c.header('Set-Cookie', `${name}=${variant}; Path=/; Max-Age=2592000; SameSite=Lax`, { append: true });
+  return { variant, content: variant === 'b' ? parseStored(exp.content) : base, expId: exp.id };
+}
+
+async function servePage(c: Context, page: Row, canonical: string) {
+  const previewToken = c.req.query('p');
+  const isPreview = !!previewToken && checkPreview(page.id, previewToken);
+  if (page.status !== 'published' && !isPreview) return c.html(notAvailable('هذه الصفحة غير متاحة حاليًا'), 404);
+  const product = page.product_id ? await oms.product(page.product_id) : null;
+  if (page.product_id && !product && !isPreview) return c.html(notAvailable('هذا العرض غير متاح مؤقتًا، جرّب بعد قليل'), 503);
+  if (product && (product.status !== 'ACTIVE' || !product.storeActive) && !isPreview) return c.html(notAvailable('هذا العرض لم يعد متاحًا'), 410);
+
+  const customCode = isPreview ? { head: '', foot: '' } : customCodeFor(page);
+  c.header('Content-Security-Policy', customCode.head || customCode.foot ? CUSTOM_CODE_CSP : SELLING_CSP);
+  c.header('X-Content-Type-Options', 'nosniff');
+  c.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+  c.header('Cache-Control', 'no-cache');
+
+  const ua = c.req.header('user-agent') ?? '';
+  if (isPreview) {
+    c.header('X-Robots-Tag', 'noindex');
+    const geo = product ? await oms.geo(product.country) : null;
+    // Same renderer, preview mode: no island, so a preview link can never place a real order or fire a pixel.
+    return c.html(renderPage({ mode: 'preview', page: page as any, variant: 'a', content: parseStored(page.draft), product, geo, brand: brandOf(page.workspace_id), catalog: catalogFor(page.workspace_id, page.id), pixels: [], canonical, islandSrc: '' }));
+  }
+
+  const { variant, content } = chooseVariant(c, page);
+  if (!isBot(ua)) bumpStats(page.id, variant, 'views_server');
+
+  const key = `${page.id}:${variant}:${canonical}`;
+  let hit = pageCache.get(key);
+  if (!hit || Date.now() - hit.at > 30_000) {
+    const geo = product ? await oms.geo(product.country) : null;
+    const html = localizeImages(renderPage({ mode: 'public', page: page as any, variant, content, product, geo, brand: brandOf(page.workspace_id), catalog: catalogFor(page.workspace_id, page.id), pixels: pixelsForPage(page.workspace_id, page.id), canonical, islandSrc: `/a/${manifest.lp}`, customCode }));
+    hit = { html, etag: `"${createHash('sha1').update(html).digest('hex').slice(0, 20)}"`, at: Date.now() };
+    pageCache.set(key, hit);
+  }
+  c.header('ETag', hit.etag);
+  if (c.req.header('if-none-match') === hit.etag) return c.body(null, 304);
+  return c.html(hit.html);
+}
+
+const orderBody = z.object({
+  full_name: z.string().trim().min(2, 'يرجى إدخال الاسم الكامل.').max(80, 'الاسم طويل جدًا.'),
+  phone: z.string().trim().min(6, 'يرجى إدخال رقم هاتف صحيح.').max(25, 'رقم الهاتف طويل جدًا.'),
+  alt_phone: z.string().trim().max(25, 'رقم الهاتف طويل جدًا.').default(''),
+  address: z.string().trim().min(5, 'يرجى إدخال العنوان بشكل أوضح.').max(200, 'العنوان طويل جدًا.'),
+  city: z.string().trim().min(2, 'يرجى اختيار المدينة.').max(60),
+  notes: z.string().trim().max(500, 'الملاحظات طويلة جدًا.').default(''),
+  offerId: z.string().max(64).default(''),
+  website: z.string().max(0),
+  ms: z.number().optional(),
+  variant: z.enum(['a', 'b']).default('a'),
+  attr: z.record(z.string().max(40), z.string().max(300)).default({}),
+});
+const IDEM = /^[A-Za-z0-9-]{16,64}$/;
+const ATTR_KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'fbclid', 'gclid', 'ttclid', 'sccid', 'fbp', 'fbc', 'ttp', 'scid', 'ga', 'c', 'landing_ref'];
+
+function publishedBySlug(slug: string): Row | undefined {
+  return /^[a-z0-9-]{2,60}$/.test(slug) ? get(`SELECT * FROM pages WHERE slug=? AND status='published'`, slug) : undefined;
+}
+
+export const publicApp = new Hono();
+
+// Custom domain: root path renders the mapped page, only after verification.
+publicApp.use('*', async (c, next) => {
+  const host = (c.req.header('host') ?? '').toLowerCase();
+  if (host === primaryHost || host.startsWith('localhost') || host.startsWith('127.0.0.1')) return next();
+  const path = c.req.path;
+  if (path.startsWith('/lp-api/') || path.startsWith('/a/') || path.startsWith('/m/') || path === '/robots.txt' || path === '/sitemap.xml' || path.startsWith('/webhooks/') || path.startsWith('/internal/') || path === '/health') return next();
+  const d = get('SELECT * FROM domains WHERE host=? AND verified_at IS NOT NULL', host);
+  if (!d) return c.text('Not found', 404);
+  if (path !== '/') return c.redirect('/', 308);
+  const page = get('SELECT * FROM pages WHERE id=?', d.page_id);
+  if (!page) return c.text('Not found', 404);
+  return servePage(c, page, `https://${host}/`);
+});
+
+publicApp.get('/lp/:slug', async (c) => {
+  const slug = c.req.param('slug');
+  const page = /^[a-z0-9-]{2,60}$/.test(slug) ? get('SELECT * FROM pages WHERE slug=?', slug) : undefined;
+  if (!page) {
+    const old = get('SELECT p.slug FROM slug_history h JOIN pages p ON p.id=h.page_id WHERE h.old_slug=?', slug);
+    if (old) return c.redirect(`/lp/${old.slug}${new URL(c.req.url).search}`, 308); // keeps ?c= and utm_*
+    return c.html(notAvailable('هذه الصفحة غير موجودة'), 404);
+  }
+  return servePage(c, page, `${config.publicBase}/lp/${page.slug}`);
+});
+
+publicApp.post('/lp-api/quote/:slug', async (c) => {
+  const rl = rateLimit(`quote:${clientIp(c)}`, 120, 60_000);
+  if (!rl.ok) return limited(c, rl.retryAfter);
+  if (!sameOrigin(c)) return c.json({ error: 'طلب غير مسموح' }, 403);
+  const page = publishedBySlug(c.req.param('slug'));
+  if (!page?.product_id) return c.json({ error: 'غير متاح' }, 404);
+  const b = await c.req.json().catch(() => null) as { offerId?: unknown; city?: unknown } | null;
+  if (!b || typeof b.city !== 'string' || typeof b.offerId !== 'string') return c.json({ error: 'بيانات غير صالحة' }, 400);
+  try {
+    c.header('Cache-Control', 'no-store');
+    return c.json(await oms.quote({ productId: page.product_id, offerId: b.offerId, city: b.city.slice(0, 60) }));
+  } catch (e) {
+    if (e instanceof OmsRejected) return c.json(e.body, e.status as 400);
+    return c.json({ error: 'تعذر حساب المجموع الآن' }, 503);
+  }
+});
+
+publicApp.post('/lp-api/order/:slug', async (c) => {
+  const ip = clientIp(c);
+  const rl = rateLimit(`lp_order:${ip}`, 10, 600_000);
+  if (!rl.ok) return limited(c, rl.retryAfter);
+  if (Number(c.req.header('content-length') ?? 0) > 10_240) return c.json({ error: 'البيانات كبيرة جدًا' }, 413);
+  if (!sameOrigin(c)) return c.json({ error: 'طلب غير مسموح' }, 403);
+  const page = publishedBySlug(c.req.param('slug'));
+  if (!page) return c.json({ error: 'Not found' }, 404);
+  if (!page.product_id) return c.json({ error: 'هذه الصفحة لا تقبل الطلبات حاليًا' }, 409);
+  const idem = c.req.header('idempotency-key') ?? '';
+  if (!IDEM.test(idem)) return c.json({ error: 'بيانات غير صالحة' }, 400);
+
+  const raw = await c.req.json().catch(() => null);
+  if (!raw) return c.json({ error: 'بيانات غير صالحة' }, 400);
+  const parsed = orderBody.safeParse(raw);
+  if (!parsed.success) {
+    const fieldErrors: Record<string, string> = {};
+    for (const i of parsed.error.issues) { const k = String(i.path[0]); if (!fieldErrors[k] && /[؀-ۿ]/.test(i.message)) fieldErrors[k] = i.message; }
+    return c.json({ error: 'يرجى التأكد من صحة بيانات الطلب.', fieldErrors }, 400);
+  }
+  const v = parsed.data;
+  // A bot fills the form in under a second; a person cannot.
+  if (typeof v.ms === 'number' && v.ms < 1200) return c.json({ error: 'تعذر إرسال الطلب، حاول مرة أخرى' }, 400);
+
+  const product = await oms.product(page.product_id);
+  if (!product) return c.json({ error: 'هذا المنتج غير متاح للطلب حاليًا' }, 409);
+  if (product.status !== 'ACTIVE' || !product.storeActive) return c.json({ error: 'هذا العرض لم يعد متاحًا' }, 409);
+  if (!isValidPhone(v.phone, product.country)) return c.json({ error: 'يرجى التأكد من صحة بيانات الطلب.', fieldErrors: { phone: phoneError(product.country) } }, 400);
+
+  const attribution: Record<string, string> = {};
+  for (const k of ATTR_KEYS) if (v.attr[k]) attribution[k] = v.attr[k];
+  const ua = c.req.header('user-agent') ?? '';
+  const settings = workspaceSettings(page.workspace_id);
+  const matchPhone = phoneForMatching(v.phone, product.country);
+  const dedupeHours = typeof settings.duplicateHours === 'number' ? settings.duplicateHours : 24;
+  const result = await placeOrder({
+    page, variant: v.variant, idem: `lp:${page.id}:${idem}`, country: product.country,
+    test: ((settings.testPhones ?? []) as string[]).includes(matchPhone.slice(-9)),
+    dedupe: sha256(`${page.workspace_id}:${page.product_id}:${matchPhone}`), dedupeWindowMs: dedupeHours * 3600_000,
+    input: {
+      productId: page.product_id, offerId: v.offerId, landingPageId: page.id, full_name: v.full_name, phone: v.phone,
+      alt_phone: v.alt_phone || undefined, address: v.address, city: v.city, notes: v.notes || undefined,
+      campaign: attribution.c, deviceClass: deviceClass(ua), attribution,
+    },
+    match: { phone: v.phone, city: v.city, country: product.country, ip, ua, name: v.full_name, fbp: attribution.fbp, fbc: attribution.fbc, ttclid: attribution.ttclid, ttp: attribution.ttp, sccid: attribution.sccid, scid: attribution.scid, ga: attribution.ga },
+    source: attribution.utm_source ?? '',
+  });
+  // It became an order, so nobody should chase it as abandoned.
+  if (result.kind === 'sent' || result.kind === 'queued' || result.kind === 'held') run('DELETE FROM leads WHERE page_id=? AND (session_key=? OR phone_hash=?)', page.id, idem, sha256(matchPhone));
+  if (result.kind === 'sent' || result.kind === 'held') return c.json(result.receipt);
+  if (result.kind === 'queued') return c.json({ success: true, queued: true, ref: result.ref }, 202);
+  if (result.kind === 'in_flight') return c.json({ error: 'طلبك قيد الإرسال، انتظر لحظة' }, 409);
+  return c.json(result.body, result.status as 400);
+});
+
+publicApp.post('/lp-api/upsell/:slug/:number', async (c) => {
+  const rl = rateLimit(`upsell:${clientIp(c)}`, 30, 600_000);
+  if (!rl.ok) return limited(c, rl.retryAfter);
+  if (!sameOrigin(c)) return c.json({ error: 'طلب غير مسموح' }, 403);
+  const page = publishedBySlug(c.req.param('slug'));
+  const number = c.req.param('number');
+  const order = page ? get('SELECT * FROM orders WHERE order_number=? AND page_id=?', number, page.id) : undefined;
+  if (!order) return c.json({ error: 'Not found' }, 404);
+  const b = await c.req.json().catch(() => null) as { token?: unknown; offerId?: unknown } | null;
+  if (!b || typeof b.token !== 'string' || typeof b.offerId !== 'string') return c.json({ error: 'بيانات غير صالحة' }, 400);
+  try {
+    const r = await oms.addToOrder(number, { token: b.token, offerId: b.offerId });
+    run('UPDATE orders SET total=? WHERE id=?', r.total, order.id);
+    run('UPDATE stats_daily SET revenue=revenue+? WHERE page_id=? AND day=? AND variant=?', r.added, order.page_id, new Date(order.created_at).toISOString().slice(0, 10), order.variant);
+    // No second Purchase: one order is one sale on every ad platform, whatever was accepted afterwards.
+    return c.json(r);
+  } catch (e) {
+    if (e instanceof OmsRejected) return c.json(e.body, e.status as 400);
+    return c.json({ error: 'تعذر تبديل العرض الآن' }, 503);
+  }
+});
+
+const leadBody = z.object({ key: z.string().regex(IDEM), name: z.string().trim().max(80).default(''), phone: z.string().trim().min(6).max(25), city: z.string().trim().max(60).default('') });
+
+publicApp.post('/lp-api/lead/:slug', async (c) => {
+  const rl = rateLimit(`lead:${clientIp(c)}`, 40, 600_000);
+  if (!rl.ok || !sameOrigin(c) || isBot(c.req.header('user-agent') ?? '')) return c.body(null, 204);
+  const page = publishedBySlug(c.req.param('slug'));
+  const parsed = leadBody.safeParse(await c.req.json().catch(() => null));
+  if (!page?.product_id || !parsed.success) return c.body(null, 204);
+  const product = await oms.product(page.product_id).catch(() => null);
+  const b = parsed.data;
+  if (!product || !isValidPhone(b.phone, product.country)) return c.body(null, 204);
+  const now = Date.now(), phone = phoneForMatching(b.phone, product.country);
+  run(`INSERT INTO leads(id,workspace_id,page_id,session_key,name_enc,phone_enc,phone_hash,city,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(page_id,session_key) DO UPDATE SET name_enc=excluded.name_enc, phone_enc=excluded.phone_enc, phone_hash=excluded.phone_hash, city=excluded.city, updated_at=excluded.updated_at WHERE status='new'`,
+    uid(), page.workspace_id, page.id, b.key, encrypt(b.name), encrypt(phone), sha256(phone), b.city, now, now);
+  return c.body(null, 204);
+});
+
+publicApp.post('/lp-api/e', async (c) => {
+  const ip = clientIp(c);
+  // A cap even for an unknown address, sized so a busy minute still counts in full.
+  if (!rateLimit(`beacon:${ip}`, 2400, 60_000).ok) return c.body(null, 204);
+  const text = await c.req.text();
+  if (text.length > 400) return c.body(null, 204);
+  let j: any; try { j = JSON.parse(text); } catch { return c.body(null, 204); }
+  if (typeof j?.p !== 'string' || (j.v !== 'a' && j.v !== 'b')) return c.body(null, 204);
+  if (isBot(c.req.header('user-agent') ?? '') || !get(`SELECT 1 x FROM pages WHERE id=? AND status='published'`, j.p)) return c.body(null, 204);
+  if (j.t === 'view') { bumpStats(j.p, j.v, 'views'); bumpSource(j.p, typeof j.u === 'string' ? j.u : '', 'views'); }
+  else if (j.t === 'ic') bumpStats(j.p, j.v, 'ics');
+  return c.body(null, 204);
+});
+
+publicApp.post('/webhooks/oms', async (c) => {
+  const body = await c.req.text();
+  const ts = c.req.header('x-zaki-timestamp') ?? '';
+  const sig = c.req.header('x-zaki-signature') ?? '';
+  const delivery = c.req.header('x-zaki-delivery') ?? '';
+  const expected = `sha256=${hmac(config.omsWebhookSecret, `${ts}.${body}`)}`;
+  if (!safeEqual(sig, expected)) return c.json({ error: 'bad signature' }, 401);
+  if (Math.abs(Date.now() - Number(ts)) > 600_000) return c.json({ error: 'stale' }, 401);
+  if (delivery) {
+    const fresh = run('INSERT OR IGNORE INTO inbox(delivery_id,received_at) VALUES(?,?)', delivery, Date.now());
+    if (fresh.changes === 0) return c.json({ ok: true, duplicate: true });
+  }
+  let env: any; try { env = JSON.parse(body); } catch { return c.json({ error: 'bad json' }, 400); }
+  if (typeof env?.event !== 'string' || typeof env?.data !== 'object') return c.json({ error: 'bad envelope' }, 400);
+  handleOmsEvent(env.event, env.data);
+  return c.json({ ok: true });
+});
+
+// Caddy on-demand TLS asks here before issuing a certificate.
+publicApp.get('/internal/tls-allow', (c) => {
+  // Only the local reverse proxy asks this; from the internet it would be a domain-enumeration oracle.
+  if (config.trustProxy && c.req.header('x-forwarded-for') && config.production) return c.text('no', 404);
+  const d = get('SELECT 1 x FROM domains WHERE host=? AND verified_at IS NOT NULL', (c.req.query('domain') ?? '').toLowerCase());
+  return d ? c.text('ok') : c.text('no', 404);
+});
+
+publicApp.get('/robots.txt', (c) => c.text(`User-agent: *\nDisallow: /admin\nDisallow: /admin-api\nDisallow: /lp-api\nSitemap: ${config.publicBase}/sitemap.xml\n`));
+publicApp.get('/sitemap.xml', (c) => {
+  const pages = all(`SELECT slug, live, published_at FROM pages WHERE status='published'`).filter((p) => !JSON.parse(p.live ?? '{}').seo?.noindex);
+  c.header('Content-Type', 'application/xml; charset=utf-8');
+  return c.body(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${pages.map((p) => `<url><loc>${config.publicBase}/lp/${p.slug}</loc><lastmod>${new Date(p.published_at).toISOString().slice(0, 10)}</lastmod></url>`).join('')}</urlset>`);
+});
+
+publicApp.get('/health', async (c) => {
+  let omsOk = false; try { omsOk = (await oms.health()).ok; } catch { /* reported below */ }
+  return c.json({ ok: true, oms: omsOk, queued: get(`SELECT COUNT(*) n FROM orders WHERE status='queued'`)!.n });
+});
+
+export { OmsDown, sha256, audit };

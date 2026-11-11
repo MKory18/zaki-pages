@@ -1,0 +1,614 @@
+import { Hono, type Context, type MiddlewareHandler } from 'hono';
+import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
+import { randomBytes } from 'node:crypto';
+import { z } from 'zod';
+import { all, audit, get, rateLimit, run, tx, uid, type Row } from './db.ts';
+import { config } from './config.ts';
+import { domainToken, encrypt, hashPassword, secretHint, decrypt, sha256, signPreview, verifyPassword } from './secrets.ts';
+import { oms, OmsDown, OmsRejected } from './oms.ts';
+import { pageCache, parseStored, publishPage, purgePage, releaseHeld, verifyDomain } from './services.ts';
+import { storeMedia, toWebp } from './images.ts';
+import { renderFragment, renderPage } from './render/page.ts';
+import { brandOf, catalogFor, clientIp, manifest } from './public.ts';
+import { contentRefusal, contentSchema, starterSections, themeSchema, type PageContent } from '../shared/sections.ts';
+import { buildContent, STRUCTURES } from '../shared/structures.ts';
+import { DESIGNS, designById } from '../shared/designs.ts';
+import { normalizeHost, slugProblem, suggestSlug } from '../shared/slug.ts';
+
+type Env = { Variables: { user: Row } };
+export const adminApp = new Hono<Env>();
+
+const leadQuietMs = () => Number(process.env.ZP_LEAD_QUIET_MS ?? 15 * 60_000);
+const COOKIE = 'zp_session';
+const SESSION_MS = 14 * 864e5;
+// An editor changes drafts, a publisher decides what visitors see, the owner holds settings and code.
+const ROLE_RANK: Record<string, number> = { viewer: 1, editor: 2, publisher: 3, owner: 4 };
+
+adminApp.onError((err, c) => {
+  console.error('[admin]', err);
+  return c.json({ error: 'حدث خطأ داخلي' }, 500);
+});
+
+adminApp.post('/login', async (c) => {
+  const rl = rateLimit(`login:${clientIp(c)}`, 10, 600_000);
+  if (!rl.ok) { c.header('Retry-After', String(rl.retryAfter)); return c.json({ error: 'محاولات كثيرة، انتظر قليلًا' }, 429); }
+  const b = await c.req.json().catch(() => ({})) as { email?: string; password?: string };
+  const u = get('SELECT * FROM users WHERE email=?', (b.email ?? '').trim().toLowerCase());
+  if (!u || !verifyPassword(b.password ?? '', u.pass)) return c.json({ error: 'البريد أو كلمة المرور غير صحيحة' }, 401);
+  const token = randomBytes(32).toString('hex');
+  run('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)', sha256(token), u.id, Date.now() + SESSION_MS);
+  setCookie(c, COOKIE, token, { httpOnly: true, sameSite: 'Lax', secure: config.production, path: '/', maxAge: SESSION_MS / 1000 });
+  return c.json({ email: u.email, role: u.role });
+});
+
+const requireAuth: MiddlewareHandler<Env> = async (c, next) => {
+  const token = getCookie(c, COOKIE);
+  const u = token ? get('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?', sha256(token), Date.now()) : undefined;
+  if (!u) return c.json({ error: 'سجّل الدخول أولاً' }, 401);
+  if (c.req.method !== 'GET') {
+    const origin = c.req.header('origin');
+    if (origin) {
+      const allowed = new URL(origin).host === c.req.header('host') || (!config.production && origin.includes('localhost'));
+      if (!allowed) return c.json({ error: 'طلب غير موثوق المصدر' }, 403);
+    }
+  }
+  c.set('user', u);
+  await next();
+};
+const need = (role: 'editor' | 'publisher' | 'owner'): MiddlewareHandler<Env> => async (c, next) => {
+  if (ROLE_RANK[c.get('user').role] < ROLE_RANK[role]) return c.json({ error: 'ليس لديك صلاحية لهذا الإجراء' }, 403);
+  await next();
+};
+adminApp.use('*', async (c, next) => (c.req.path.endsWith('/login') ? next() : requireAuth(c, next)));
+
+adminApp.post('/logout', (c) => {
+  const token = getCookie(c, COOKIE);
+  if (token) run('DELETE FROM sessions WHERE token_hash=?', sha256(token));
+  deleteCookie(c, COOKIE, { path: '/' });
+  return c.json({ ok: true });
+});
+adminApp.get('/me', (c) => { const u = c.get('user'); return c.json({ email: u.email, role: u.role }); });
+
+function omsFail(c: Context, e: unknown) {
+  if (e instanceof OmsRejected) return c.json(e.body, e.status as 400);
+  if (e instanceof OmsDown) return c.json({ error: 'تعذر الوصول إلى نظام الطلبات الآن' }, 503);
+  throw e;
+}
+
+adminApp.get('/products', async (c) => {
+  try { return c.json({ products: await oms.listProducts() }); } catch (e) { return omsFail(c, e); }
+});
+
+adminApp.get('/status', async (c) => {
+  let omsOk = false; try { omsOk = (await oms.health()).ok; } catch { /* shown as down */ }
+  const ws = c.get('user').workspace_id;
+  const q = (s: string) => get(`SELECT COUNT(*) n FROM orders WHERE workspace_id=? AND status='${s}'`, ws)!.n as number;
+  return c.json({ oms: omsOk, queued: q('queued'), dead: q('dead'), failedConversions: get(`SELECT COUNT(*) n FROM conversions WHERE status='failed'`)!.n });
+});
+
+const pageOf = (c: Context<Env>): Row | undefined => get('SELECT * FROM pages WHERE id=? AND workspace_id=?', c.req.param('id'), c.get('user').workspace_id);
+
+function summary(p: Row) {
+  const s = get(`SELECT COALESCE(SUM(views),0) v, COALESCE(SUM(orders),0) o, COALESCE(SUM(revenue),0) r FROM stats_daily WHERE page_id=? AND day>=date('now','-6 day')`, p.id)!;
+  const design = JSON.parse(p.draft).theme?.design ?? '';
+  return { id: p.id, slug: p.slug, name: p.name, productId: p.product_id, status: p.status, publishAt: p.publish_at, publishedAt: p.published_at, updatedAt: p.updated_at, hasUnpublished: p.status === 'published' && p.live !== p.draft, design, views7: s.v, orders7: s.o, revenue7: s.r };
+}
+
+adminApp.get('/pages', (c) => c.json({ pages: all('SELECT * FROM pages WHERE workspace_id=? ORDER BY updated_at DESC', c.get('user').workspace_id).map(summary) }));
+
+const createBody = z.object({ name: z.string().trim().min(1, 'اسم الصفحة مطلوب').max(80), slug: z.string().optional(), productId: z.string().nullable().default(null), structure: z.string().optional(), design: z.string().optional() });
+
+function uniqueSlug(base: string): string {
+  let s = base, n = 1;
+  while (get('SELECT 1 x FROM pages WHERE slug=?', s) || get('SELECT 1 x FROM slug_history WHERE old_slug=?', s)) s = `${base}-${++n}`;
+  return s;
+}
+
+adminApp.post('/pages', need('editor'), async (c) => {
+  const parsed = createBody.safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) return c.json({ error: parsed.error.issues[0].message }, 400);
+  const b = parsed.data;
+  const product = b.productId ? await oms.product(b.productId) : null;
+  if (b.productId && !product) return c.json({ error: 'المنتج غير موجود في نظام الطلبات' }, 400);
+  const slug = b.slug ? b.slug.trim().toLowerCase() : uniqueSlug(suggestSlug(product?.sku || b.name));
+  const problem = slugProblem(slug);
+  if (problem) return c.json({ error: problem }, 400);
+  if (get('SELECT 1 x FROM pages WHERE slug=?', slug)) return c.json({ error: 'هذا الرابط مستخدم' }, 409);
+  const content: PageContent = b.structure
+    ? buildContent(b.structure, b.design ?? DESIGNS[0].id, product ?? undefined)
+    : { v: 1, theme: themeSchema.parse({ ...(designById(b.design ?? '') ?? DESIGNS[0]).theme, design: b.design ?? DESIGNS[0].id }), sections: starterSections(), seo: { title: '', description: '', image: '', noindex: false } };
+  const u = c.get('user'), id = uid(), now = Date.now();
+  run('INSERT INTO pages(id,workspace_id,slug,name,product_id,draft,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)', id, u.workspace_id, slug, b.name, b.productId, JSON.stringify(content), now, now);
+  audit(u.workspace_id, u.email, 'page.create', id, { slug });
+  return c.json({ id, slug });
+});
+
+async function pageDetail(p: Row) {
+  const exp = get(`SELECT * FROM experiments WHERE page_id=? AND status='running'`, p.id);
+  return { ...summary(p), rev: p.rev, content: parseStored(p.draft), experiment: exp ? { id: exp.id, split: exp.split, content: parseStored(exp.content) } : null };
+}
+
+adminApp.get('/pages/:id', async (c) => { const p = pageOf(c); return p ? c.json(await pageDetail(p)) : c.json({ error: 'الصفحة غير موجودة' }, 404); });
+
+function countdownRefused(content: PageContent, product: Awaited<ReturnType<typeof oms.product>>): string | null {
+  const wants = content.sections.some((s) => s.enabled && s.type === 'urgency' && s.countdown === 'offer');
+  if (!wants) return null;
+  const has = product?.offers.some((o) => o.endsAt && Date.parse(o.endsAt) > Date.now());
+  return has ? null : 'العدّاد التلقائي يقرأ تاريخ انتهاء العرض، وما في عرض له تاريخ انتهاء بعد. حدّد تاريخ انتهاء للعرض أولاً، أو اختر المدة اليدوية.';
+}
+
+adminApp.put('/pages/:id/draft', need('editor'), async (c) => {
+  const p = pageOf(c);
+  if (!p) return c.json({ error: 'الصفحة غير موجودة' }, 404);
+  const rl = rateLimit(`save:${p.workspace_id}`, 1200, 600_000);
+  if (!rl.ok) { c.header('Retry-After', String(rl.retryAfter)); return c.json({ error: `حفظ متكرر جدًا. أعد المحاولة بعد ${rl.retryAfter} ثانية` }, 429); }
+  const b = await c.req.json().catch(() => null) as { content?: unknown; baseRev?: number } | null;
+  if (!b) return c.json({ error: 'بيانات غير صالحة' }, 400);
+  if (b.baseRev !== p.rev) return c.json({ error: 'الصفحة تعدّلت من نافذة أخرى', code: 'CONFLICT', rev: p.rev }, 409);
+  const parsed = contentSchema.safeParse(b.content);
+  if (!parsed.success) return c.json({ error: contentRefusal(parsed.error, b.content) }, 400);
+  const product = p.product_id ? await oms.product(p.product_id) : null;
+  const refused = countdownRefused(parsed.data, product);
+  if (refused) return c.json({ error: refused }, 400);
+  const u = c.get('user');
+  const today = new Date().toISOString().slice(0, 10);
+  for (const s of parsed.data.sections) if (s.type === 'reviews') for (const it of s.items) if (it.text && !it.addedBy) { it.addedBy = u.email; it.addedAt = today; }
+  const rev = p.rev + 1;
+  run('UPDATE pages SET draft=?, rev=?, updated_at=? WHERE id=?', JSON.stringify(parsed.data), rev, Date.now(), p.id);
+  return c.json({ rev });
+});
+
+const renderCtx = async (p: Row, content: PageContent) => {
+  const product = p.product_id ? await oms.product(p.product_id) : null;
+  const geo = product ? await oms.geo(product.country) : null;
+  return { mode: 'preview' as const, page: p as any, variant: 'a' as const, content, product, geo, brand: brandOf(p.workspace_id), catalog: catalogFor(p.workspace_id, p.id), pixels: [], canonical: '', islandSrc: '' };
+};
+
+adminApp.post('/pages/:id/render', async (c) => {
+  const p = pageOf(c);
+  if (!p) return c.json({ error: 'الصفحة غير موجودة' }, 404);
+  const b = await c.req.json().catch(() => null);
+  const parsed = contentSchema.safeParse(b);
+  if (!parsed.success) return c.json({ error: contentRefusal(parsed.error, b) }, 400);
+  return c.json({ ...renderFragment(await renderCtx(p, parsed.data)), treatment: parsed.data.theme.treatment });
+});
+
+function frameHeaders(c: Context) {
+  c.header('Content-Security-Policy', `default-src 'self'; script-src 'self'; img-src 'self' data: https:${config.production ? '' : ' http:'}; style-src 'self' 'unsafe-inline'; font-src 'self'; frame-ancestors 'self'${config.production ? '' : ' http://localhost:5173'}`);
+  c.header('Cache-Control', 'no-store');
+}
+
+adminApp.get('/pages/:id/frame', async (c) => {
+  const p = pageOf(c);
+  if (!p) return c.text('Not found', 404);
+  frameHeaders(c);
+  return c.html(renderPage({ ...(await renderCtx(p, parseStored(p.draft))), previewSrc: `/a/${manifest.preview}` }));
+});
+
+adminApp.get('/design-preview/:design', (c) => {
+  const design = designById(c.req.param('design'));
+  if (!design) return c.text('Not found', 404);
+  frameHeaders(c);
+  c.header('Cache-Control', 'private, max-age=600');
+  const content = buildContent(c.req.query('structure') ?? 'offer-first', design.id, { name: 'اسم منتجك هنا', images: [] });
+  return c.html(renderPage({ mode: 'preview', page: { id: 'x', slug: 'x', name: design.name }, variant: 'a', content, product: {
+    id: 'demo', sku: 'demo', name: 'اسم منتجك هنا', description: '', images: [], basePrice: 25, currency: 'JOD', minorUnit: 3, country: 'JO', storeName: '', status: 'ACTIVE', storeActive: true, availableStock: null,
+    offers: [{ id: 'a', name: 'قطعة واحدة', quantity: 1, freeQuantity: 0, price: 25, listPrice: null, compareAtPrice: null, isDefault: false, deliveryIncluded: true, endsAt: null, sortOrder: 0 }, { id: 'b', name: 'قطعتان', quantity: 2, freeQuantity: 0, price: 45, listPrice: 50, compareAtPrice: null, isDefault: true, deliveryIncluded: true, endsAt: null, sortOrder: 1 }],
+  }, geo: null, brand: { name: '', logo: '', phone: '', whatsapp: '' }, catalog: [], pixels: [], canonical: '', islandSrc: '' }));
+});
+
+adminApp.post('/pages/:id/preview-token', need('editor'), (c) => {
+  const p = pageOf(c);
+  if (!p) return c.json({ error: 'الصفحة غير موجودة' }, 404);
+  return c.json({ url: `${config.publicBase}/lp/${p.slug}?p=${signPreview(p.id)}` });
+});
+
+adminApp.post('/pages/:id/publish', need('publisher'), async (c) => {
+  const p = pageOf(c);
+  if (!p) return c.json({ error: 'الصفحة غير موجودة' }, 404);
+  if (!p.product_id) return c.json({ error: 'اربط الصفحة بمنتج قبل النشر حتى تستقبل طلبات' }, 400);
+  const product = await oms.product(p.product_id);
+  if (!product) return c.json({ error: 'تعذر قراءة المنتج من نظام الطلبات' }, 400);
+  const refused = countdownRefused(parseStored(p.draft), product);
+  if (refused) return c.json({ error: refused }, 400);
+  publishPage(p, c.get('user').email);
+  return c.json(await pageDetail(get('SELECT * FROM pages WHERE id=?', p.id)!));
+});
+
+adminApp.post('/pages/:id/schedule', need('publisher'), async (c) => {
+  const p = pageOf(c);
+  if (!p) return c.json({ error: 'الصفحة غير موجودة' }, 404);
+  const { at } = await c.req.json().catch(() => ({})) as { at?: number | null };
+  if (at == null) run('UPDATE pages SET publish_at=NULL WHERE id=?', p.id);
+  else {
+    if (typeof at !== 'number' || at <= Date.now()) return c.json({ error: 'اختر وقتًا في المستقبل' }, 400);
+    if (!p.product_id) return c.json({ error: 'اربط الصفحة بمنتج قبل الجدولة' }, 400);
+    run('UPDATE pages SET publish_at=? WHERE id=?', at, p.id);
+  }
+  audit(p.workspace_id, c.get('user').email, 'page.schedule', p.id, { at });
+  return c.json({ publishAt: at ?? null });
+});
+
+adminApp.post('/pages/:id/unpublish', need('publisher'), (c) => {
+  const p = pageOf(c);
+  if (!p) return c.json({ error: 'الصفحة غير موجودة' }, 404);
+  run(`UPDATE pages SET status='paused', publish_at=NULL, updated_at=? WHERE id=?`, Date.now(), p.id);
+  purgePage(p.id);
+  audit(p.workspace_id, c.get('user').email, 'page.unpublish', p.id);
+  return c.json({ ok: true });
+});
+
+adminApp.post('/pages/:id/duplicate', need('editor'), (c) => {
+  const p = pageOf(c);
+  if (!p) return c.json({ error: 'الصفحة غير موجودة' }, 404);
+  const id = uid(), now = Date.now(), slug = uniqueSlug(`${p.slug.slice(0, 50)}-copy`);
+  run('INSERT INTO pages(id,workspace_id,slug,name,product_id,draft,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)', id, p.workspace_id, slug, `${p.name} (نسخة)`, p.product_id, p.draft, now, now);
+  audit(p.workspace_id, c.get('user').email, 'page.duplicate', id, { from: p.id });
+  return c.json({ id, slug });
+});
+
+adminApp.delete('/pages/:id', need('owner'), (c) => {
+  const p = pageOf(c);
+  if (!p) return c.json({ error: 'الصفحة غير موجودة' }, 404);
+  if (p.status === 'published') return c.json({ error: 'أوقف نشر الصفحة قبل حذفها' }, 400);
+  run('DELETE FROM pages WHERE id=?', p.id);
+  audit(p.workspace_id, c.get('user').email, 'page.delete', p.id, { slug: p.slug });
+  return c.json({ ok: true });
+});
+
+adminApp.patch('/pages/:id/settings', need('editor'), async (c) => {
+  const p = pageOf(c);
+  if (!p) return c.json({ error: 'الصفحة غير موجودة' }, 404);
+  const b = await c.req.json().catch(() => ({})) as { name?: string; slug?: string; productId?: string | null };
+  const u = c.get('user');
+  if (b.slug !== undefined && b.slug !== p.slug) {
+    const slug = b.slug.trim().toLowerCase();
+    const problem = slugProblem(slug);
+    if (problem) return c.json({ error: problem }, 400);
+    if (get('SELECT 1 x FROM pages WHERE slug=? AND id<>?', slug, p.id)) return c.json({ error: 'هذا الرابط مستخدم' }, 409);
+    tx(() => {
+      run('DELETE FROM slug_history WHERE old_slug=?', slug);
+      run('INSERT OR REPLACE INTO slug_history(old_slug,page_id) VALUES(?,?)', p.slug, p.id);
+      run('UPDATE pages SET slug=? WHERE id=?', slug, p.id);
+    });
+    audit(p.workspace_id, u.email, 'page.slug', p.id, { from: p.slug, to: slug });
+  }
+  if (typeof b.name === 'string' && b.name.trim()) run('UPDATE pages SET name=? WHERE id=?', b.name.trim().slice(0, 80), p.id);
+  if (b.productId !== undefined) {
+    if (b.productId && !(await oms.product(b.productId))) return c.json({ error: 'المنتج غير موجود في نظام الطلبات' }, 400);
+    run('UPDATE pages SET product_id=? WHERE id=?', b.productId, p.id);
+  }
+  purgePage(p.id);
+  return c.json(summary(get('SELECT * FROM pages WHERE id=?', p.id)!));
+});
+
+adminApp.get('/pages/:id/versions', (c) => {
+  const p = pageOf(c);
+  if (!p) return c.json({ error: 'الصفحة غير موجودة' }, 404);
+  return c.json({ versions: all('SELECT id,n,by_email,created_at FROM page_versions WHERE page_id=? ORDER BY n DESC', p.id) });
+});
+
+adminApp.post('/pages/:id/versions/:vid/restore', need('editor'), async (c) => {
+  const p = pageOf(c);
+  if (!p) return c.json({ error: 'الصفحة غير موجودة' }, 404);
+  const v = get('SELECT * FROM page_versions WHERE id=? AND page_id=?', c.req.param('vid'), p.id);
+  if (!v) return c.json({ error: 'النسخة غير موجودة' }, 404);
+  run('UPDATE pages SET draft=?, rev=rev+1, updated_at=? WHERE id=?', v.content, Date.now(), p.id);
+  audit(p.workspace_id, c.get('user').email, 'page.restore_draft', p.id, { version: v.n });
+  return c.json(await pageDetail(get('SELECT * FROM pages WHERE id=?', p.id)!));
+});
+
+// ── A/B ─────────────────────────────────────────────────────────────────
+function zTest(va: number, oa: number, vb: number, ob: number): number | null {
+  if (va < 100 || vb < 100) return null;
+  const pa = oa / va, pb = ob / vb, p = (oa + ob) / (va + vb);
+  const se = Math.sqrt(p * (1 - p) * (1 / va + 1 / vb));
+  return se === 0 ? null : (pb - pa) / se;
+}
+
+adminApp.get('/pages/:id/experiment', (c) => {
+  const p = pageOf(c);
+  if (!p) return c.json({ error: 'الصفحة غير موجودة' }, 404);
+  const exp = get(`SELECT * FROM experiments WHERE page_id=? AND status='running'`, p.id);
+  if (!exp) return c.json({ experiment: null });
+  const day = new Date(exp.created_at).toISOString().slice(0, 10);
+  const row = (v: string) => get('SELECT COALESCE(SUM(views),0) views, COALESCE(SUM(orders),0) orders, COALESCE(SUM(revenue),0) revenue FROM stats_daily WHERE page_id=? AND variant=? AND day>=?', p.id, v, day)!;
+  const a = row('a'), b = row('b');
+  const z = zTest(a.views, a.orders, b.views, b.orders);
+  return c.json({ experiment: { id: exp.id, split: exp.split, a, b, confident: z != null && Math.abs(z) >= 1.96, leader: z == null ? null : z > 0 ? 'b' : 'a' } });
+});
+
+adminApp.post('/pages/:id/experiment', need('publisher'), (c) => {
+  const p = pageOf(c);
+  if (!p) return c.json({ error: 'الصفحة غير موجودة' }, 404);
+  if (p.status !== 'published') return c.json({ error: 'انشر الصفحة أولًا لتبدأ التجربة' }, 400);
+  if (get(`SELECT 1 x FROM experiments WHERE page_id=? AND status='running'`, p.id)) return c.json({ error: 'في تجربة شغالة بالفعل' }, 409);
+  run(`INSERT INTO experiments(id,page_id,status,split,content,created_at) VALUES(?,?,'running',50,?,?)`, uid(), p.id, p.live, Date.now());
+  purgePage(p.id);
+  audit(p.workspace_id, c.get('user').email, 'experiment.start', p.id);
+  return c.json({ ok: true });
+});
+
+adminApp.put('/pages/:id/experiment', need('publisher'), async (c) => {
+  const p = pageOf(c);
+  if (!p) return c.json({ error: 'الصفحة غير موجودة' }, 404);
+  const b = await c.req.json().catch(() => null) as { content?: unknown; split?: number } | null;
+  if (!b) return c.json({ error: 'بيانات غير صالحة' }, 400);
+  if (b.content !== undefined) {
+    const parsed = contentSchema.safeParse(b.content);
+    if (!parsed.success) return c.json({ error: contentRefusal(parsed.error, b.content) }, 400);
+    run(`UPDATE experiments SET content=? WHERE page_id=? AND status='running'`, JSON.stringify(parsed.data), p.id);
+  }
+  if (typeof b.split === 'number' && b.split >= 5 && b.split <= 95) run(`UPDATE experiments SET split=? WHERE page_id=? AND status='running'`, Math.round(b.split), p.id);
+  purgePage(p.id);
+  return c.json({ ok: true });
+});
+
+adminApp.delete('/pages/:id/experiment', need('publisher'), async (c) => {
+  const p = pageOf(c);
+  if (!p) return c.json({ error: 'الصفحة غير موجودة' }, 404);
+  const winner = c.req.query('winner') === 'b' ? 'b' : 'a';
+  const exp = get(`SELECT * FROM experiments WHERE page_id=? AND status='running'`, p.id);
+  if (!exp) return c.json({ error: 'لا توجد تجربة شغالة' }, 404);
+  run(`UPDATE experiments SET status='ended', winner=?, ended_at=? WHERE id=?`, winner, Date.now(), exp.id);
+  if (winner === 'b') {
+    run('UPDATE pages SET draft=?, rev=rev+1 WHERE id=?', exp.content, p.id);
+    publishPage(get('SELECT * FROM pages WHERE id=?', p.id)!, c.get('user').email);
+  }
+  purgePage(p.id);
+  audit(p.workspace_id, c.get('user').email, 'experiment.end', p.id, { winner });
+  return c.json(await pageDetail(get('SELECT * FROM pages WHERE id=?', p.id)!));
+});
+
+// ── pixels ──────────────────────────────────────────────────────────────
+const PIXEL_RULES: Record<string, RegExp> = {
+  META: /^\d{15,16}$/, TIKTOK: /^[A-Z0-9]{10,30}$/,
+  SNAPCHAT: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+  GOOGLE: /^(G|AW|GT)-[A-Z0-9]+(\/[\w-]+)?$/,
+};
+const pixelView = (p: Row) => ({ id: p.id, platform: p.platform, pixelId: p.pixel_id, name: p.name, enabled: !!p.enabled, pageIds: p.page_ids ? JSON.parse(p.page_ids) : null, orderEvent: p.order_event, sendViewContent: !!p.send_view, sendAddToCart: !!p.send_atc, sendInitiateCheckout: !!p.send_ic, capiOn: p.capi_on, capiTestCode: p.capi_test_code ?? '', capiHint: p.capi_token ? secretHint(decrypt(p.capi_token)) : '' });
+
+adminApp.get('/pixels', (c) => c.json({ pixels: all('SELECT * FROM pixels WHERE workspace_id=? ORDER BY created_at', c.get('user').workspace_id).map(pixelView) }));
+
+adminApp.post('/pixels', need('editor'), async (c) => {
+  const b = await c.req.json().catch(() => ({})) as Record<string, any>;
+  const rule = PIXEL_RULES[b.platform];
+  if (!rule) return c.json({ error: 'منصة غير مدعومة' }, 400);
+  const pixelId = String(b.pixelId ?? '').trim();
+  if (!rule.test(pixelId)) return c.json({ error: 'معرّف البكسل غير صالح لهذه المنصة' }, 400);
+  const u = c.get('user');
+  if (get('SELECT 1 x FROM pixels WHERE workspace_id=? AND platform=? AND pixel_id=?', u.workspace_id, b.platform, pixelId)) return c.json({ error: 'هذا البكسل مضاف بالفعل' }, 409);
+  const id = uid();
+  run('INSERT INTO pixels(id,workspace_id,platform,pixel_id,name,created_at) VALUES(?,?,?,?,?,?)', id, u.workspace_id, b.platform, pixelId, String(b.name ?? b.platform).slice(0, 60), Date.now());
+  audit(u.workspace_id, u.email, 'pixel.create', id, { platform: b.platform });
+  purgePage();
+  return c.json(pixelView(get('SELECT * FROM pixels WHERE id=?', id)!));
+});
+
+adminApp.patch('/pixels/:id', need('editor'), async (c) => {
+  const u = c.get('user');
+  const p = get('SELECT * FROM pixels WHERE id=? AND workspace_id=?', c.req.param('id'), u.workspace_id);
+  if (!p) return c.json({ error: 'البكسل غير موجود' }, 404);
+  const b = await c.req.json().catch(() => ({})) as Record<string, any>;
+  if (b.orderEvent !== undefined && !['Purchase', 'Lead'].includes(b.orderEvent)) return c.json({ error: 'قيمة غير صالحة' }, 400);
+  if (b.capiOn !== undefined && !['created', 'confirmed', 'delivered'].includes(b.capiOn)) return c.json({ error: 'قيمة غير صالحة' }, 400);
+  if (b.enabled !== undefined) run('UPDATE pixels SET enabled=? WHERE id=?', b.enabled ? 1 : 0, p.id);
+  if (b.name !== undefined) run('UPDATE pixels SET name=? WHERE id=?', String(b.name).slice(0, 60), p.id);
+  if (b.orderEvent !== undefined) run('UPDATE pixels SET order_event=? WHERE id=?', b.orderEvent, p.id);
+  if (b.sendViewContent !== undefined) run('UPDATE pixels SET send_view=? WHERE id=?', b.sendViewContent ? 1 : 0, p.id);
+  if (b.sendAddToCart !== undefined) run('UPDATE pixels SET send_atc=? WHERE id=?', b.sendAddToCart ? 1 : 0, p.id);
+  if (b.sendInitiateCheckout !== undefined) run('UPDATE pixels SET send_ic=? WHERE id=?', b.sendInitiateCheckout ? 1 : 0, p.id);
+  if (b.pageIds !== undefined) run('UPDATE pixels SET page_ids=? WHERE id=?', b.pageIds ? JSON.stringify(b.pageIds) : null, p.id);
+  if (b.capiOn !== undefined) run('UPDATE pixels SET capi_on=? WHERE id=?', b.capiOn, p.id);
+  if (b.capiTestCode !== undefined) run('UPDATE pixels SET capi_test_code=? WHERE id=?', String(b.capiTestCode).trim().slice(0, 40) || null, p.id);
+  if (typeof b.capiToken === 'string') {
+    if (p.platform === 'GOOGLE' && !p.pixel_id.startsWith('G-')) return c.json({ error: 'التحويلات من الخادم لجوجل تحتاج معرّف Analytics يبدأ بـ G-' }, 400);
+    run('UPDATE pixels SET capi_token=? WHERE id=?', b.capiToken.trim() ? encrypt(b.capiToken.trim()) : null, p.id);
+  }
+  audit(u.workspace_id, u.email, 'pixel.update', p.id, Object.keys(b)); // keys only: a token value never enters the log
+  purgePage();
+  return c.json(pixelView(get('SELECT * FROM pixels WHERE id=?', p.id)!));
+});
+
+adminApp.delete('/pixels/:id', need('editor'), (c) => {
+  const u = c.get('user');
+  const p = get('SELECT * FROM pixels WHERE id=? AND workspace_id=?', c.req.param('id'), u.workspace_id);
+  if (!p) return c.json({ error: 'البكسل غير موجود' }, 404);
+  run('DELETE FROM conversions WHERE pixel_row=?', p.id);
+  run('DELETE FROM pixels WHERE id=?', p.id);
+  audit(u.workspace_id, u.email, 'pixel.delete', p.id);
+  purgePage();
+  return c.json({ ok: true });
+});
+
+// ── domains ─────────────────────────────────────────────────────────────
+const domainView = (d: Row) => ({ id: d.id, host: d.host, pageId: d.page_id, verified: !!d.verified_at, lastResult: d.last_result, lastCheckedAt: d.last_checked_at, txtName: `_zaki-verify.${d.host}`, txtValue: domainToken(d.workspace_id, d.host), edgeIpv4: config.edgeIpv4, edgeCname: config.edgeCname });
+adminApp.get('/domains', (c) => c.json({ domains: all('SELECT * FROM domains WHERE workspace_id=? ORDER BY created_at DESC', c.get('user').workspace_id).map(domainView) }));
+adminApp.post('/domains', need('owner'), async (c) => {
+  const u = c.get('user');
+  const b = await c.req.json().catch(() => ({})) as { host?: string; pageId?: string };
+  const host = normalizeHost(b.host ?? '');
+  if (!host) return c.json({ error: 'اكتب نطاقًا صحيحًا، مثل shop.example.com' }, 400);
+  if (!get('SELECT 1 x FROM pages WHERE id=? AND workspace_id=?', b.pageId, u.workspace_id)) return c.json({ error: 'اختر صفحة' }, 400);
+  if (get('SELECT 1 x FROM domains WHERE host=?', host)) return c.json({ error: 'هذا النطاق مضاف بالفعل' }, 409);
+  const id = uid();
+  run('INSERT INTO domains(id,workspace_id,page_id,host,created_at) VALUES(?,?,?,?,?)', id, u.workspace_id, b.pageId, host, Date.now());
+  audit(u.workspace_id, u.email, 'domain.create', id, { host });
+  return c.json(domainView(get('SELECT * FROM domains WHERE id=?', id)!));
+});
+adminApp.post('/domains/:id/verify', need('owner'), async (c) => {
+  const d = get('SELECT * FROM domains WHERE id=? AND workspace_id=?', c.req.param('id'), c.get('user').workspace_id);
+  if (!d) return c.json({ error: 'النطاق غير موجود' }, 404);
+  const r = await verifyDomain(d);
+  return c.json({ ...domainView(get('SELECT * FROM domains WHERE id=?', d.id)!), state: r.state, message: r.message });
+});
+adminApp.delete('/domains/:id', need('owner'), (c) => {
+  const u = c.get('user');
+  const d = get('SELECT * FROM domains WHERE id=? AND workspace_id=?', c.req.param('id'), u.workspace_id);
+  if (!d) return c.json({ error: 'النطاق غير موجود' }, 404);
+  run('DELETE FROM domains WHERE id=?', d.id);
+  audit(u.workspace_id, u.email, 'domain.delete', d.id, { host: d.host });
+  return c.json({ ok: true });
+});
+
+// ── analytics ───────────────────────────────────────────────────────────
+adminApp.get('/analytics', (c) => {
+  const ws = c.get('user').workspace_id;
+  const days = Math.min(90, Math.max(1, Number(c.req.query('days') ?? 30)));
+  const pageId = c.req.query('pageId') ?? '';
+  const scope = pageId ? 'AND s.page_id=?' : '';
+  const args = pageId ? [ws, pageId] : [ws];
+  const since = `date('now','-${days - 1} day')`;
+  const series = all(`SELECT s.day, SUM(s.views) views, SUM(s.ics) ics, SUM(s.orders) orders, SUM(s.revenue) revenue, SUM(s.confirmed) confirmed, SUM(s.delivered) delivered, SUM(s.cancelled) cancelled, SUM(s.returned) returned FROM stats_daily s JOIN pages p ON p.id=s.page_id WHERE p.workspace_id=? ${scope} AND s.day>=${since} GROUP BY s.day ORDER BY s.day`, ...args);
+  const pages = all(`SELECT p.id, p.name, p.slug, SUM(s.views) views, SUM(s.orders) orders, SUM(s.revenue) revenue, SUM(s.confirmed) confirmed, SUM(s.delivered) delivered FROM stats_daily s JOIN pages p ON p.id=s.page_id WHERE p.workspace_id=? AND s.day>=${since} GROUP BY p.id ORDER BY orders DESC, views DESC LIMIT 50`, ws);
+  const sources = all(`SELECT s.source, SUM(s.views) views, SUM(s.orders) orders FROM stats_source s JOIN pages p ON p.id=s.page_id WHERE p.workspace_id=? ${scope} AND s.day>=${since} GROUP BY s.source ORDER BY views DESC LIMIT 12`, ...args);
+  return c.json({ series, pages, sources, days });
+});
+
+// ── settings ────────────────────────────────────────────────────────────
+adminApp.get('/settings', (c) => c.json(JSON.parse(get('SELECT settings FROM workspaces WHERE id=?', c.get('user').workspace_id)!.settings)));
+adminApp.put('/settings', need('owner'), async (c) => {
+  const u = c.get('user');
+  const b = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+  const s = {
+    name: String(b.name ?? '').slice(0, 80), logo: String(b.logo ?? '').slice(0, 2048),
+    phone: String(b.phone ?? '').slice(0, 40), whatsapp: String(b.whatsapp ?? '').replace(/[^+\d]/g, '').slice(0, 30),
+    messenger: String(b.messenger ?? '').trim().replace(/^https?:\/\/(www\.)?(m\.me|facebook\.com)\//i, '').replace(/[/?#].*$/, '').replace(/[^\w.-]/g, '').slice(0, 80),
+    consentRequired: !!b.consentRequired,
+    testPhones: (Array.isArray(b.testPhones) ? b.testPhones : []).map((x) => String(x).replace(/\D/g, '').slice(-9)).filter((x) => x.length === 9).slice(0, 50),
+    duplicateHours: Math.min(720, Math.max(0, Math.round(Number(b.duplicateHours ?? 24)) || 0)),
+  };
+  run('UPDATE workspaces SET settings=? WHERE id=?', JSON.stringify(s), u.workspace_id);
+  purgePage();
+  audit(u.workspace_id, u.email, 'settings.update');
+  return c.json(s);
+});
+
+adminApp.get('/users', need('owner'), (c) => c.json({ users: all('SELECT id,email,role,created_at FROM users WHERE workspace_id=? ORDER BY created_at', c.get('user').workspace_id) }));
+adminApp.post('/users', need('owner'), async (c) => {
+  const u = c.get('user');
+  const b = await c.req.json().catch(() => ({})) as { email?: string; password?: string; role?: string };
+  const email = (b.email ?? '').trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return c.json({ error: 'بريد غير صالح' }, 400);
+  if ((b.password ?? '').length < 10) return c.json({ error: 'كلمة المرور 10 أحرف على الأقل' }, 400);
+  if (!['editor', 'publisher', 'viewer', 'owner'].includes(b.role ?? '')) return c.json({ error: 'دور غير صالح' }, 400);
+  if (get('SELECT 1 x FROM users WHERE email=?', email)) return c.json({ error: 'البريد مستخدم' }, 409);
+  const id = uid();
+  run('INSERT INTO users(id,workspace_id,email,pass,role,created_at) VALUES(?,?,?,?,?,?)', id, u.workspace_id, email, hashPassword(b.password!), b.role, Date.now());
+  audit(u.workspace_id, u.email, 'user.create', id, { email, role: b.role });
+  return c.json({ id, email, role: b.role });
+});
+adminApp.delete('/users/:id', need('owner'), (c) => {
+  const u = c.get('user');
+  if (c.req.param('id') === u.id) return c.json({ error: 'لا يمكنك حذف حسابك' }, 400);
+  const r = run('DELETE FROM users WHERE id=? AND workspace_id=?', c.req.param('id'), u.workspace_id);
+  if (!r.changes) return c.json({ error: 'المستخدم غير موجود' }, 404);
+  audit(u.workspace_id, u.email, 'user.delete', c.req.param('id'));
+  return c.json({ ok: true });
+});
+
+// ── media ───────────────────────────────────────────────────────────────
+const MAGIC: [string, number[]][] = [['jpg', [0xff, 0xd8, 0xff]], ['png', [0x89, 0x50, 0x4e, 0x47]], ['gif', [0x47, 0x49, 0x46]], ['webp', [0x52, 0x49, 0x46, 0x46]]];
+adminApp.post('/media', need('editor'), async (c) => {
+  const body = await c.req.parseBody();
+  const f = body.file;
+  if (!(f instanceof File)) return c.json({ error: 'اختر ملفًا' }, 400);
+  if (f.size > 12 * 1024 * 1024) return c.json({ error: 'حجم الصورة أكبر من 12 ميغابايت' }, 413); // phone photos; it leaves here under 50KB
+  const buf = Buffer.from(await f.arrayBuffer());
+  const kind = MAGIC.find(([, sig]) => sig.every((b, i) => buf[i] === b));
+  if (!kind || (kind[0] === 'webp' && buf.subarray(8, 12).toString() !== 'WEBP')) return c.json({ error: 'الصيغ المقبولة: JPG, PNG, WebP, GIF' }, 400);
+  let out: Awaited<ReturnType<typeof toWebp>>;
+  try { out = await toWebp(buf); } catch { return c.json({ error: 'تعذر قراءة الصورة، جرّب ملفًا آخر' }, 400); }
+  const u = c.get('user'), url = storeMedia(out.data);
+  run('INSERT INTO media(id,workspace_id,url,name,width,height,bytes,original_bytes,by_email,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)', uid(), u.workspace_id, url, f.name.slice(0, 120), out.width, out.height, out.data.length, buf.length, u.email, Date.now());
+  return c.json({ url, bytes: out.data.length, originalBytes: buf.length, width: out.width, height: out.height });
+});
+adminApp.get('/media', (c) => c.json({ media: all('SELECT id,url,name,width,height,bytes,original_bytes,created_at FROM media WHERE workspace_id=? ORDER BY created_at DESC LIMIT 300', c.get('user').workspace_id) }));
+// Only the library entry goes: a live page may still show this file.
+adminApp.delete('/media/:id', need('editor'), (c) => {
+  const r = run('DELETE FROM media WHERE id=? AND workspace_id=?', c.req.param('id'), c.get('user').workspace_id);
+  return r.changes ? c.json({ ok: true }) : c.json({ error: 'الصورة غير موجودة' }, 404);
+});
+
+// ── custom code: runs in every visitor's browser, so only the owner holds it ──
+const CODE_MAX = 20_000;
+const codeVersions = (ws: string, scope: string) => all('SELECT id,by_email,created_at,length(head)+length(foot) size FROM code_versions WHERE workspace_id=? AND scope=? ORDER BY created_at DESC, rowid DESC LIMIT 50', ws, scope);
+function readCode(ws: string, scope: string): { head: string; foot: string } | null {
+  if (scope === 'store') { const w = get('SELECT code_head head, code_foot foot FROM workspaces WHERE id=?', ws)!; return { head: w.head, foot: w.foot }; }
+  const p = get('SELECT custom_code FROM pages WHERE id=? AND workspace_id=?', scope, ws);
+  return p ? { head: '', foot: p.custom_code } : null;
+}
+function writeCode(ws: string, scope: string, head: string, foot: string, by: string) {
+  tx(() => {
+    if (scope === 'store') run('UPDATE workspaces SET code_head=?, code_foot=? WHERE id=?', head, foot, ws);
+    else run('UPDATE pages SET custom_code=? WHERE id=?', foot, scope);
+    run('INSERT INTO code_versions(id,workspace_id,scope,head,foot,by_email,created_at) VALUES(?,?,?,?,?,?,?)', uid(), ws, scope, head, foot, by, Date.now());
+    run('DELETE FROM code_versions WHERE workspace_id=? AND scope=? AND id NOT IN (SELECT id FROM code_versions WHERE workspace_id=? AND scope=? ORDER BY created_at DESC, rowid DESC LIMIT 50)', ws, scope, ws, scope);
+    audit(ws, by, 'code.save', scope, { head: head.length, foot: foot.length });
+  });
+  if (scope === 'store') purgePage(); else purgePage(scope);
+}
+adminApp.get('/code', need('owner'), (c) => {
+  const ws = c.get('user').workspace_id, scope = c.req.query('scope') ?? 'store', code = readCode(ws, scope);
+  return code ? c.json({ ...code, versions: codeVersions(ws, scope) }) : c.json({ error: 'الصفحة غير موجودة' }, 404);
+});
+adminApp.put('/code', need('owner'), async (c) => {
+  const u = c.get('user');
+  const b = await c.req.json().catch(() => ({})) as { scope?: string; head?: unknown; foot?: unknown };
+  const scope = b.scope ?? 'store', head = scope === 'store' ? String(b.head ?? '') : '', foot = String(b.foot ?? '');
+  if (head.length > CODE_MAX || foot.length > CODE_MAX) return c.json({ error: `الكود أطول من ${CODE_MAX} حرف` }, 400);
+  const was = readCode(u.workspace_id, scope);
+  if (!was) return c.json({ error: 'الصفحة غير موجودة' }, 404);
+  if (was.head !== head || was.foot !== foot) writeCode(u.workspace_id, scope, head, foot, u.email);
+  return c.json({ head, foot, versions: codeVersions(u.workspace_id, scope) });
+});
+adminApp.post('/code/versions/:id/restore', need('owner'), (c) => {
+  const u = c.get('user');
+  const v = get('SELECT * FROM code_versions WHERE id=? AND workspace_id=?', c.req.param('id'), u.workspace_id);
+  if (!v) return c.json({ error: 'النسخة غير موجودة' }, 404);
+  writeCode(u.workspace_id, v.scope, v.head, v.foot, u.email);
+  return c.json({ head: v.head, foot: v.foot, versions: codeVersions(u.workspace_id, v.scope) });
+});
+
+// ── abandoned orders: fifteen quiet minutes first, so nobody phones a customer who is still typing ──
+adminApp.get('/leads', (c) => c.json({ leads: all(`SELECT l.*, p.name page FROM leads l JOIN pages p ON p.id=l.page_id WHERE l.workspace_id=? AND l.status<>'closed' AND l.updated_at<? ORDER BY l.status DESC, l.updated_at DESC LIMIT 300`, c.get('user').workspace_id, Date.now() - leadQuietMs()).map((l) => ({ id: l.id, page: l.page, name: decrypt(l.name_enc), phone: decrypt(l.phone_enc), city: l.city, status: l.status, at: l.updated_at })) }));
+adminApp.patch('/leads/:id', async (c) => {
+  const u = c.get('user');
+  const b = await c.req.json().catch(() => ({})) as { status?: string };
+  if (!['new', 'contacted', 'closed'].includes(b.status ?? '')) return c.json({ error: 'قيمة غير صالحة' }, 400);
+  const r = run('UPDATE leads SET status=? WHERE id=? AND workspace_id=?', b.status, c.req.param('id'), u.workspace_id);
+  if (!r.changes) return c.json({ error: 'غير موجود' }, 404);
+  audit(u.workspace_id, u.email, 'lead.status', c.req.param('id'), { status: b.status });
+  return c.json({ ok: true });
+});
+
+// ── orders as this system saw them, with the ad parameters saved beside each one ──
+adminApp.get('/orders', (c) => {
+  const ws = c.get('user').workspace_id;
+  const orders = all(`SELECT o.id,o.order_number,o.status,o.oms_state,o.total,o.currency,o.attribution,o.created_at,p.name page FROM orders o JOIN pages p ON p.id=o.page_id WHERE o.workspace_id=? ORDER BY o.created_at DESC LIMIT 200`, ws)
+    .map((o) => ({ ...o, attribution: JSON.parse(o.attribution ?? '{}') }));
+  const held = all(`SELECT h.*, p.name page FROM held_orders h JOIN pages p ON p.id=h.page_id WHERE h.workspace_id=? ORDER BY h.created_at DESC LIMIT 200`, ws).map((h) => {
+    const i = JSON.parse(decrypt(h.payload));
+    return { id: h.id, kind: h.kind, page: h.page, name: i.full_name, phone: i.phone, city: i.city, offerId: i.offerId, at: h.created_at };
+  });
+  return c.json({ orders, held });
+});
+adminApp.post('/held/:id/release', need('editor'), async (c) => {
+  const u = c.get('user');
+  const h = get('SELECT * FROM held_orders WHERE id=? AND workspace_id=?', c.req.param('id'), u.workspace_id);
+  if (!h) return c.json({ error: 'الطلب غير موجود' }, 404);
+  if (h.kind === 'test') return c.json({ error: 'الطلب التجريبي لا يُرسل لفريق التأكيد' }, 400);
+  const r = await releaseHeld(h);
+  if (r.kind === 'rejected') return c.json(r.body, r.status as 400);
+  audit(u.workspace_id, u.email, 'held.release', h.id);
+  return c.json({ ok: true });
+});
+adminApp.delete('/held/:id', need('editor'), (c) => {
+  const u = c.get('user');
+  const r = run('DELETE FROM held_orders WHERE id=? AND workspace_id=?', c.req.param('id'), u.workspace_id);
+  if (!r.changes) return c.json({ error: 'الطلب غير موجود' }, 404);
+  audit(u.workspace_id, u.email, 'held.delete', c.req.param('id'));
+  return c.json({ ok: true });
+});
+
+export { STRUCTURES, pageCache };

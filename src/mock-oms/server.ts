@@ -1,0 +1,184 @@
+// Development stand-in for the real OMS, implementing contracts/oms-lp.v1.md.
+// Pricing here is a test double of computeCod; production pricing stays in the OMS.
+import { Hono } from 'hono';
+import { serve } from '@hono/node-server';
+import { createHmac, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { IMAGES } from './images.ts';
+
+if (existsSync('.env') && !process.env.ZP_NO_DOTENV) process.loadEnvFile('.env');
+const KEY = process.env.OMS_API_KEY ?? '';
+const WEBHOOK_SECRET = process.env.OMS_WEBHOOK_SECRET ?? '';
+const WEBHOOK_URL = process.env.MOCK_WEBHOOK_URL ?? `http://localhost:${process.env.PORT ?? 4000}/webhooks/oms`;
+const PORT = Number(process.env.MOCK_OMS_PORT ?? 4100);
+const SELF = `http://localhost:${PORT}`;
+
+const hmac = (s: string, d: string) => createHmac('sha256', s).update(d).digest('hex');
+const roundMinor = (x: number, m: number) => { const f = 10 ** m; return Math.sign(x) * Math.round((Math.abs(x) + Number.EPSILON) * f) / f; };
+const future = new Date(Date.now() + 3 * 864e5).toISOString();
+
+interface Offer { id: string; name: string; quantity: number; freeQuantity: number; sellingPrice: number; discount: number; isDefault: boolean; deliveryIncluded: boolean; endsAt: string | null; sortOrder: number; postOrder?: boolean }
+interface Product { id: string; sku: string; name: string; description: string; images: string[]; basePrice: number; currency: string; minorUnit: number; country: string; storeName?: string; status: string; storeActive: boolean; availableStock: number | null; offers: Offer[] }
+
+const O = (id: string, name: string, quantity: number, freeQuantity: number, sellingPrice: number, x: Partial<Offer> = {}): Offer =>
+  ({ id, name, quantity, freeQuantity, sellingPrice, discount: 0, isDefault: false, deliveryIncluded: false, endsAt: null, sortOrder: 0, ...x });
+
+export const products: Product[] = [
+  { id: 'prod-honey', sku: 'HONEY-1', name: 'عسل السدر الجبلي', description: 'عسل سدر من مناحل جبلية، عبوة زجاجية محكمة الإغلاق.', images: [`${SELF}/img/honey.svg`, `${SELF}/img/honey2.svg`, `${SELF}/img/honey3.svg`], basePrice: 15, currency: 'JOD', minorUnit: 3, country: 'JO', status: 'ACTIVE', storeActive: true, availableStock: 14,
+    offers: [
+      O('of-h1', 'عبوة واحدة', 1, 0, 15, { sortOrder: 0 }),
+      O('of-h2', 'عبوتان', 2, 0, 25, { discount: 3, isDefault: true, deliveryIncluded: true, sortOrder: 1, endsAt: future }),
+      O('of-h3', 'ثلاث عبوات + واحدة هدية', 3, 1, 45, { deliveryIncluded: true, sortOrder: 2 }),
+    ] },
+  { id: 'prod-lamp', sku: 'LAMP-1', name: 'مصباح القراءة القابل للشحن', description: 'مصباح مكتبي يُشحن بكابل USB مع ثلاث درجات إضاءة.', images: [`${SELF}/img/lamp.svg`], basePrice: 185000, currency: 'SYP', minorUnit: 0, country: 'SY', status: 'ACTIVE', storeActive: true, availableStock: null,
+    offers: [O('of-l1', 'قطعة واحدة', 1, 0, 185000, { isDefault: true }), O('of-l2', 'قطعتان', 2, 0, 340000, { sortOrder: 1, deliveryIncluded: true })] },
+  { id: 'prod-archived', sku: 'OLD-1', name: 'منتج مؤرشف (للاختبار)', description: '', images: [], basePrice: 10, currency: 'JOD', minorUnit: 3, country: 'JO', status: 'ARCHIVED', storeActive: true, availableStock: 0, offers: [] },
+];
+
+const REGIONS: Record<string, { id: string; name: string; fee: number }[]> = {
+  JO: [{ id: 'r-amm', name: 'عمّان', fee: 2.5 }, { id: 'r-irb', name: 'إربد', fee: 3 }, { id: 'r-zar', name: 'الزرقاء', fee: 2.75 }, { id: 'r-aqb', name: 'العقبة', fee: 4 }],
+  SY: [{ id: 'r-dam', name: 'دمشق', fee: 25000 }, { id: 'r-alp', name: 'حلب', fee: 35000 }, { id: 'r-lat', name: 'اللاذقية', fee: 30000 }, { id: 'r-hom', name: 'حمص', fee: 30000 }],
+};
+export const BLACKLIST = new Set(['0790000000']);
+
+interface Stored { orderNumber: string; total: number; net: number; fee: number; included: boolean; token: string; productId: string; payload: any; at: number; addOns: string[]; swapTo: string | null; swapped: boolean }
+export const orders: Stored[] = [];
+const byIdem = new Map<string, unknown>();
+const phoneSlot = new Map<string, number>();
+const seq = { n: 0 };
+let forcedDown = false;
+let keyRevoked = false;
+
+const view = (o: Offer, m: number) => {
+  const price = roundMinor(o.sellingPrice - o.discount, m);
+  return { id: o.id, name: o.name, quantity: o.quantity, freeQuantity: o.freeQuantity, price, listPrice: o.discount > 0 ? o.sellingPrice : null, compareAtPrice: null, isDefault: o.isDefault, deliveryIncluded: o.deliveryIncluded, endsAt: o.endsAt, sortOrder: o.sortOrder };
+};
+const productView = (p: Product) => ({ ...p, storeName: p.storeName ?? (p.country === 'JO' ? 'متجر الأردن' : 'متجر سوريا'), offers: p.offers.filter((o) => !o.postOrder).map((o) => view(o, p.minorUnit)) });
+
+const netOf = (o: Offer, p: Product) => roundMinor(o.sellingPrice - o.discount, p.minorUnit);
+/** The real door's rule: the smallest catalogue offer holding more units and costing more. */
+function upgradeOf(p: Product, units: number, paid: number): Offer | null {
+  const size = (o: Offer) => o.quantity + o.freeQuantity;
+  return p.offers.filter((o) => size(o) > units && netOf(o, p) > paid).sort((a, b) => size(a) - size(b))[0] ?? null;
+}
+
+function price(p: Product, offerId: string, city: string) {
+  const offer = p.offers.find((o) => o.id === offerId && !o.postOrder);
+  const subtotal = offer ? offer.sellingPrice : p.basePrice;
+  const discount = offer?.discount ?? 0;
+  const net = roundMinor(subtotal - discount, p.minorUnit);
+  const region = REGIONS[p.country]?.find((r) => r.name === city) ?? null;
+  const included = offer?.deliveryIncluded ?? false;
+  const fee = region?.fee ?? 0;
+  const cod = included ? net : roundMinor(net + fee, p.minorUnit);
+  return { subtotal, discount, net, deliveryFee: included ? 0 : fee, deliveryIncluded: included, feeKnown: included || !!region, feeExact: true, cod, currency: p.currency, minorUnit: p.minorUnit, region: region ? { id: region.id, name: region.name } : null, offer };
+}
+
+const envelope = (code: string) => ({ error: { code, message: code, details: null }, request_id: 'mock' });
+
+const app = new Hono();
+app.get('/img/:f', (c) => {
+  const svg = IMAGES[c.req.param('f')];
+  if (!svg) return c.notFound();
+  c.header('Content-Type', 'image/svg+xml');
+  c.header('Cache-Control', 'public, max-age=3600');
+  return c.body(svg);
+});
+
+app.use('/api/v1/landing/*', async (c, next) => {
+  if (forcedDown) return c.json({ error: 'down' }, 503);
+  if (keyRevoked || c.req.header('authorization') !== `Bearer ${KEY}`) return c.json(envelope('TOKEN_INVALID'), 401);
+  await next();
+});
+const api = new Hono();
+api.get('/health', (c) => c.json({ ok: true }));
+api.get('/products', (c) => c.json({ products: products.map(productView) }));
+api.get('/products/:id', (c) => { const p = products.find((x) => x.id === c.req.param('id')); return p ? c.json(productView(p)) : c.json(envelope('NOT_FOUND'), 404); });
+api.get('/geo/:country', (c) => c.json({ country: c.req.param('country'), regions: (REGIONS[c.req.param('country')] ?? []).map(({ id, name }) => ({ id, name })) }));
+api.get('/quote', (c) => {
+  const p = products.find((x) => x.id === c.req.query('productId'));
+  if (!p) return c.json({ error: 'هذا العرض لم يعد متاحًا' }, 409);
+  const city = c.req.query('city') ?? '';
+  if (!REGIONS[p.country]?.some((r) => r.name === city)) return c.json({ error: 'يرجى اختيار المدينة من القائمة.', fieldErrors: { city: 'يرجى اختيار المدينة من القائمة.' } }, 400);
+  const { offer: _o, ...q } = price(p, c.req.query('offerId') ?? '', city);
+  return c.json(q);
+});
+api.post('/orders', async (c) => {
+  const key = c.req.header('idempotency-key') ?? '';
+  if (!key) return c.json(envelope('IDEMPOTENCY_KEY_REQUIRED'), 400);
+  if (byIdem.has(key)) return c.json(byIdem.get(key) as object);
+  const b = await c.req.json();
+  const p = products.find((x) => x.id === b.productId);
+  if (!p) return c.json({ error: 'هذا المنتج غير متاح للطلب حاليًا' }, 400);
+  if (p.status !== 'ACTIVE' || !p.storeActive) return c.json({ error: 'هذه الصفحة لا تقبل الطلبات حاليًا' }, 409);
+  const live = p.offers.filter((o) => !o.postOrder);
+  if (live.length && !live.some((o) => o.id === b.offerId && (!o.endsAt || Date.parse(o.endsAt) > Date.now())))
+    return c.json({ error: 'يرجى التأكد من صحة بيانات الطلب.', fieldErrors: { offerId: 'يرجى اختيار أحد العروض.' } }, 400);
+  if (!REGIONS[p.country]?.some((r) => r.name === b.city)) return c.json({ error: 'يرجى التأكد من صحة بيانات الطلب.', fieldErrors: { city: 'يرجى اختيار المدينة من القائمة.' } }, 400);
+  if (BLACKLIST.has(String(b.phone).replace(/\D/g, ''))) return c.json({ error: 'تعذر إرسال الطلب، يرجى التواصل معنا' }, 400);
+  const slot = `${b.landingPageId}:${b.phone}`;
+  if ((phoneSlot.get(slot) ?? 0) > Date.now()) { c.header('Retry-After', '300'); return c.json({ error: 'تم استلام طلبك بالفعل. سنتواصل معك قريبًا' }, 429); }
+  phoneSlot.set(slot, Date.now() + 300_000);
+  const q = price(p, b.offerId, b.city);
+  const prefix = p.country;
+  const orderNumber = `${prefix}-${new Date().getFullYear()}-${String(++seq.n).padStart(4, '0')}`;
+  const token = randomUUID();
+  const chosen = p.offers.find((o) => o.id === b.offerId);
+  const po = upgradeOf(p, chosen ? chosen.quantity + chosen.freeQuantity : 1, q.net);
+  const receipt = {
+    success: true, orderNumber, addonToken: token,
+    postOrderOffer: po ? { id: po.id, name: po.name, quantity: po.quantity, freeQuantity: po.freeQuantity, price: netOf(po, p), listPrice: null } : null,
+    postOrderWindowMinutes: 15, total: q.net, currency: p.currency, recommendations: [],
+    cod: q.cod, deliveryFee: q.deliveryFee, deliveryIncluded: q.deliveryIncluded, feeKnown: q.feeKnown, feeExact: q.feeExact,
+  };
+  orders.push({ orderNumber, total: q.net, net: q.net, fee: q.deliveryFee, included: q.deliveryIncluded, token, productId: p.id, payload: b, at: Date.now(), addOns: [], swapTo: po?.id ?? null, swapped: false });
+  byIdem.set(key, receipt);
+  return c.json(receipt, 201);
+});
+api.post('/orders/:n/post-order-offer', async (c) => {
+  if (!c.req.header('idempotency-key')) return c.json(envelope('IDEMPOTENCY_KEY_REQUIRED'), 400);
+  const o = orders.find((x) => x.orderNumber === c.req.param('n'));
+  const b = await c.req.json();
+  if (!o || b.token !== o.token) return c.json({ error: 'الرمز غير صالح' }, 401);
+  const p = products.find((x) => x.id === o.productId)!;
+  if (o.swapped) return c.json({ error: 'هذا العرض مضاف لطلبك', reason: 'ALREADY_ADDED' }, 409);
+  const offer = p.offers.find((x) => x.id === b.offerId && x.id === o.swapTo);
+  if (!offer) return c.json({ error: 'العرض غير متاح', reason: 'OFFER_GONE' }, 404);
+  const before = o.total;
+  const q = price(p, offer.id, o.payload.city);
+  // The same order and the same line: the offer changes, nothing is added beside it.
+  Object.assign(o, { swapped: true, total: q.net, net: q.net, fee: q.deliveryFee, included: q.deliveryIncluded, payload: { ...o.payload, offerId: offer.id } });
+  return c.json({ total: q.net, added: roundMinor(q.net - before, p.minorUnit), currency: p.currency, offer: { id: offer.id, name: offer.name, quantity: offer.quantity, freeQuantity: offer.freeQuantity, price: q.net }, cod: q.cod, deliveryFee: q.deliveryFee, deliveryIncluded: q.deliveryIncluded, feeKnown: q.feeKnown, feeExact: q.feeExact }, 201);
+});
+app.route('/api/v1/landing', api);
+
+async function emit(event: string, data: object) {
+  const body = JSON.stringify({ event, at: new Date().toISOString(), data });
+  const ts = String(Date.now());
+  const r = await fetch(WEBHOOK_URL, { method: 'POST', headers: { 'content-type': 'application/json', 'x-zaki-event': event, 'x-zaki-delivery': randomUUID(), 'x-zaki-timestamp': ts, 'x-zaki-signature': `sha256=${hmac(WEBHOOK_SECRET, `${ts}.${body}`)}` }, body });
+  return r.status;
+}
+
+// Dev-only controls, also used by the tests.
+app.get('/__mock/orders', (c) => c.json({ orders }));
+app.post('/__mock/down', async (c) => { forcedDown = (await c.req.json()).down; return c.json({ forcedDown }); });
+app.post('/__mock/bad-key', async (c) => { keyRevoked = (await c.req.json()).bad; return c.json({ keyRevoked }); });
+app.post('/__mock/emit', async (c) => {
+  const { event, orderNumber, productId } = await c.req.json();
+  const o = orders.find((x) => x.orderNumber === orderNumber);
+  return c.json({ status: await emit(event, o ? { orderId: orderNumber, orderNumber, total: o.total, currency: 'JOD', quantity: 1, items: 1, pieces: 1, productId: o.productId, productName: '', source: 'Landing Page', storeId: 's', city: o.payload.city } : { productId }) });
+});
+app.post('/__mock/product', async (c) => {
+  const { id, ...patch } = await c.req.json();
+  const p = products.find((x) => x.id === id);
+  if (!p) return c.json({ error: 'nf' }, 404);
+  Object.assign(p, patch);
+  return c.json({ ok: true });
+});
+
+app.get('/', (c) => {
+  const rows = orders.slice().reverse().map((o) => `<tr><td dir=ltr>${o.orderNumber}</td><td>${o.payload.full_name}</td><td dir=ltr>${o.payload.phone}</td><td>${o.payload.city}</td><td>${o.net}</td><td>${o.fee}</td><td><b>${o.total}</b></td><td dir=ltr>${o.payload.attribution?.utm_source ?? ''}</td></tr>`).join('');
+  return c.html(`<!doctype html><html lang=ar dir=rtl><meta charset=utf-8><title>OMS وهمي</title><body style="font-family:system-ui;padding:24px"><h1>OMS وهمي — الطلبات الواردة (${orders.length})</h1><table border=1 cellpadding=8 style="border-collapse:collapse"><tr><th>الرقم<th>الاسم<th>الهاتف<th>المدينة<th>البضاعة<th>التوصيل<th>المجموع<th>المصدر</tr>${rows}</table></body></html>`);
+});
+
+serve({ fetch: app.fetch, port: PORT }, (i) => console.log(`[mock-oms] http://localhost:${i.port}/`));

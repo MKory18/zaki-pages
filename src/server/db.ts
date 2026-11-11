@@ -1,0 +1,106 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { config } from './config.ts';
+
+mkdirSync(config.dataDir, { recursive: true });
+mkdirSync(join(config.dataDir, 'media'), { recursive: true });
+
+export const db = new DatabaseSync(join(config.dataDir, 'zaki-pages.db'));
+db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=4000;`);
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS workspaces (id TEXT PRIMARY KEY, name TEXT NOT NULL, settings TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id), email TEXT NOT NULL UNIQUE, pass TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('owner','publisher','editor','viewer')), created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS pages (
+  id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id), slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+  product_id TEXT, status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','published','paused')),
+  schema_version INTEGER NOT NULL DEFAULT 1, live TEXT, draft TEXT NOT NULL, rev INTEGER NOT NULL DEFAULT 1,
+  published_at INTEGER, publish_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS pages_ws ON pages(workspace_id, updated_at DESC);
+CREATE TABLE IF NOT EXISTS slug_history (old_slug TEXT PRIMARY KEY, page_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS page_versions (id TEXT PRIMARY KEY, page_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE, n INTEGER NOT NULL, content TEXT NOT NULL, by_email TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS pv_page ON page_versions(page_id, n DESC);
+CREATE TABLE IF NOT EXISTS experiments (id TEXT PRIMARY KEY, page_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE, status TEXT NOT NULL CHECK(status IN ('running','ended')), split INTEGER NOT NULL DEFAULT 50, content TEXT NOT NULL, winner TEXT, created_at INTEGER NOT NULL, ended_at INTEGER);
+CREATE UNIQUE INDEX IF NOT EXISTS exp_running ON experiments(page_id) WHERE status='running';
+CREATE TABLE IF NOT EXISTS domains (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, page_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE, host TEXT NOT NULL UNIQUE, verified_at INTEGER, last_checked_at INTEGER, last_result TEXT, fail_count INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS pixels (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, platform TEXT NOT NULL, pixel_id TEXT NOT NULL, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, page_ids TEXT, order_event TEXT NOT NULL DEFAULT 'Purchase', send_view INTEGER NOT NULL DEFAULT 1, send_ic INTEGER NOT NULL DEFAULT 1, capi_token TEXT, capi_test_code TEXT, capi_on TEXT NOT NULL DEFAULT 'created', created_at INTEGER NOT NULL, UNIQUE(workspace_id, platform, pixel_id));
+CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, page_id TEXT NOT NULL, variant TEXT NOT NULL DEFAULT 'a', idem TEXT NOT NULL UNIQUE, status TEXT NOT NULL CHECK(status IN ('sending','sent','queued','dead','rejected')), payload TEXT, receipt TEXT, order_number TEXT UNIQUE, total REAL, currency TEXT, country TEXT, oms_state TEXT NOT NULL DEFAULT 'new', match TEXT, attribution TEXT, attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER, last_error TEXT, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS orders_due ON orders(status, next_at);
+CREATE TABLE IF NOT EXISTS conversions (id TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE, pixel_row TEXT NOT NULL, event_name TEXT NOT NULL, event_id TEXT NOT NULL, event_time INTEGER NOT NULL, value REAL NOT NULL, currency TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL, last_error TEXT, UNIQUE(pixel_row, event_id));
+CREATE INDEX IF NOT EXISTS conv_due ON conversions(status, next_at);
+CREATE TABLE IF NOT EXISTS stats_daily (page_id TEXT NOT NULL, day TEXT NOT NULL, variant TEXT NOT NULL DEFAULT 'a', views INTEGER NOT NULL DEFAULT 0, views_server INTEGER NOT NULL DEFAULT 0, ics INTEGER NOT NULL DEFAULT 0, orders INTEGER NOT NULL DEFAULT 0, revenue REAL NOT NULL DEFAULT 0, confirmed INTEGER NOT NULL DEFAULT 0, delivered INTEGER NOT NULL DEFAULT 0, cancelled INTEGER NOT NULL DEFAULT 0, returned INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(page_id, day, variant));
+CREATE TABLE IF NOT EXISTS stats_source (page_id TEXT NOT NULL, day TEXT NOT NULL, source TEXT NOT NULL, views INTEGER NOT NULL DEFAULT 0, orders INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(page_id, day, source));
+CREATE TABLE IF NOT EXISTS rate_limits (key TEXT PRIMARY KEY, reset_at INTEGER NOT NULL, count INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS oms_cache (key TEXT PRIMARY KEY, json TEXT NOT NULL, fetched_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS inbox (delivery_id TEXT PRIMARY KEY, received_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT, detail TEXT, at INTEGER NOT NULL);
+CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit_log BEGIN SELECT RAISE(ABORT,'audit log is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit_log BEGIN SELECT RAISE(ABORT,'audit log is append-only'); END;
+`);
+
+export type Row = Record<string, any>;
+export const get = (sql: string, ...p: any[]) => db.prepare(sql).get(...p) as Row | undefined;
+export const all = (sql: string, ...p: any[]) => db.prepare(sql).all(...p) as Row[];
+export const run = (sql: string, ...p: any[]) => db.prepare(sql).run(...p);
+export const uid = () => randomUUID();
+
+// ── additive changes: an existing database keeps everything it holds ──
+const addColumn = (table: string, column: string, definition: string) => {
+  if (!all(`PRAGMA table_info(${table})`).some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+};
+addColumn('pixels', 'send_atc', 'INTEGER NOT NULL DEFAULT 1');
+addColumn('pages', 'custom_code', `TEXT NOT NULL DEFAULT ''`);
+addColumn('workspaces', 'code_head', `TEXT NOT NULL DEFAULT ''`);
+addColumn('workspaces', 'code_foot', `TEXT NOT NULL DEFAULT ''`);
+addColumn('orders', 'dedupe', 'TEXT');
+db.exec(`
+CREATE INDEX IF NOT EXISTS orders_dedupe ON orders(dedupe, created_at);
+CREATE TABLE IF NOT EXISTS code_versions (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, scope TEXT NOT NULL, head TEXT NOT NULL, foot TEXT NOT NULL, by_email TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS code_scope ON code_versions(workspace_id, scope, created_at DESC);
+CREATE TABLE IF NOT EXISTS media (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, url TEXT NOT NULL, name TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, bytes INTEGER NOT NULL, original_bytes INTEGER NOT NULL, by_email TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS media_ws ON media(workspace_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS image_cache (src TEXT PRIMARY KEY, url TEXT, bytes INTEGER, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS leads (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, page_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE, session_key TEXT NOT NULL, name_enc TEXT NOT NULL, phone_enc TEXT NOT NULL, phone_hash TEXT NOT NULL, city TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'new' CHECK(status IN ('new','contacted','closed')), created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE(page_id, session_key));
+CREATE INDEX IF NOT EXISTS leads_ws ON leads(workspace_id, status, updated_at DESC);
+CREATE TABLE IF NOT EXISTS held_orders (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, page_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE, variant TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('test','duplicate')), idem TEXT NOT NULL UNIQUE, payload TEXT NOT NULL, country TEXT NOT NULL, match TEXT NOT NULL, attribution TEXT NOT NULL, dedupe TEXT, created_at INTEGER NOT NULL);
+`);
+// SQLite cannot widen a CHECK in place, so the table is rebuilt once; foreign keys stay off so sessions survive.
+if (!(get(`SELECT sql FROM sqlite_master WHERE type='table' AND name='users'`)!.sql as string).includes('publisher')) {
+  db.exec(`PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE;
+CREATE TABLE users_new (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id), email TEXT NOT NULL UNIQUE, pass TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('owner','publisher','editor','viewer')), created_at INTEGER NOT NULL);
+INSERT INTO users_new SELECT id,workspace_id,email,pass,role,created_at FROM users;
+DROP TABLE users; ALTER TABLE users_new RENAME TO users; COMMIT; PRAGMA foreign_keys=ON;`);
+}
+
+export function tx<T>(fn: () => T): T {
+  db.exec('BEGIN IMMEDIATE');
+  try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; }
+}
+
+export function audit(workspaceId: string, actor: string, action: string, target?: string, detail?: unknown) {
+  run('INSERT INTO audit_log(workspace_id,actor,action,target,detail,at) VALUES(?,?,?,?,?,?)', workspaceId, actor, action, target ?? null, detail === undefined ? null : JSON.stringify(detail), Date.now());
+}
+
+export const today = (t = Date.now()) => new Date(t).toISOString().slice(0, 10);
+
+export function bumpStats(pageId: string, variant: string, field: 'views' | 'views_server' | 'ics' | 'orders' | 'confirmed' | 'delivered' | 'cancelled' | 'returned', extraRevenue = 0, day = today()) {
+  run(`INSERT INTO stats_daily(page_id,day,variant,${field},revenue) VALUES(?,?,?,1,?)
+       ON CONFLICT(page_id,day,variant) DO UPDATE SET ${field}=${field}+1, revenue=revenue+excluded.revenue`, pageId, day, variant, extraRevenue);
+}
+
+export function bumpSource(pageId: string, source: string, field: 'views' | 'orders') {
+  const s = (source || 'direct').slice(0, 40);
+  run(`INSERT INTO stats_source(page_id,day,source,${field}) VALUES(?,?,?,1) ON CONFLICT(page_id,day,source) DO UPDATE SET ${field}=${field}+1`, pageId, today(), s);
+}
+
+/** Atomic fixed-window counter in the shared store: survives restarts. */
+export function rateLimit(key: string, limit: number, windowMs: number): { ok: boolean; retryAfter: number } {
+  const now = Date.now();
+  const row = get(`INSERT INTO rate_limits(key,reset_at,count) VALUES(?,?,1)
+    ON CONFLICT(key) DO UPDATE SET count=CASE WHEN reset_at<=? THEN 1 ELSE count+1 END, reset_at=CASE WHEN reset_at<=? THEN excluded.reset_at ELSE reset_at END
+    RETURNING count, reset_at`, key, now + windowMs, now, now)!;
+  return { ok: row.count <= limit, retryAfter: Math.max(1, Math.ceil((row.reset_at - now) / 1000)) };
+}

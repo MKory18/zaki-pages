@@ -1,0 +1,456 @@
+// End to end against a real server process and the mock OMS.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer, request, type Server } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const PORT = 4901, OMS = 4902, GRAPH = 4903;
+const BASE = `http://localhost:${PORT}`, MOCK = `http://localhost:${OMS}`;
+const WEBHOOK_SECRET = randomBytes(24).toString('hex');
+const dir = mkdtempSync(join(tmpdir(), 'zp-'));
+const env = {
+  ...process.env, ZP_NO_DOTENV: '1', PORT: String(PORT), PUBLIC_BASE_URL: BASE, DATA_DIR: dir, APP_ENCRYPTION_KEY: randomBytes(32).toString('hex'),
+  OMS_BASE_URL: MOCK, OMS_API_KEY: 'k'.repeat(32), OMS_API_SECRET: 's'.repeat(32), OMS_WEBHOOK_SECRET: WEBHOOK_SECRET, MOCK_OMS_PORT: String(OMS),
+  MOCK_WEBHOOK_URL: `${BASE}/webhooks/oms`, ADMIN_EMAIL: 'o@x.co', ADMIN_PASSWORD: 'password-1234', META_GRAPH_BASE: `http://localhost:${GRAPH}`, TIKTOK_EVENTS_BASE: `http://localhost:${GRAPH}/tt`, SNAP_EVENTS_BASE: `http://localhost:${GRAPH}/snap`, GOOGLE_COLLECT_BASE: `http://localhost:${GRAPH}/ga`, ZP_LEAD_QUIET_MS: '0', ZP_JOB_MS: '300', TRUST_PROXY: 'true',
+};
+const procs: ChildProcess[] = [];
+let graph: Server;
+const graphCalls: { url: string; body: any }[] = [];
+let cookie = '';
+let fakeIp = 0;
+const ipHdr = () => ({ 'x-forwarded-for': `10.1.${Math.floor(++fakeIp / 250)}.${fakeIp % 250}` });
+
+const admin = (path: string, init: RequestInit = {}) => fetch(`${BASE}/admin-api${path}`, { ...init, headers: { 'content-type': 'application/json', cookie, ...(init.headers ?? {}) } });
+const j = async (r: Response) => r.json() as Promise<any>;
+
+async function waitFor(fn: () => Promise<boolean>, ms = 8000) {
+  const t = Date.now();
+  while (Date.now() - t < ms) { if (await fn().catch(() => false)) return; await new Promise((r) => setTimeout(r, 100)); }
+  throw new Error('timeout');
+}
+
+before(async () => {
+  for (const f of ['src/mock-oms/server.ts', 'src/server/index.ts']) procs.push(spawn(process.execPath, ['--disable-warning=ExperimentalWarning', f], { env, stdio: 'inherit' }));
+  graph = createServer((req, res) => { let b = ''; req.on('data', (d) => (b += d)); req.on('end', () => { graphCalls.push({ url: req.url!, body: JSON.parse(b) }); res.end('{"events_received":1}'); }); }).listen(GRAPH);
+  await waitFor(async () => (await fetch(`${BASE}/health`)).ok, 15000);
+  const r = await fetch(`${BASE}/admin-api/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'o@x.co', password: 'password-1234' }) });
+  cookie = r.headers.get('set-cookie')!.split(';')[0];
+});
+after(() => { procs.forEach((p) => p.kill()); graph.close(); try { rmSync(dir, { recursive: true, force: true }); } catch { /* windows locks */ } });
+
+const form = (over: object = {}) => ({ full_name: 'أحمد علي', phone: `079${String(Math.floor(1e6 + Math.random() * 8e6))}`, alt_phone: '', address: 'شارع المدينة 5', city: 'عمّان', notes: '', offerId: 'of-h2', website: '', ms: 5000, variant: 'a', attr: { utm_source: 'facebook', fbclid: 'abc' }, ...over });
+const post = (slug: string, body: object, key: string = randomUUID()) => fetch(`${BASE}/lp-api/order/${slug}`, { method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': key, 'user-agent': 'Mozilla/5.0 (iPhone) Mobile', ...ipHdr() }, body: JSON.stringify(body) });
+const mockOrders = async () => (await j(await fetch(`${MOCK}/__mock/orders`))).orders as any[];
+
+let pageId = '', slug = '', rev = 0;
+
+test('login rejects a wrong password and admin needs a session', async () => {
+  const r = await fetch(`${BASE}/admin-api/login`, { method: 'POST', headers: { 'content-type': 'application/json', ...ipHdr() }, body: JSON.stringify({ email: 'o@x.co', password: 'wrong' }) });
+  assert.equal(r.status, 401);
+  assert.equal((await fetch(`${BASE}/admin-api/pages`)).status, 401);
+});
+
+test('create from a structure; publishing makes it public; a draft edit does not leak', async () => {
+  const c = await j(await admin('/pages', { method: 'POST', body: JSON.stringify({ name: 'عسل', slug: 'honey-offer', productId: 'prod-honey', structure: 'offer-first', design: 'cod-clean' }) }));
+  pageId = c.id; slug = c.slug;
+  assert.equal((await fetch(`${BASE}/lp/${slug}`)).status, 404);
+  const pub = await j(await admin(`/pages/${pageId}/publish`, { method: 'POST' }));
+  rev = pub.rev;
+  const page = await fetch(`${BASE}/lp/${slug}`);
+  assert.equal(page.status, 200);
+  const csp = page.headers.get('content-security-policy')!;
+  assert.ok(!/script-src[^;]*unsafe/.test(csp), csp);
+  const html = await page.text();
+  assert.match(html, /22 د\.أ/);
+
+  const content = pub.content; content.seo.title = 'عنوان مسودة لا يظهر';
+  const save = await j(await admin(`/pages/${pageId}/draft`, { method: 'PUT', body: JSON.stringify({ content, baseRev: rev }) }));
+  rev = save.rev;
+  assert.ok(!(await (await fetch(`${BASE}/lp/${slug}`)).text()).includes('عنوان مسودة'));
+});
+
+test('two windows: a stale save is refused, not merged', async () => {
+  const d = await j(await admin(`/pages/${pageId}`));
+  const r = await admin(`/pages/${pageId}/draft`, { method: 'PUT', body: JSON.stringify({ content: d.content, baseRev: rev - 1 }) });
+  assert.equal(r.status, 409);
+  assert.equal((await j(r)).code, 'CONFLICT');
+});
+
+test('a page without a product cannot be published', async () => {
+  const c = await j(await admin('/pages', { method: 'POST', body: JSON.stringify({ name: 'بلا منتج', structure: 'quiz', design: 'luxe-gold' }) }));
+  assert.equal((await admin(`/pages/${c.id}/publish`, { method: 'POST' })).status, 400);
+  await admin(`/pages/${c.id}`, { method: 'DELETE' });
+});
+
+test('quote: visitor sees delivery before submitting, and it matches the order total', async () => {
+  const q = await (await fetch(`${BASE}/lp-api/quote/${slug}`, { method: 'POST', headers: { 'content-type': 'application/json', ...ipHdr() }, body: JSON.stringify({ offerId: 'of-h1', city: 'عمّان' }) })).json() as any;
+  assert.equal(q.deliveryFee, 2.5); assert.equal(q.cod, 17.5);
+  const inc = await (await fetch(`${BASE}/lp-api/quote/${slug}`, { method: 'POST', headers: { 'content-type': 'application/json', ...ipHdr() }, body: JSON.stringify({ offerId: 'of-h2', city: 'عمّان' }) })).json() as any;
+  assert.equal(inc.deliveryFee, 0); assert.equal(inc.cod, 22);
+  const o = await j(await post(slug, form({ offerId: 'of-h1' })));
+  assert.equal(o.cod, q.cod);
+  assert.equal(o.total, 15); // the stored goods; the fee is written when the OMS ships it
+});
+
+test('every product in the OMS reaches the page builder, including ones that cannot sell yet', async () => {
+  const { products } = await j(await admin('/products'));
+  assert.deepEqual(products.map((p: any) => p.id).sort(), ['prod-archived', 'prod-honey', 'prod-lamp']);
+  assert.equal(products.find((p: any) => p.id === 'prod-archived').status, 'ARCHIVED');
+  assert.ok(products.every((p: any) => p.storeName));
+});
+
+test('a wrong OMS key is a fault between systems: the order waits, the customer is not refused', async () => {
+  const count = (await mockOrders()).length;
+  await fetch(`${MOCK}/__mock/bad-key`, { method: 'POST', body: JSON.stringify({ bad: true }) });
+  const r = await post(slug, form({ offerId: 'of-h2' }));
+  assert.equal(r.status, 202);
+  assert.equal((await j(r)).queued, true);
+  await fetch(`${MOCK}/__mock/bad-key`, { method: 'POST', body: JSON.stringify({ bad: false }) });
+  await waitFor(async () => (await mockOrders()).length === count + 1);
+});
+
+test('the browser cannot set the price', async () => {
+  const r = await j(await post(slug, form({ price: 1, total: 1, offerId: 'of-h2' })));
+  assert.equal(r.total, 22);
+  const sent = (await mockOrders()).find((o) => o.orderNumber === r.orderNumber);
+  assert.ok(!('price' in sent.payload)); assert.ok(!('total' in sent.payload));
+});
+
+test('double submit with one key: one order, same number', async () => {
+  const key = randomUUID(), body = form();
+  const before = (await mockOrders()).length;
+  const [a, b] = await Promise.all([post(slug, body, key), post(slug, body, key)]);
+  const statuses = [a.status, b.status].sort();
+  assert.ok(statuses[0] === 200, String(statuses));
+  await new Promise((r) => setTimeout(r, 200));
+  const again = await j(await post(slug, body, key));
+  assert.equal((await mockOrders()).length, before + 1);
+  assert.equal(again.orderNumber, (await mockOrders()).at(-1).orderNumber);
+});
+
+test('validation: honeypot, too-fast bot, wrong-country phone, unknown city, cross-origin', async () => {
+  assert.equal((await post(slug, form({ website: 'x' }))).status, 400);
+  assert.equal((await post(slug, form({ ms: 100 }))).status, 400);
+  const bad = await post(slug, form({ phone: '0932545678' }));
+  assert.equal(bad.status, 400); assert.match((await j(bad)).fieldErrors.phone, /أردني/);
+  const city = await post(slug, form({ city: 'باريس' }));
+  assert.equal(city.status, 400); assert.ok((await j(city)).fieldErrors.city);
+  const x = await fetch(`${BASE}/lp-api/order/${slug}`, { method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': randomUUID(), origin: 'https://evil.example', ...ipHdr() }, body: JSON.stringify(form()) });
+  assert.equal(x.status, 403);
+});
+
+test('blocked number gets the neutral refusal', async () => {
+  const r = await post(slug, form({ phone: '0790000000' }));
+  assert.equal(r.status, 400);
+  const b = await j(r);
+  assert.equal(b.error, 'تعذر إرسال الطلب، يرجى التواصل معنا');
+  assert.equal(b.fieldErrors, undefined);
+});
+
+test('rate limit lives in the shared store and answers Arabic with Retry-After', async () => {
+  const ip = { 'x-forwarded-for': '10.200.200.200' };
+  let last: Response | undefined;
+  for (let i = 0; i < 11; i++) last = await fetch(`${BASE}/lp-api/order/${slug}`, { method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': randomUUID(), ...ip }, body: '{}' });
+  assert.equal(last!.status, 429);
+  assert.ok(last!.headers.get('retry-after'));
+  assert.match((await j(last!)).error, /محاولات كثيرة/);
+});
+
+test('OMS down: order is accepted, queued, then delivered once with the same key', async () => {
+  const count = (await mockOrders()).length;
+  await fetch(`${MOCK}/__mock/down`, { method: 'POST', body: JSON.stringify({ down: true }) });
+  const r = await post(slug, form());
+  assert.equal(r.status, 202);
+  const b = await j(r);
+  assert.equal(b.queued, true);
+  await fetch(`${MOCK}/__mock/down`, { method: 'POST', body: JSON.stringify({ down: false }) });
+  await waitFor(async () => (await mockOrders()).length === count + 1);
+});
+
+test('post-order offer replaces the offer on the same order, once; figures come from the OMS', async () => {
+  const o = await j(await post(slug, form({ offerId: 'of-h1' })));
+  assert.equal(o.postOrderOffer.id, 'of-h2');
+  const count = (await mockOrders()).length;
+  const press = () => fetch(`${BASE}/lp-api/upsell/${slug}/${o.orderNumber}`, { method: 'POST', headers: { 'content-type': 'application/json', ...ipHdr() }, body: JSON.stringify({ token: o.addonToken, offerId: o.postOrderOffer.id }) });
+  const r = await j(await press());
+  assert.equal(r.total, 22); assert.equal(r.added, 7); assert.equal(r.cod, 22); assert.equal(r.offer.name, 'عبوتان');
+  const row = (await mockOrders()).find((x) => x.orderNumber === o.orderNumber);
+  assert.equal(row.total, 22); assert.equal(row.payload.offerId, 'of-h2'); assert.deepEqual(row.addOns, []);
+  assert.equal((await mockOrders()).length, count);
+  assert.equal((await press()).status, 409);
+});
+
+test('an order already on the largest offer is offered nothing', async () => {
+  assert.equal((await j(await post(slug, form({ offerId: 'of-h3' })))).postOrderOffer, null);
+});
+
+test('CAPI: hashed phone with order country code, deduped id, token out of the URL', async () => {
+  const px = await j(await admin('/pixels', { method: 'POST', body: JSON.stringify({ platform: 'META', pixelId: '123456789012345', name: 'm' }) }));
+  await admin(`/pixels/${px.id}`, { method: 'PATCH', body: JSON.stringify({ capiToken: 'EAAB-secret-token' }) });
+  const listed = await j(await admin('/pixels'));
+  assert.ok(!JSON.stringify(listed).includes('EAAB-secret-token'));
+  const phone = '0790123499';
+  const o = await j(await post(slug, form({ phone, attr: { utm_source: 'fb', fbp: 'fb.1.1.1' } })));
+  await waitFor(async () => graphCalls.some((c) => c.body.data?.[0].event_id === o.eventId));
+  const call = graphCalls.find((c) => c.body.data?.[0].event_id === o.eventId)!;
+  assert.ok(!call.url.includes('token'));
+  assert.equal(call.body.access_token, 'EAAB-secret-token');
+  assert.deepEqual(call.body.data[0].user_data.ph, [createHash('sha256').update('962790123499').digest('hex')]);
+  assert.equal(call.body.data[0].custom_data.value, 22);
+  assert.equal(call.body.data[0].user_data.fbp, 'fb.1.1.1');
+  const html = await (await fetch(`${BASE}/lp/${slug}`, { headers: { 'cache-control': 'no-cache' } })).text();
+  assert.ok(html.includes('123456789012345'));
+  assert.ok(!html.includes('EAAB'));
+});
+
+function signed(body: string, ts = String(Date.now()), delivery = randomUUID()) {
+  return { 'content-type': 'application/json', 'x-zaki-timestamp': ts, 'x-zaki-delivery': delivery, 'x-zaki-signature': `sha256=${createHmac('sha256', WEBHOOK_SECRET).update(`${ts}.${body}`).digest('hex')}` };
+}
+
+test('webhook: bad signature and stale timestamp refused; replay counted once', async () => {
+  const o = await j(await post(slug, form()));
+  const body = JSON.stringify({ event: 'order.delivered', at: new Date().toISOString(), data: { orderNumber: o.orderNumber, total: 22, currency: 'JOD' } });
+  assert.equal((await fetch(`${BASE}/webhooks/oms`, { method: 'POST', headers: { ...signed(body), 'x-zaki-signature': 'sha256=00' }, body })).status, 401);
+  assert.equal((await fetch(`${BASE}/webhooks/oms`, { method: 'POST', headers: signed(body, String(Date.now() - 3600_000)), body })).status, 401);
+  const h = signed(body);
+  assert.equal((await fetch(`${BASE}/webhooks/oms`, { method: 'POST', headers: h, body })).status, 200);
+  assert.equal((await j(await fetch(`${BASE}/webhooks/oms`, { method: 'POST', headers: h, body }))).duplicate, true);
+  const a = await j(await admin('/analytics?days=1'));
+  assert.equal(a.series.at(-1).delivered, 1);
+});
+
+test('archived product: page goes away and the order door refuses', async () => {
+  await fetch(`${MOCK}/__mock/product`, { method: 'POST', body: JSON.stringify({ id: 'prod-lamp', status: 'ARCHIVED' }) });
+  const c = await j(await admin('/pages', { method: 'POST', body: JSON.stringify({ name: 'مصباح', productId: 'prod-honey', structure: 'offer-first', design: 'cod-clean' }) }));
+  await admin(`/pages/${c.id}/settings`, { method: 'PATCH', body: JSON.stringify({ productId: 'prod-honey' }) });
+  await admin(`/pages/${c.id}/publish`, { method: 'POST' });
+  await fetch(`${MOCK}/__mock/product`, { method: 'POST', body: JSON.stringify({ id: 'prod-honey', storeActive: false }) });
+  const ts = String(Date.now());
+  const body = JSON.stringify({ event: 'product.changed', at: new Date().toISOString(), data: { productId: 'prod-honey' } });
+  await fetch(`${BASE}/webhooks/oms`, { method: 'POST', headers: signed(body, ts), body });
+  assert.equal((await fetch(`${BASE}/lp/${c.slug}`)).status, 410);
+  assert.equal((await post(c.slug, form())).status, 409);
+  await fetch(`${MOCK}/__mock/product`, { method: 'POST', body: JSON.stringify({ id: 'prod-honey', storeActive: true }) });
+  const body2 = JSON.stringify({ event: 'product.changed', at: new Date().toISOString(), data: { productId: 'prod-honey' } });
+  await fetch(`${BASE}/webhooks/oms`, { method: 'POST', headers: signed(body2), body: body2 });
+});
+
+test('renamed slug redirects permanently and keeps the campaign query', async () => {
+  await admin(`/pages/${pageId}/settings`, { method: 'PATCH', body: JSON.stringify({ slug: 'honey-new' }) });
+  const r = await fetch(`${BASE}/lp/honey-offer?c=SUMMER1&utm_source=fb`, { redirect: 'manual' });
+  assert.equal(r.status, 308);
+  assert.equal(r.headers.get('location'), '/lp/honey-new?c=SUMMER1&utm_source=fb');
+  slug = 'honey-new';
+});
+
+function hostGet(host: string, path = '/'): Promise<number> {
+  return new Promise((resolve, reject) => {
+    request({ port: PORT, path, headers: { host } }, (res) => { res.resume(); resolve(res.statusCode!); }).on('error', reject).end();
+  });
+}
+
+test('custom domain is not served, and gets no certificate, before verification', async () => {
+  const d = await j(await admin('/domains', { method: 'POST', body: JSON.stringify({ host: 'shop.example.com', pageId }) }));
+  assert.equal(d.verified, false);
+  assert.match(d.txtValue, /^zaki-verify-/);
+  assert.equal(await hostGet('shop.example.com'), 404);
+  assert.equal((await fetch(`${BASE}/internal/tls-allow?domain=shop.example.com`)).status, 404);
+});
+
+test('history: restore brings an old version into the draft without touching live', async () => {
+  const before = await j(await admin(`/pages/${pageId}`));
+  before.content.sections[0].text = 'نسخة جديدة';
+  rev = (await j(await admin(`/pages/${pageId}/draft`, { method: 'PUT', body: JSON.stringify({ content: before.content, baseRev: before.rev }) }))).rev;
+  await admin(`/pages/${pageId}/publish`, { method: 'POST' });
+  const { versions } = await j(await admin(`/pages/${pageId}/versions`));
+  assert.ok(versions.length >= 2);
+  const restored = await j(await admin(`/pages/${pageId}/versions/${versions.at(-1).id}/restore`, { method: 'POST' }));
+  assert.notEqual(restored.content.sections[0].text, 'نسخة جديدة');
+  const html = await (await fetch(`${BASE}/lp/${slug}`)).text();
+  assert.ok(html.includes('نسخة جديدة'));
+});
+
+test('A/B: a visitor keeps their variant; ending on B publishes B', async () => {
+  await admin(`/pages/${pageId}/experiment`, { method: 'POST' });
+  const d = await j(await admin(`/pages/${pageId}`));
+  const b = structuredClone(d.experiment.content);
+  b.sections[0].text = 'النسخة ب';
+  await admin(`/pages/${pageId}/experiment`, { method: 'PUT', body: JSON.stringify({ content: b, split: 95 }) });
+  const browser = { 'user-agent': 'Mozilla/5.0 Chrome' };
+  let seen: string | null = null, tries = 0, html = '';
+  while (!seen && tries++ < 40) {
+    const r = await fetch(`${BASE}/lp/${slug}`, { headers: browser });
+    html = await r.text();
+    const c = r.headers.get('set-cookie')?.split(';')[0];
+    if (c?.endsWith('=b')) seen = c;
+  }
+  assert.ok(seen, 'never assigned to b');
+  for (let i = 0; i < 6; i++) assert.ok((await (await fetch(`${BASE}/lp/${slug}`, { headers: { ...browser, cookie: seen! } })).text()).includes('النسخة ب'));
+  assert.ok(html.includes('النسخة ب'));
+  await admin(`/pages/${pageId}/experiment?winner=b`, { method: 'DELETE' });
+  assert.ok((await (await fetch(`${BASE}/lp/${slug}`)).text()).includes('النسخة ب'));
+});
+
+test('beacon: bots are not visits, people are', async () => {
+  const send = (ua: string) => fetch(`${BASE}/lp-api/e`, { method: 'POST', headers: { 'user-agent': ua, ...ipHdr() }, body: JSON.stringify({ p: pageId, v: 'a', t: 'view', u: 'facebook' }) });
+  const views = async () => (await j(await admin('/analytics?days=1'))).series.at(-1).views as number;
+  const v0 = await views();
+  await send('facebookexternalhit/1.1');
+  assert.equal(await views(), v0);
+  await send('Mozilla/5.0 (iPhone) Mobile');
+  assert.equal(await views(), v0 + 1);
+});
+
+test('schedule: a future publish fires on its own', async () => {
+  const c = await j(await admin('/pages', { method: 'POST', body: JSON.stringify({ name: 'مجدولة', productId: 'prod-honey', structure: 'origin', design: 'organic-olive' }) }));
+  assert.equal((await admin(`/pages/${c.id}/schedule`, { method: 'POST', body: JSON.stringify({ at: Date.now() - 5000 }) })).status, 400);
+  const { publishAt } = await j(await admin(`/pages/${c.id}/schedule`, { method: 'POST', body: JSON.stringify({ at: Date.now() + 1500 }) }));
+  assert.ok(publishAt);
+  assert.equal((await fetch(`${BASE}/lp/${c.slug}`)).status, 404);
+  await waitFor(async () => (await fetch(`${BASE}/lp/${c.slug}`)).status === 200);
+});
+
+test('a preview link shows the draft but can never take an order or fire a pixel', async () => {
+  const { url } = await j(await admin(`/pages/${pageId}/preview-token`, { method: 'POST' }));
+  const r = await fetch(url);
+  assert.equal(r.status, 200);
+  const html = await r.text();
+  assert.ok(!html.includes('id="lp-form"'));
+  assert.ok(!html.includes('lp-cfg'));
+  assert.equal((await fetch(`${BASE}/lp/${slug}?p=1.forged`)).status, 200); // falls through to the live page
+  assert.ok(!(await (await fetch(`${BASE}/lp/${slug}?p=1.forged`)).text()).includes('class="ph"'));
+});
+
+test('media upload checks the bytes, not the name', async () => {
+  const send = (bytes: Uint8Array, name: string) => { const f = new FormData(); f.set('file', new File([bytes as BlobPart], name)); return fetch(`${BASE}/admin-api/media`, { method: 'POST', headers: { cookie }, body: f }); };
+  assert.equal((await send(new TextEncoder().encode('<svg onload=alert(1)>'), 'a.png')).status, 400);
+  assert.equal((await send(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]), 'a.png')).status, 400); // right signature, not a picture
+  const { default: sharp } = await import('sharp');
+  const big = await sharp({ create: { width: 2400, height: 1600, channels: 3, background: '#c2410c' } }).png({ compressionLevel: 0 }).toBuffer();
+  const ok = await send(new Uint8Array(big), 'a.txt');
+  assert.equal(ok.status, 200);
+  const up = await j(ok);
+  assert.match(up.url, /^\/m\/.+\.webp$/);
+  assert.equal(up.width, 800);
+  assert.ok(up.bytes <= 50 * 1024 && up.bytes < up.originalBytes);
+  const m = await sharp(Buffer.from(await (await fetch(BASE + up.url)).arrayBuffer())).metadata();
+  assert.equal(m.format, 'webp');
+  assert.ok((await j(await admin('/media'))).media.some((x: any) => x.url === up.url));
+});
+
+test('OMS product photos are compressed and then served from here', async () => {
+  const first = await (await fetch(`${BASE}/lp/${slug}`)).text();
+  assert.ok(first.includes('/img/honey') || first.includes('/m/'));
+  await waitFor(async () => /\/m\/[\w-]+\.webp/.test(await (await fetch(`${BASE}/lp/${slug}`)).text()));
+});
+
+test('an accepted offer is not a second Purchase on any platform', async () => {
+  const o = await j(await post(slug, form()));
+  await waitFor(async () => graphCalls.some((c) => c.body.data?.[0].event_id === o.eventId));
+  await j(await fetch(`${BASE}/lp-api/upsell/${slug}/${o.orderNumber}`, { method: 'POST', headers: { 'content-type': 'application/json', ...ipHdr() }, body: JSON.stringify({ token: o.addonToken, offerId: o.postOrderOffer.id }) }));
+  await new Promise((r) => setTimeout(r, 900));
+  assert.equal(graphCalls.filter((c) => JSON.stringify(c.body).includes(o.orderNumber)).length, 1);
+});
+
+test('server conversions reach TikTok, Snapchat and Google with the browser event id', async () => {
+  const make = async (platform: string, pixelId: string) => { const p = await j(await admin('/pixels', { method: 'POST', body: JSON.stringify({ platform, pixelId, name: platform }) })); assert.equal((await admin(`/pixels/${p.id}`, { method: 'PATCH', body: JSON.stringify({ capiToken: `tok-${platform}` }) })).status, 200); };
+  await make('TIKTOK', 'C1234567890ABC'); await make('SNAPCHAT', '12345678-1234-1234-1234-123456789012'); await make('GOOGLE', 'G-ABC123');
+  const o = await j(await post(slug, form({ phone: '0790123477', attr: { ttclid: 'tt1', ttp: 'ttp1', sccid: 'sc1', scid: 'scid1', ga: 'GA1.1.111.222' } })));
+  const of = (part: string) => graphCalls.find((c) => c.url.startsWith(part) && JSON.stringify(c.body).includes(o.orderNumber));
+  await waitFor(async () => !!(of('/tt') && of('/snap') && of('/ga')));
+  const tt = of('/tt')!.body, sn = of('/snap')!, ga = of('/ga')!;
+  assert.equal(tt.data[0].event, 'CompletePayment'); assert.equal(tt.data[0].event_id, o.eventId);
+  assert.equal(tt.data[0].user.phone, createHash('sha256').update('+962790123477').digest('hex')); assert.equal(tt.data[0].user.ttclid, 'tt1');
+  assert.equal(sn.body.data[0].event_name, 'PURCHASE'); assert.equal(sn.body.data[0].event_id, o.eventId); assert.equal(sn.body.data[0].user_data.sc_click_id, 'sc1');
+  assert.match(ga.url, /measurement_id=G-ABC123&api_secret=tok-GOOGLE/);
+  assert.equal(ga.body.client_id, '111.222'); assert.equal(ga.body.events[0].name, 'purchase'); assert.equal(ga.body.events[0].params.transaction_id, o.orderNumber);
+  assert.equal((await admin('/pixels', { method: 'POST', body: JSON.stringify({ platform: 'GOOGLE', pixelId: 'AW-99', name: 'ads' }) })).status, 200);
+  const ads = (await j(await admin('/pixels'))).pixels.find((p: any) => p.pixelId === 'AW-99');
+  assert.equal((await admin(`/pixels/${ads.id}`, { method: 'PATCH', body: JSON.stringify({ capiToken: 'x' }) })).status, 400);
+});
+
+test('a repeat on the same phone and product is held; a person can release it', async () => {
+  const before = (await mockOrders()).length;
+  assert.ok((await j(await post(slug, form({ phone: '0790123488' })))).orderNumber);
+  const again = await j(await post(slug, form({ phone: '٠٧٩٠١٢٣٤٨٨' })));
+  assert.equal(again.held, 'duplicate'); assert.equal(again.orderNumber, undefined); assert.equal(again.eventId, undefined);
+  assert.equal((await mockOrders()).length, before + 1);
+  const { held, orders } = await j(await admin('/orders'));
+  assert.equal(held.length, 1);
+  assert.equal(orders[0].attribution.fbclid, 'abc');
+  assert.equal((await admin(`/held/${held[0].id}/release`, { method: 'POST' })).status, 200);
+  assert.equal((await mockOrders()).length, before + 2);
+  assert.equal((await j(await admin('/orders'))).held.length, 0);
+});
+
+test('a test number never reaches the OMS or the team', async () => {
+  const s = await j(await admin('/settings'));
+  await admin('/settings', { method: 'PUT', body: JSON.stringify({ ...s, testPhones: ['0790111222'], duplicateHours: 24 }) });
+  const before = (await mockOrders()).length;
+  const key = randomUUID();
+  const r = await j(await post(slug, form({ phone: '+962790111222' }), key));
+  assert.equal(r.held, 'test');
+  assert.equal((await j(await post(slug, form({ phone: '+962790111222' }), key))).held, 'test'); // a retry stays one row
+  assert.equal((await mockOrders()).length, before);
+  const { held } = await j(await admin('/orders'));
+  assert.equal(held.filter((h: any) => h.kind === 'test').length, 1);
+  assert.equal((await admin(`/held/${held[0].id}/release`, { method: 'POST' })).status, 400);
+  await admin('/settings', { method: 'PUT', body: JSON.stringify({ ...s, testPhones: [] }) });
+});
+
+test('abandoned: a valid phone is kept encrypted, and disappears when the order arrives', async () => {
+  const key = randomUUID();
+  const lead = (body: object) => fetch(`${BASE}/lp-api/lead/${slug}`, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': 'Mozilla/5.0 Mobile', ...ipHdr() }, body: JSON.stringify(body) });
+  await lead({ key: randomUUID(), name: 'x', phone: '123' });
+  assert.equal((await j(await admin('/leads'))).leads.length, 0);
+  await lead({ key, name: 'سلمى', phone: '0790123466', city: 'عمّان' });
+  await new Promise((r) => setTimeout(r, 20));
+  const { leads } = await j(await admin('/leads'));
+  assert.equal(leads.length, 1); assert.equal(leads[0].name, 'سلمى'); assert.equal(leads[0].phone, '962790123466');
+  const { DatabaseSync } = await import('node:sqlite');
+  const d = new DatabaseSync(join(dir, 'zaki-pages.db'));
+  assert.ok(!JSON.stringify(d.prepare('SELECT * FROM leads').all()).includes('790123466'));
+  d.close();
+  assert.equal((await admin(`/leads/${leads[0].id}`, { method: 'PATCH', body: JSON.stringify({ status: 'contacted' }) })).status, 200);
+  await post(slug, form({ phone: '0790123466' }), key);
+  assert.equal((await j(await admin('/leads'))).leads.length, 0);
+});
+
+test('custom code: live page only, looser policy only there, every save restorable', async () => {
+  const strict = (await fetch(`${BASE}/lp/${slug}`)).headers.get('content-security-policy')!;
+  assert.ok(!/script-src[^;]*unsafe/.test(strict));
+  await admin('/code', { method: 'PUT', body: JSON.stringify({ scope: 'store', head: '<meta name="v1">', foot: '' }) });
+  await admin('/code', { method: 'PUT', body: JSON.stringify({ scope: 'store', head: '<meta name="v2">', foot: '' }) });
+  await admin('/code', { method: 'PUT', body: JSON.stringify({ scope: pageId, foot: '<i id="only-here"></i>' }) });
+  const r = await fetch(`${BASE}/lp/${slug}`), html = await r.text();
+  assert.ok(html.includes('v2') && html.includes('only-here'));
+  assert.ok(/script-src[^;]*unsafe-inline/.test(r.headers.get('content-security-policy')!));
+  const { versions } = await j(await admin('/code?scope=store'));
+  assert.equal(versions.length, 2);
+  await admin(`/code/versions/${versions[1].id}/restore`, { method: 'POST' });
+  assert.ok((await (await fetch(`${BASE}/lp/${slug}`)).text()).includes('name="v1"'));
+  await admin('/code', { method: 'PUT', body: JSON.stringify({ scope: 'store', head: '', foot: '' }) });
+  await admin('/code', { method: 'PUT', body: JSON.stringify({ scope: pageId, foot: '' }) });
+  assert.ok(!/script-src[^;]*unsafe/.test((await fetch(`${BASE}/lp/${slug}`)).headers.get('content-security-policy')!));
+});
+
+test('roles: an editor drafts, a publisher publishes, only the owner holds code', async () => {
+  const login = async (email: string) => (await fetch(`${BASE}/admin-api/login`, { method: 'POST', headers: { 'content-type': 'application/json', ...ipHdr() }, body: JSON.stringify({ email, password: 'password-1234' }) })).headers.get('set-cookie')!.split(';')[0];
+  for (const role of ['editor', 'publisher']) assert.equal((await admin('/users', { method: 'POST', body: JSON.stringify({ email: `${role}@x.co`, password: 'password-1234', role }) })).status, 200);
+  const as = async (who: string, path: string, method = 'POST') => (await fetch(`${BASE}/admin-api${path}`, { method, headers: { cookie: await login(who), 'content-type': 'application/json' }, body: method === 'GET' ? undefined : '{}' })).status;
+  assert.equal(await as('editor@x.co', `/pages/${pageId}/publish`), 403);
+  assert.equal(await as('editor@x.co', `/pages/${pageId}/unpublish`), 403);
+  assert.equal(await as('publisher@x.co', `/pages/${pageId}/publish`), 200);
+  assert.equal(await as('publisher@x.co', '/code?scope=store', 'GET'), 403);
+});
+
+test('audit log cannot be edited', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const d = new DatabaseSync(join(dir, 'zaki-pages.db'));
+  assert.throws(() => d.exec(`UPDATE audit_log SET actor='x'`));
+  d.close();
+});

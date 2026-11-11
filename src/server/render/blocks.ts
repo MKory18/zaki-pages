@@ -1,0 +1,301 @@
+import { escapeHtml as e, sanitizeRich } from '../../shared/rich-text.ts';
+import { COD_LINE, type Look, type Section, type SectionOf } from '../../shared/sections.ts';
+import { moneyText } from '../../shared/money.ts';
+import type { OmsGeo, OmsOffer, OmsProduct } from '../../shared/oms-types.ts';
+import { PHONE_RULES } from '../../shared/phone-rules.ts';
+
+export interface BlockCtx {
+  mode: 'public' | 'preview';
+  product: OmsProduct | null;
+  geo: OmsGeo | null;
+  whatsapp: string;
+  brand: { name: string; logo: string; phone: string };
+  catalog: { slug: string; name: string; image: string }[];
+  pageHasOffers: boolean;
+  guarantee: string;
+  /** Hero image is the page's largest paint; everything after it may be lazy. */
+  now: number;
+}
+
+const HEX = /^#[0-9a-fA-F]{3,8}$/;
+const SAFE_PATH = /^(https?:\/\/|\/(?!\/))[A-Za-z0-9/_.\-?=&%:~+]*$/;
+
+const WIDTH: Record<Look['width'], string> = { narrow: '34rem', normal: '44rem', wide: '72rem', full: '100%' };
+const PAD: Record<Look['space'], string | null> = { normal: null, none: '0', tight: 'clamp(8px,2vw,16px)', roomy: 'clamp(36px,9vw,96px)' };
+const SCALE: Record<Look['text']['scale'], string | null> = { xs: '.8em', s: '.9em', m: null, l: '1.18em', xl: '1.4em' };
+
+function lookStyle(l: Look): string {
+  const v: string[] = [];
+  if (l.width !== 'normal') v.push(`--look-w:${WIDTH[l.width]}`);
+  if (l.align !== 'center') v.push(`--look-align:${l.align}`);
+  const pad = PAD[l.space]; if (pad) v.push(`--look-pad:${pad}`);
+  const scale = SCALE[l.text.scale]; if (scale) v.push(`--look-scale:${scale}`);
+  const bg = l.background;
+  let textOverImage = false;
+  if ((bg.kind === 'solid' || bg.kind === 'gradient') && HEX.test(bg.from)) {
+    const to = HEX.test(bg.to) ? bg.to : bg.from;
+    v.push(bg.kind === 'solid' ? `background:${bg.from}` : `background:linear-gradient(${bg.angle}deg,${bg.from},${to})`);
+  } else if (bg.kind === 'image' && SAFE_PATH.test(bg.image)) {
+    const o = Math.min(0.8, Math.max(0, bg.overlay));
+    v.push(`background:linear-gradient(rgba(0,0,0,${o}),rgba(0,0,0,${o})),url('${bg.image}') center/cover`);
+    textOverImage = true;
+  }
+  const color = HEX.test(l.text.color) ? l.text.color : textOverImage ? '#fff' : '';
+  if (color) v.push(`--look-text:${color}`);
+  const heading = HEX.test(l.text.headingColor) ? l.text.headingColor : textOverImage ? '#fff' : '';
+  if (heading) v.push(`--look-h:${heading}`);
+  if (HEX.test(l.button.fill)) v.push(`--look-btn-bg:${l.button.fill}`);
+  if (HEX.test(l.button.label)) v.push(`--look-btn-fg:${l.button.label}`);
+  if (l.text.weight) v.push(`font-weight:${{ medium: 500, bold: 700, black: 800 }[l.text.weight]}`);
+  if (l.text.italic) v.push('font-style:italic');
+  return v.length ? ` style="${e(v.join(';'))}"` : '';
+}
+
+const ICON = {
+  check: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>',
+  wa: '<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2Zm5.3 14.2c-.2.6-1.3 1.2-1.8 1.2-.5.1-1 .2-3.3-.7-2.8-1.1-4.5-3.9-4.7-4.1-.1-.2-1.1-1.5-1.1-2.8s.7-2 1-2.2c.2-.3.5-.4.7-.4h.5c.2 0 .4 0 .6.5l.8 2c.1.2.1.3 0 .5l-.3.5-.4.4c-.1.2-.3.3-.1.6.1.3.7 1.1 1.5 1.8 1 .9 1.8 1.2 2.1 1.3.3.2.4.1.6-.1l.8-1c.2-.2.4-.2.6-.1l1.9.9c.3.1.5.2.5.3.1.2.1.8-.1 1.4Z"/></svg>',
+  wallet: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="14" rx="2"/><path d="M16 13h2M2 10h20"/></svg>',
+};
+
+const rich = (v: string) => sanitizeRich(v);
+const isPreview = (c: BlockCtx) => c.mode === 'preview';
+const ed = (c: BlockCtx, path: string) => (isPreview(c) ? ` data-edit="${path}"` : '');
+const ph = (c: BlockCtx, label: string) => (isPreview(c) ? `<div class="ph">${e(label)}</div>` : '');
+const h2 = (c: BlockCtx, v: string, path = 'title') => (v ? `<h2 class="h2"${ed(c, path)}>${rich(v)}</h2>` : '');
+const img = (src: string, cls = '', eager = false, alt = '') =>
+  `<img src="${e(src)}" alt="${e(alt)}"${cls ? ` class="${cls}"` : ''}${eager ? ' fetchpriority="high"' : ' loading="lazy"'} decoding="async">`;
+
+const cur = (c: BlockCtx) => ({ code: c.product?.currency ?? 'USD', minor: c.product?.minorUnit ?? 2 });
+const money = (c: BlockCtx, v: number) => { const x = cur(c); return moneyText(v, x.code, x.minor); };
+
+function liveOffers(c: BlockCtx): OmsOffer[] {
+  return (c.product?.offers ?? [])
+    .filter((o) => !o.endsAt || Date.parse(o.endsAt) > c.now)
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.quantity - b.quantity);
+}
+const defaultOffer = (c: BlockCtx) => { const o = liveOffers(c); return o.find((x) => x.isDefault) ?? o[0] ?? null; };
+const strike = (o: OmsOffer) => { const v = o.listPrice ?? o.compareAtPrice; return v != null && v > o.price ? v : null; };
+function bestValueId(offers: OmsOffer[]): string | null {
+  if (offers.length < 2) return null;
+  let best: OmsOffer | null = null, bestU = Infinity;
+  for (const o of offers) {
+    const units = o.quantity + o.freeQuantity;
+    if (units <= 0) continue;
+    const u = o.price / units;
+    if (u < bestU) { bestU = u; best = o; }
+  }
+  return best?.id ?? null;
+}
+const pieces = (o: OmsOffer) => `${o.quantity} قطعة${o.freeQuantity ? ` + ${o.freeQuantity} هدية` : ''}`;
+
+type R<T extends Section['type']> = (s: SectionOf<T>, c: BlockCtx) => string;
+function wrap(s: Section, cls: string, inner: string): string {
+  return `<section class="s ${cls}" data-sid="${e(s.id)}"${lookStyle(s.look)}><div class="w">${inner}</div></section>`;
+}
+
+const announcement: R<'announcement'> = (s, c) => {
+  if (!s.text) return isPreview(c) ? `<div data-sid="${e(s.id)}">${ph(c, 'شريط إعلان — اكتب جملة قصيرة')}</div>` : '';
+  return `<div class="ann" data-sid="${e(s.id)}"${lookStyle(s.look)}${ed(c, 'text')}>${rich(s.text)}</div>`;
+};
+
+const hero: R<'hero'> = (s, c) => {
+  const offers = liveOffers(c);
+  const sel = defaultOffer(c);
+  const shown = sel?.price ?? c.product?.basePrice ?? 0;
+  const was = sel ? strike(sel) : null;
+  const headline = s.headline || e(c.product?.name ?? '');
+  const world = s.variant === 'worldFirst' && s.image && SAFE_PATH.test(s.image);
+  const style = world ? ` style="background-image:url('${e(s.image)}')"` : lookStyle(s.look);
+  const picture = !world && s.image ? img(s.image, 'img', true, c.product?.name ?? '') : (!world ? ph(c, 'صورة المنتج') : '');
+  const price = s.showPrice && shown > 0
+    ? `<div class="price" data-hp><b>${e(money(c, shown))}</b>${was ? `<s>${e(money(c, was))}</s>` : ''}${sel?.deliveryIncluded ? '<span class="ok-del">شامل التوصيل</span>' : ''}</div>` : '';
+  const line = sel && s.variant !== 'offerStrip'
+    ? `<a class="oline" href="#lp-form" data-go>${e(sel.name)}${sel.freeQuantity ? ` + ${sel.freeQuantity} مجانًا` : ''}${offers.length > 1 ? ` · ${offers.length} عروض — اختر عرضك` : ''}</a>` : '';
+  const strip = s.variant === 'offerStrip' && offers.length
+    ? `<div class="ostrip">${offers.map((o) => `<a href="#lp-form" data-offer="${e(o.id)}"${o.id === sel?.id ? ' data-on' : ''}><span>${e(o.name)}</span><b>${e(money(c, o.price))}</b></a>`).join('')}</div>` : '';
+  return `<section class="s hero" data-v="${s.variant}" data-sid="${e(s.id)}"${style}><div class="w">
+${picture}<h1${ed(c, 'headline')}>${rich(headline)}</h1>${s.subheadline ? `<p class="sub"${ed(c, 'subheadline')}>${rich(s.subheadline)}</p>` : ''}${strip}
+<div class="buy">${price}${line}<a class="btn" href="#lp-form" data-go${ed(c, 'ctaText')}>${e(s.ctaText)}</a><p class="cod">${COD_LINE}</p></div></div></section>`;
+};
+
+const slider: R<'slider'> = (s, c) => {
+  const imgs = s.images.filter(Boolean);
+  if (!imgs.length) return isPreview(c) ? wrap(s, '', ph(c, 'صور متحركة — ارفع صورة أو أكثر')) : '';
+  const dots = imgs.length > 1 ? `<div class="sl-d">${imgs.map((_, i) => `<button type="button" aria-label="الصورة ${i + 1}"${i === 0 ? ' aria-current="true"' : ''}></button>`).join('')}</div>` : '';
+  return wrap(s, '', `${h2(c, s.title)}<div data-slider data-auto="${s.autoplay ? s.seconds : 0}"><div class="sl" role="region" aria-roledescription="carousel" aria-label="صور المنتج"><div class="sl-t">${imgs.map((src, i) => img(src, '', i === 0)).join('')}</div></div>${dots}</div>`);
+};
+
+const benefits: R<'benefits'> = (s, c) => {
+  const items = s.items.map((it, i) => ({ ...it, i })).filter((it) => it.title || it.text);
+  if (!items.length) return isPreview(c) ? wrap(s, '', ph(c, 'المميزات — أضف بندًا')) : '';
+  return wrap(s, '', `${h2(c, s.title)}<ul class="ben">${items.map((it) => `<li><span class="ic">${ICON.check}</span><div><b${ed(c, `items.${it.i}.title`)}>${rich(it.title)}</b>${it.text ? `<span class="t"${ed(c, `items.${it.i}.text`)}>${rich(it.text)}</span>` : ''}</div></li>`).join('')}</ul>`);
+};
+
+const gallery: R<'gallery'> = (s, c) => {
+  const imgs = s.images.filter(Boolean);
+  if (!imgs.length) return isPreview(c) ? wrap(s, '', ph(c, 'معرض الصور — ارفع صورًا')) : '';
+  return wrap(s, '', `${h2(c, s.title)}<div class="gal" data-l="${s.layout}">${imgs.map((src) => img(src)).join('')}</div>`);
+};
+
+const textBlock: R<'text'> = (s, c) => {
+  if (!s.title && !s.body) return isPreview(c) ? wrap(s, '', ph(c, 'نص وشرح — اكتب هنا')) : '';
+  const paras = s.body.split(/\n{2,}/).filter(Boolean).map((p) => `<p>${e(p).replace(/\n/g, '<br>')}</p>`).join('');
+  return wrap(s, '', `${h2(c, s.title)}<div class="prose">${paras || ph(c, 'اكتب النص من اللوحة')}</div>`);
+};
+
+const offersBlock: R<'offers'> = (s, c) => {
+  const offers = liveOffers(c);
+  if (!offers.length) return isPreview(c) ? wrap(s, '', ph(c, 'العروض تُقرأ من نظام الطلبات — اربط منتجًا له عروض')) : '';
+  const sel = defaultOffer(c);
+  const best = bestValueId(offers);
+  return wrap(s, '', `${h2(c, s.title)}<div class="ofg">${offers.map((o) => {
+    const w = strike(o);
+    return `<button type="button" class="ofc" data-offer="${e(o.id)}" aria-pressed="${o.id === sel?.id}">${o.id === best ? '<span class="tag">الأوفر</span>' : ''}<b>${e(o.name)}</b><span class="pr">${e(money(c, o.price))}${w ? `<s>${e(money(c, w))}</s>` : ''}</span><small>${e(pieces(o))}${o.deliveryIncluded ? ' · توصيل مجاني' : ''}</small></button>`;
+  }).join('')}</div>`);
+};
+
+const SOURCE_AR = { whatsapp: 'عبر واتساب', facebook: 'عبر فيسبوك', call: 'مكالمة هاتفية', other: '' };
+const reviews: R<'reviews'> = (s, c) => {
+  const items = s.items.filter((it) => it.text);
+  if (!items.length) return isPreview(c) ? wrap(s, '', ph(c, 'آراء العملاء — تضيف آراءً حقيقية من زبائنك')) : '';
+  return wrap(s, '', `${h2(c, s.title)}<div class="rv">${items.map((it) => `<article><div class="stars" aria-label="${it.stars} من 5">${'★'.repeat(it.stars)}</div><p>${rich(it.text)}</p><cite>${rich(it.name)}${SOURCE_AR[it.source] ? ` <small>· ${SOURCE_AR[it.source]}</small>` : ''}</cite></article>`).join('')}</div>`);
+};
+
+const faq: R<'faq'> = (s, c) => {
+  const items = s.items.filter((it) => it.q);
+  if (!items.length) return isPreview(c) ? wrap(s, '', ph(c, 'الأسئلة الشائعة — تكتب أسئلتك وأجوبتك')) : '';
+  return wrap(s, '', `${h2(c, s.title)}<div class="fq">${items.map((it, i) => `<details${i === 0 ? ' open' : ''}><summary>${e(it.q)}</summary><p>${e(it.a)}</p></details>`).join('')}</div>`);
+};
+
+const comparison: R<'comparison'> = (s, c) => {
+  const rows = s.rows.filter((r) => r.aspect);
+  if (!rows.length) return isPreview(c) ? wrap(s, '', ph(c, 'جدول المقارنة — أضف أوجه المقارنة')) : '';
+  return wrap(s, '', `${h2(c, s.title)}<table class="cmp"><thead><tr><th></th><th>${e(s.oursLabel)}</th><th>${e(s.theirsLabel)}</th></tr></thead><tbody>${rows.map((r) => `<tr><th scope="row">${e(r.aspect)}</th><td class="o">${e(r.ours)}</td><td class="t">${e(r.theirs)}</td></tr>`).join('')}</tbody></table>`);
+};
+
+const timeline: R<'timeline'> = (s, c) => {
+  const pts = s.points.filter((p) => p.when || p.what);
+  if (!pts.length) return isPreview(c) ? wrap(s, '', ph(c, 'خط زمني — متى، وماذا يحدث')) : '';
+  return wrap(s, '', `${h2(c, s.title)}<ol class="tl">${pts.map((p) => `<li><b>${e(p.when)}</b><span>${e(p.what)}</span></li>`).join('')}</ol>`);
+};
+
+const quiz: R<'quiz'> = (s, c) => {
+  const qs = s.questions.filter((q) => q.ask && q.options.some(Boolean));
+  if (!qs.length) return isPreview(c) ? wrap(s, '', ph(c, 'ثلاثة أسئلة — كل واحد بخيارين أو ثلاثة')) : '';
+  return wrap(s, '', `${h2(c, s.title)}<div class="qz" data-quiz data-n="${qs.length}">${qs.map((q) => `<div><p class="q">${e(q.ask)}</p><div class="opts">${q.options.filter(Boolean).map((o) => `<button type="button" aria-pressed="false">${e(o)}</button>`).join('')}</div></div>`).join('')}${s.result ? `<p class="res"${isPreview(c) ? '' : ' hidden'}>${rich(s.result)}</p>` : ''}</div>`);
+};
+
+const objections: R<'objections'> = (s, c) => {
+  const items = s.items.filter((it) => it.doubt);
+  if (!items.length && !s.guarantee) return isPreview(c) ? wrap(s, '', ph(c, 'الاعتراضات — الشك وجوابه')) : '';
+  return wrap(s, '', `${h2(c, s.title)}<div class="ob">${items.map((it) => `<div><p class="d">${e(it.doubt)}</p><p class="a">${e(it.answer)}</p></div>`).join('')}${s.guarantee ? `<p class="grt">${rich(s.guarantee)}</p>` : ''}</div>`);
+};
+
+const mechanism: R<'mechanism'> = (s, c) => {
+  const steps = s.steps.filter((x) => x.title || x.text);
+  const ings = s.ingredients.filter((x) => x.name);
+  if (!steps.length && !ings.length) return isPreview(c) ? wrap(s, '', ph(c, 'الخطوات والمكوّنات')) : '';
+  return wrap(s, '', `${h2(c, s.title)}${steps.length ? `<ol class="mc">${steps.map((x) => `<li><div><b>${e(x.title)}</b><span>${e(x.text)}</span></div></li>`).join('')}</ol>` : ''}${ings.length ? `<dl class="ing">${ings.map((x) => `<dt>${e(x.name)}</dt><dd>${e(x.does)}</dd>`).join('')}</dl>` : ''}`);
+};
+
+const urgency: R<'urgency'> = (s, c) => {
+  let cd = '';
+  if (s.countdown === 'offer') {
+    const ends = liveOffers(c).map((o) => o.endsAt).filter(Boolean).map((v) => Date.parse(v!)).sort((a, b) => a - b)[0];
+    if (ends) cd = `<div class="cd" role="timer" data-until="${ends}">--:--</div>`;
+  } else if (s.minutes > 0) {
+    cd = `<div class="cd" role="timer" data-min="${s.minutes}" data-key="${e(s.id)}">--:--</div>`;
+  }
+  const st = c.product?.availableStock;
+  const stock = s.showRealStock && st != null && st >= 1 && st <= 20 ? `<div class="stock">بقي ${st} فقط في المخزون</div>` : '';
+  if (!s.text && !cd && !stock) return isPreview(c) ? wrap(s, '', ph(c, 'تحفيز — عدّاد أو جملة')) : '';
+  return wrap(s, '', `<div class="ur">${s.text ? `<p>${rich(s.text)}</p>` : ''}${cd}${stock}</div>`);
+};
+
+function field(id: string, label: string, control: string): string {
+  return `<div class="fld" data-f="${id}"><label for="f-${id}">${label}</label>${control}<div class="err" id="e-${id}"></div></div>`;
+}
+
+const form: R<'form'> = (s, c) => {
+  if (isPreview(c) && !c.product) {
+    return `<section class="s fs" id="lp-form-anchor" data-sid="${e(s.id)}"${lookStyle(s.look)}><div class="w">${h2(c, s.title)}<div class="ph">نموذج الطلب — يظهر كاملًا بعد ربط منتج</div></div></section>`;
+  }
+  const offers = liveOffers(c);
+  const sel = defaultOffer(c);
+  const best = bestValueId(offers);
+  const r = c.product ? PHONE_RULES[c.product.country] : undefined;
+  let picker = '';
+  if (offers.length) {
+    if (s.offerStyle === 'select') {
+      picker = field('offer', 'العرض المختار', `<select id="f-offer" name="offer">${offers.map((o) => `<option value="${e(o.id)}"${o.id === sel?.id ? ' selected' : ''}>${e(o.name)} — ${e(pieces(o))} — ${e(money(c, o.price))}</option>`).join('')}</select>`);
+    } else {
+      picker = `<fieldset class="opk"><legend>اختر الكمية</legend>${offers.map((o) => {
+        const w = strike(o);
+        return `<label class="oc">${o.id === best ? '<span class="tag">الأوفر</span>' : ''}<input type="radio" name="offer" value="${e(o.id)}"${o.id === sel?.id ? ' checked' : ''}><span><b>${e(o.name)}</b><small>${e(pieces(o))}${o.deliveryIncluded ? ' · توصيل مجاني' : ''}</small></span><span class="pr">${e(money(c, o.price))}${w ? `<s>${e(money(c, w))}</s>` : ''}</span></label>`;
+      }).join('')}</fieldset>`;
+    }
+  }
+  const regions = c.geo?.regions ?? [];
+  const city = regions.length
+    ? `<select id="f-city" name="city" autocomplete="address-level1"><option value="">اختر المدينة أو المحافظة</option>${regions.map((x) => `<option>${e(x.name)}</option>`).join('')}</select>`
+    : `<input id="f-city" name="city" maxlength="60" autocomplete="address-level1">`;
+  const opt = (mode: string) => (mode === 'optional' ? ' <small>(اختياري)</small>' : '');
+  const name = field('full_name', 'الاسم الكامل', `<input id="f-full_name" name="full_name" autocomplete="name" maxlength="80" data-first>`);
+  const phone = field('phone', 'رقم الهاتف', `<input id="f-phone" name="phone" type="tel" inputmode="tel" dir="ltr" autocomplete="tel" maxlength="25" placeholder="${r?.example ?? '07xxxxxxxx'}">`);
+  const alt = s.altPhone !== 'hidden' ? field('alt_phone', `رقم هاتف بديل${opt(s.altPhone)}`, `<input id="f-alt_phone" name="alt_phone" type="tel" inputmode="tel" dir="ltr" maxlength="25" autocomplete="off">`) : '';
+  const notes = s.notes !== 'hidden' ? (s.notes === 'optional'
+    ? `<button type="button" class="more" data-more>+ إضافة ملاحظة (اختياري)</button><div hidden data-notes>${field('notes', 'ملاحظات', `<textarea id="f-notes" name="notes" maxlength="500"></textarea>`)}</div>`
+    : field('notes', 'ملاحظات', `<textarea id="f-notes" name="notes" maxlength="500"></textarea>`)) : '';
+  const initial = sel?.price ?? c.product?.basePrice ?? 0;
+  const inner = isPreview(c)
+    ? `<div class="card">${picker}${name}${phone}${field('city', 'المدينة / المحافظة', city)}<button class="btn wide" type="button"${ed(c, 'submitLabel')}>${e(s.submitLabel)}</button></div>`
+    : `<form id="lp-form" class="card ${s.formStyle}" novalidate data-alt="${s.altPhone}" data-notes-mode="${s.notes}" data-submit="${e(s.submitLabel)}">
+${picker}<div class="row2">${name}${phone}</div>${alt}${field('city', 'المدينة / المحافظة', city)}${field('address', 'العنوان', `<input id="f-address" name="address" autocomplete="street-address" maxlength="200">`)}${notes}
+<div class="hp" aria-hidden="true"><input name="website" tabindex="-1" autocomplete="off"></div>
+<div class="sum" id="lp-sum"><div class="tot"><span>المجموع</span><span id="lp-total">${e(money(c, initial))}</span></div><div class="n" id="lp-del">${sel?.deliveryIncluded ? 'السعر شامل التوصيل' : 'تظهر أجرة التوصيل بعد اختيار المدينة'}</div></div>
+<div class="gerr" id="lp-gerr" role="alert" hidden></div>
+<button class="btn wide" id="lp-sub">${e(s.submitLabel)}</button><p class="hint">الدفع عند الاستلام. سيتواصل معك فريقنا لتأكيد الطلب.</p></form>`;
+  return `<section class="s fs" id="lp-form-anchor" data-sid="${e(s.id)}"${lookStyle(s.look)}><div class="w">${h2(c, s.title)}${s.subtitle ? `<p class="sub"${ed(c, 'subtitle')}>${rich(s.subtitle)}</p>` : ''}${inner}</div></section>`;
+};
+
+const trust: R<'trust'> = (s, c) => {
+  const items = s.items.filter((x) => x.title);
+  const cells = items.length
+    ? items.map((x) => `<div><span class="ic">${ICON.check}</span><div><b>${rich(x.title)}</b>${x.text ? `<span class="t">${rich(x.text)}</span>` : ''}</div></div>`)
+    : [`<div><span class="ic">${ICON.wallet}</span><b>${COD_LINE}</b></div>`, ...(c.guarantee ? [`<div><span class="ic">${ICON.check}</span><b>${rich(c.guarantee)}</b></div>`] : [])];
+  return wrap(s, '', `<div class="tr">${cells.join('')}</div>`);
+};
+
+const footer: R<'footer'> = (s, c) => {
+  const cols = s.columns.filter((col) => col.title || col.links.some((l) => l.label && l.url));
+  const logo = c.brand.logo ? img(c.brand.logo, '', false, c.brand.name) : '';
+  const phone = c.brand.phone ? `<a href="tel:${e(c.brand.phone.replace(/[^+\d]/g, ''))}" dir="ltr">${e(c.brand.phone)}</a>` : '';
+  return `<footer class="ft" data-sid="${e(s.id)}"${lookStyle(s.look)}><div class="w">${logo}${cols.length ? `<div class="ftc">${cols.map((col) => `<div><b>${e(col.title)}</b>${col.links.filter((l) => l.label && l.url).map((l) => `<a href="${e(l.url)}" target="_blank" rel="noopener noreferrer nofollow">${e(l.label)}</a>`).join('')}</div>`).join('')}</div>` : ''}${phone}<p>${s.text ? rich(s.text) : 'جميع الحقوق محفوظة'}</p></div></footer>`;
+};
+
+const sticky: R<'sticky'> = (s, c) => {
+  if (isPreview(c)) return `<div class="s" data-sid="${e(s.id)}">${ph(c, 'الزر العائم — يطفو أسفل الشاشة للزائر')}</div>`;
+  const sel = defaultOffer(c);
+  const shown = sel?.price ?? c.product?.basePrice ?? 0;
+  const digits = c.whatsapp.replace(/\D/g, '');
+  const wa = digits.length >= 8 ? `<a class="wab" href="https://wa.me/${digits}" target="_blank" rel="noopener" aria-label="واتساب">${ICON.wa}</a>` : '';
+  const ms = { slow: 1.7, normal: 1, fast: 0.55 }[s.motionSpeed];
+  return `<div class="st" id="lp-sticky" data-m="${s.motion}" style="--ms:${ms}"><a class="btn" href="#lp-form" data-go>${e(s.text)}${s.showPrice && shown > 0 ? ` — <span id="lp-sp">${e(money(c, shown))}</span>` : ''}</a>${wa}</div>`;
+};
+
+const thankyou: R<'thankyou'> = (s, c) => (isPreview(c) ? `<div class="s" data-sid="${e(s.id)}">${ph(c, 'صفحة الشكر — تظهر مكان النموذج بعد إرسال الطلب')}</div>` : '');
+
+const catalog: R<'catalog'> = (s, c) => {
+  const list = s.limit ? c.catalog.slice(0, s.limit) : c.catalog;
+  if (!list.length) return isPreview(c) ? wrap(s, '', ph(c, 'صفحات أخرى — تظهر صفحاتك المنشورة')) : '';
+  return wrap(s, '', `${h2(c, s.title)}<div class="cat" style="--cols:${s.columns}">${list.map((p) => `<a href="/lp/${e(p.slug)}">${p.image ? img(p.image) : ''}<span>${e(p.name)}</span></a>`).join('')}</div>`);
+};
+
+const RENDER: { [K in Section['type']]: R<K> } = {
+  announcement, hero, slider, benefits, gallery, text: textBlock, offers: offersBlock, reviews, faq, comparison,
+  timeline, quiz, objections, mechanism, urgency, form, trust, footer, sticky, thankyou, catalog,
+};
+
+export function renderSections(sections: Section[], ctx: BlockCtx): string {
+  return sections.filter((s) => s.enabled).map((s) => (RENDER[s.type] as R<typeof s.type>)(s as never, ctx)).join('\n');
+}

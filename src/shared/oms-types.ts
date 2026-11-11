@@ -1,0 +1,104 @@
+// Mirrors contracts/oms-lp.v1.md. The landing system never computes money:
+// every number shown or sent comes from these shapes.
+export interface OmsOffer {
+  id: string;
+  name: string;
+  quantity: number;
+  freeQuantity: number;
+  price: number;
+  listPrice: number | null;
+  compareAtPrice: number | null;
+  isDefault: boolean;
+  deliveryIncluded: boolean;
+  endsAt: string | null;
+  sortOrder: number;
+}
+
+export interface OmsProduct {
+  id: string;
+  sku: string;
+  name: string;
+  description: string;
+  images: string[];
+  basePrice: number;
+  currency: string;
+  minorUnit: number;
+  country: string;
+  storeName: string;
+  /** ACTIVE sells. Anything else is listed so a seller can find it, and refused at the order door. */
+  status: string;
+  storeActive: boolean;
+  availableStock: number | null;
+  offers: OmsOffer[];
+}
+
+export interface OmsGeo {
+  country: string;
+  regions: { id: string; name: string }[];
+}
+
+export interface OmsQuote {
+  subtotal: number;
+  discount: number;
+  net: number;
+  /** The highest fee this region's couriers charge: what is collected can be this or less. */
+  deliveryFee: number;
+  deliveryIncluded: boolean;
+  /** False when the fee table has no row for this region; 0 then means «unknown», not «free». */
+  feeKnown: boolean;
+  /** False when couriers charge different fees. */
+  feeExact: boolean;
+  cod: number;
+  currency: string;
+  minorUnit: number;
+  region: { id: string; name: string } | null;
+}
+
+export interface OmsOrderInput {
+  productId: string;
+  offerId: string;
+  landingPageId: string;
+  full_name: string;
+  phone: string;
+  alt_phone?: string;
+  address: string;
+  city: string;
+  notes?: string;
+  campaign?: string;
+  deviceClass?: string | null;
+  attribution?: Record<string, string>;
+}
+
+export interface OmsPostOrderOffer {
+  id: string; name: string; quantity: number; freeQuantity: number; price: number; listPrice: number | null;
+}
+
+/** The order's offer was replaced: `total` is the goods as stored, `cod` what the customer now pays. */
+export interface OmsOfferSwap {
+  total: number; added: number; currency: string;
+  offer?: { id: string; name: string; quantity: number; freeQuantity: number; price: number };
+  cod?: number; deliveryFee?: number; deliveryIncluded?: boolean; feeKnown?: boolean; feeExact?: boolean;
+}
+
+export interface OmsOrderCreated {
+  success: true;
+  orderNumber: string;
+  addonToken: string | null;
+  postOrderOffer: OmsPostOrderOffer | null;
+  postOrderWindowMinutes: number;
+  /** The order's goods, as stored. Conversion events report this. */
+  total: number;
+  currency: string;
+  recommendations: { id: string; name: string; price: number; image: string }[];
+  /** Goods plus the fee shown at quote. Display only: the fee is written when the order ships. */
+  cod?: number;
+  deliveryFee?: number;
+  deliveryIncluded?: boolean;
+  feeKnown?: boolean;
+  feeExact?: boolean;
+}
+
+export interface OmsError {
+  error: string;
+  fieldErrors?: Record<string, string>;
+}

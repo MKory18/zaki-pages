@@ -1,0 +1,359 @@
+// The only JavaScript a shopper downloads. Displays numbers the server returns; computes none.
+import { createEngine, type Px } from './tracking.ts';
+
+interface Cfg {
+  id: string; slug: string; v: string;
+  p: { id: string; name: string; base: number } | null;
+  cur: string; lab: string; min: number;
+  o: { id: string; n: string; pr: number; d: boolean }[];
+  ph: { d?: string; r?: string; f?: boolean; e: string };
+  px: Px[];
+  wa: { on: boolean; l: string; m: string; n: string };
+  ms: { on: boolean; l: string; m: string; p: string };
+  up: { t: string; x: string; i: string; y: string; n: string };
+  ty: { t: string; m: string };
+  cc: boolean;
+}
+
+const $ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = document) => r.querySelector<T>(s);
+const $$ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = document) => Array.from(r.querySelectorAll<T>(s));
+const cfgEl = $('#lp-cfg');
+const c: Cfg = JSON.parse(cfgEl!.textContent!);
+const qs = new URLSearchParams(location.search);
+const money = (v: number, cur = c.cur, lab = c.lab) => `${Number(v).toLocaleString('en-US', { maximumFractionDigits: c.min })} ${cur === c.cur ? lab : cur}`;
+const ss = { get(k: string) { try { return sessionStorage.getItem(k); } catch { return null; } }, set(k: string, v: string) { try { sessionStorage.setItem(k, v); } catch { /* private mode */ } } };
+
+// ── consent gate ──
+function consentOk(): boolean {
+  if (!c.cc) return true;
+  try { return localStorage.getItem('lp_consent') === '1'; } catch { return false; }
+}
+const track = createEngine(c.px, consentOk);
+
+// ── attribution: captured once per session, sent with the order ──
+const ATTR = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'fbclid', 'gclid', 'ttclid', 'c'];
+const attr: Record<string, string> = JSON.parse(ss.get('lp_attr') || '{}');
+for (const k of ATTR) { const v = qs.get(k); if (v) attr[k] = v.slice(0, 200); }
+if (!attr.landing_ref && document.referrer) attr.landing_ref = document.referrer.slice(0, 200);
+const sc = qs.get('ScCid'); if (sc) attr.sccid = sc.slice(0, 200);
+if (attr.fbclid && !attr.fbc) attr.fbc = `fb.1.${Date.now()}.${attr.fbclid}`;
+ss.set('lp_attr', JSON.stringify(attr));
+const cookie = (n: string) => document.cookie.split('; ').find((x) => x.startsWith(n + '='))?.split('=')[1];
+
+// ── beacons ──
+function beacon(t: string) {
+  const body = JSON.stringify({ p: c.id, v: c.v, t, u: attr.utm_source || '' });
+  if (!navigator.sendBeacon?.('/lp-api/e', body)) fetch('/lp-api/e', { method: 'POST', body, keepalive: true }).catch(() => {});
+}
+beacon('view');
+track('PageView');
+if (c.p) track('ViewContent', { ids: [c.p.id], name: c.p.name, value: c.p.base, currency: c.cur });
+
+// ── smooth jump to the form ──
+function goForm() {
+  const f = $('#lp-form');
+  if (!f) return;
+  f.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  setTimeout(() => $<HTMLInputElement>('[data-first]', f)?.focus({ preventScroll: true }), 450);
+}
+document.addEventListener('click', (ev) => {
+  const t = ev.target as HTMLElement;
+  const off = t.closest<HTMLElement>('[data-offer]');
+  if (off) { ev.preventDefault(); setOffer(off.dataset.offer!); atc(); goForm(); return; }
+  if (t.closest('[data-go]')) { ev.preventDefault(); atc(); goForm(); }
+});
+
+// ── offers ──
+const form = $<HTMLFormElement>('#lp-form');
+let offer = c.o.length ? ($<HTMLInputElement>('input[name=offer]:checked')?.value ?? $<HTMLSelectElement>('select[name=offer]')?.value ?? c.o[0].id) : '';
+const curOffer = () => c.o.find((o) => o.id === offer) ?? null;
+function setOffer(id: string) {
+  if (!c.o.some((o) => o.id === id)) return;
+  offer = id;
+  const r = $<HTMLInputElement>(`input[name=offer][value="${CSS.escape(id)}"]`); if (r) r.checked = true;
+  const s = $<HTMLSelectElement>('select[name=offer]'); if (s) s.value = id;
+  $$('.ofc').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.offer === id)));
+  $$('.ostrip a').forEach((a) => (a.dataset.offer === id ? a.setAttribute('data-on', '') : a.removeAttribute('data-on')));
+  const o = curOffer();
+  if (o) {
+    const hp = $('[data-hp] b'); if (hp) hp.textContent = money(o.pr);
+    const sp = $('#lp-sp'); if (sp) sp.textContent = money(o.pr);
+  }
+  void quote();
+}
+
+// ── server-computed quote: the total the customer will actually pay ──
+let qseq = 0, lastCod: number | null = null;
+async function quote() {
+  if (!form) return;
+  const city = (form.elements.namedItem('city') as HTMLInputElement | null)?.value ?? '';
+  const totalEl = $('#lp-total'), delEl = $('#lp-del');
+  const o = curOffer();
+  if (!city) {
+    lastCod = null;
+    if (o && totalEl) totalEl.textContent = money(o.pr);
+    if (delEl) delEl.textContent = o?.d ? 'السعر شامل التوصيل' : 'تظهر أجرة التوصيل بعد اختيار المدينة';
+    return syncSubmit();
+  }
+  const my = ++qseq;
+  try {
+    const r = await fetch(`/lp-api/quote/${c.slug}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ offerId: offer, city }) });
+    if (my !== qseq || !r.ok) return;
+    const q = await r.json();
+    lastCod = q.cod;
+    if (totalEl) totalEl.textContent = money(q.cod);
+    if (delEl) delEl.textContent = q.deliveryIncluded ? 'التوصيل مجاني ضمن هذا السعر'
+      : !q.feeKnown ? 'تُضاف أجرة التوصيل عند تأكيد الطلب'
+      : q.deliveryFee === 0 ? 'التوصيل مجاني ضمن هذا السعر'
+      : q.feeExact ? `يشمل أجرة التوصيل ${money(q.deliveryFee)}` : `يشمل أجرة توصيل بحد أقصى ${money(q.deliveryFee)}`;
+    syncSubmit();
+  } catch { /* the order itself is still re-priced by the OMS */ }
+}
+function syncSubmit() {
+  const b = $('#lp-sub'); if (!b || b.hasAttribute('disabled')) return;
+  const v = lastCod ?? curOffer()?.pr;
+  b.textContent = `${form!.dataset.submit}${v ? ` — ${money(v)}` : ''}`;
+}
+
+// ── sticky bar ──
+const sticky = $('#lp-sticky');
+if (sticky && form && 'IntersectionObserver' in window) {
+  new IntersectionObserver((e) => { e[0].isIntersecting ? sticky.setAttribute('data-away', '') : sticky.removeAttribute('data-away'); }, { threshold: 0.01 }).observe(form);
+}
+
+// ── order form ──
+// AddToCart: the visitor chose something. InitiateCheckout: the visitor started typing.
+const intent = () => { const o = curOffer(); return { ids: c.p ? [c.p.id] : undefined, name: c.p?.name, value: o?.pr ?? c.p?.base, currency: c.cur }; };
+let atcSent = false;
+function atc() { if (atcSent) return; atcSent = true; track('AddToCart', intent()); }
+let icSent = false;
+function ic() { if (icSent) return; icSent = true; beacon('ic'); track('InitiateCheckout', intent()); }
+const started = Date.now();
+const setErr = (f: string, msg: string) => {
+  const w = $(`[data-f="${f}"]`), e = $(`#e-${f}`);
+  if (e) e.textContent = msg;
+  if (w) msg ? w.setAttribute('data-bad', '') : w.removeAttribute('data-bad');
+};
+const digits = (s: string) => s.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x660)).replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x6f0));
+function phoneOk(raw: string): boolean {
+  const latin = digits(raw).trim();
+  if (!/^[+0-9()\s-]+$/.test(latin)) return false;
+  let d = latin.replace(/\D/g, '');
+  if (!c.ph.r) return d.length >= 7 && d.length <= 15;
+  const all = d;
+  if (latin.startsWith('+') || latin.startsWith('00')) d = d.replace(/^00/, '');
+  if (d.startsWith(c.ph.d!) && d.length - c.ph.d!.length > 6) d = d.slice(c.ph.d!.length);
+  d = d.replace(/^0/, '');
+  if (new RegExp(c.ph.r).test(d)) return true;
+  if (c.ph.f) { const f = all.replace(/^00/, '').replace(/^0+/, ''); return f.length >= 10 && f.length <= 15 && !f.startsWith(c.ph.d!) && !(f.startsWith('9') && f.length <= 10); }
+  return false;
+}
+
+function idemKey(): string {
+  let k = ss.get(`lp_idem_${c.id}`);
+  if (!k) { k = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`; ss.set(`lp_idem_${c.id}`, k); }
+  return k;
+}
+
+// ── abandoned orders: kept as soon as the phone is valid, removed when the order arrives ──
+let leadSent = '', leadTimer = 0;
+function saveLead() {
+  if (!form || !consentOk()) return;
+  const val = (n: string) => ((form.elements.namedItem(n) as HTMLInputElement | null)?.value ?? '').trim();
+  const phone = val('phone');
+  if (!phoneOk(phone) || val('website')) return;
+  const body = { key: idemKey(), name: val('full_name'), phone, city: val('city') };
+  const sig = JSON.stringify(body);
+  if (sig === leadSent) return;
+  leadSent = sig;
+  fetch(`/lp-api/lead/${c.slug}`, { method: 'POST', headers: { 'content-type': 'application/json' }, keepalive: true, body: sig }).catch(() => { leadSent = ''; });
+}
+const LEAD_FIELDS = new Set(['full_name', 'phone', 'city']);
+
+if (form) {
+  form.addEventListener('focusin', atc);
+  form.addEventListener('change', (ev) => {
+    const t = ev.target as HTMLInputElement;
+    if (t.name === 'offer') { setOffer(t.value); atc(); }
+    if (t.name === 'city') { setErr('city', ''); void quote(); }
+    if (LEAD_FIELDS.has(t.name)) saveLead();
+  });
+  form.addEventListener('input', (ev) => {
+    const t = ev.target as HTMLInputElement;
+    if (!t.name || t.name === 'offer') return;
+    setErr(t.name, ''); ic();
+    if (LEAD_FIELDS.has(t.name)) { clearTimeout(leadTimer); leadTimer = window.setTimeout(saveLead, 1200); }
+  });
+  $('[data-more]', form)?.addEventListener('click', (ev) => {
+    (ev.currentTarget as HTMLElement).remove();
+    const n = $('[data-notes]', form)!; n.hidden = false; $('textarea', n)?.focus();
+  });
+  form.addEventListener('submit', submit);
+  void quote();
+  syncSubmit();
+}
+
+async function submit(ev: Event) {
+  ev.preventDefault();
+  const f = form!;
+  const v = (n: string) => ((f.elements.namedItem(n) as HTMLInputElement | null)?.value ?? '').trim();
+  const errs: Record<string, string> = {};
+  if (v('full_name').length < 2) errs.full_name = 'يرجى إدخال الاسم الكامل.';
+  if (!phoneOk(v('phone'))) errs.phone = c.ph.e;
+  if (!v('city')) errs.city = 'يرجى اختيار المدينة.';
+  if (v('address').length < 5) errs.address = 'يرجى إدخال العنوان بشكل أوضح.';
+  if (f.dataset.alt === 'required' && !v('alt_phone')) errs.alt_phone = 'اكتب رقم هاتف بديل';
+  if (f.dataset.notesMode === 'required' && !v('notes')) errs.notes = 'اكتب ملاحظتك';
+  ['full_name', 'phone', 'city', 'address', 'alt_phone', 'notes'].forEach((k) => setErr(k, errs[k] ?? ''));
+  const gerr = $('#lp-gerr')!; gerr.hidden = true;
+  const first = Object.keys(errs)[0];
+  if (first) { $(`[data-f="${first}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
+
+  const btn = $<HTMLButtonElement>('#lp-sub')!;
+  btn.disabled = true; btn.textContent = 'جارٍ تسجيل الطلب…';
+  const fail = (m: string) => { gerr.textContent = m; gerr.hidden = false; btn.disabled = false; syncSubmit(); };
+  try {
+    const r = await fetch(`/lp-api/order/${c.slug}`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': idemKey() }, credentials: 'omit',
+      body: JSON.stringify({
+        full_name: v('full_name'), phone: v('phone'), alt_phone: v('alt_phone'), address: v('address'), city: v('city'), notes: v('notes'),
+        offerId: offer, website: v('website'), ms: Date.now() - started, variant: c.v,
+        attr: { ...attr, ...Object.fromEntries(([['fbp', '_fbp'], ['fbc', '_fbc'], ['ttp', '_ttp'], ['scid', '_scid'], ['ga', '_ga']] as const).flatMap(([k, n]) => (cookie(n) ? [[k, cookie(n)!]] : []))) },
+      }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      if (j.fieldErrors) Object.entries(j.fieldErrors as Record<string, string>).forEach(([k, m]) => setErr(k, m));
+      return fail(j.error || 'تعذر إرسال الطلب، حاول مرة أخرى');
+    }
+    placed(j, v);
+  } catch { fail('تعذر الاتصال، تحقق من الإنترنت وأعد المحاولة'); }
+}
+
+function escapeText(s: string) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+
+function placed(j: any, v: (n: string) => string) {
+  try { sessionStorage.removeItem(`lp_idem_${c.id}`); } catch { /* */ }
+  sticky?.remove();
+  clearTimeout(leadTimer);
+  if (j.held) {
+    // Held orders never count as a sale, and the page says nothing about any earlier order.
+    form!.innerHTML = '';
+    const b = document.createElement('div'); b.className = 'rcpt';
+    b.innerHTML = `<h3>${escapeText(c.ty.t)}</h3><p>${j.held === 'test' ? 'هذا طلب تجريبي ولم يُرسل لفريق التأكيد.' : 'طلبك وصلنا من قبل، وفريقنا رح يتواصل معك لتأكيده.'}</p>`;
+    form!.appendChild(b); form!.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return;
+  }
+  if (j.orderNumber && j.total != null) track('Purchase', { ids: c.p ? [c.p.id] : undefined, name: c.p?.name, value: j.total, currency: j.currency, orderId: j.orderNumber, eventId: j.eventId });
+  const num = j.orderNumber as string | undefined;
+  const digitsWa = c.wa.n.replace(/\D/g, '');
+  const waBtn = c.wa.on && num && digitsWa.length >= 8
+    ? `<a class="btn wide wa" target="_blank" rel="noopener" href="https://wa.me/${digitsWa}?text=${encodeURIComponent(c.wa.m.replace('{رقم_الطلب}', num))}">${escapeText(c.wa.l)}</a>` : '';
+  const msBtn = c.ms.on && num && c.ms.p
+    ? `<a class="btn wide ms" target="_blank" rel="noopener" href="https://m.me/${encodeURIComponent(c.ms.p)}?text=${encodeURIComponent(c.ms.m.replace('{رقم_الطلب}', num))}">${escapeText(c.ms.l)}</a>` : '';
+  form!.innerHTML = '';
+  form!.noValidate = true;
+  const box = document.createElement('div');
+  box.className = 'rcpt';
+  const payable = j.cod ?? j.total;
+  const feeNote = j.feeKnown === false ? ' + أجرة التوصيل' : j.feeExact === false ? ' كحد أقصى' : '';
+  box.innerHTML = `<div class="okc"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></div><h3>${escapeText(c.ty.t)}</h3>${num ? `<p>رقم الطلب: <span class="no">${escapeText(num)}</span></p>` : ''}${payable != null ? `<p id="lp-payl"><span id="lp-paylab">تدفعه عند الاستلام</span>: <b id="lp-paid">${escapeText(money(payable, j.currency))}</b><span id="lp-payn">${feeNote}</span></p>` : ''}<p>${escapeText(c.ty.m)}</p><div id="lp-up"></div>${msBtn}${waBtn}`;
+  form!.appendChild(box);
+  form!.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  void v;
+  if (j.postOrderOffer && j.addonToken) upsell(j);
+}
+
+// One full-screen offer, shown once after the order. The order is already placed whatever the answer is.
+function upsell(j: any) {
+  const o = j.postOrderOffer;
+  const ends = Date.now() + j.postOrderWindowMinutes * 60000;
+  const root = document.createElement('div');
+  root.className = 'upp'; root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true'); root.setAttribute('aria-label', c.up.t);
+  root.innerHTML = `<div class="upc">${c.up.i ? '<img alt="" decoding="async">' : ''}<h3>${escapeText(c.up.t)}</h3>${c.up.x ? `<p>${escapeText(c.up.x)}</p>` : ''}<div class="upo"><div><b>${escapeText(o.name)}</b><small>بدل طلبك الحالي، مو فوقه</small></div><span>${escapeText(money(o.price, j.currency))}</span></div><div class="gerr" role="alert" hidden></div><button type="button" class="btn wide" data-y>${escapeText(c.up.y)}</button><button type="button" class="more" data-n>${escapeText(c.up.n)}</button></div>`;
+  const pic = $<HTMLImageElement>('img', root); if (pic) pic.src = c.up.i;
+  const yes = $<HTMLButtonElement>('[data-y]', root)!, err = $('.gerr', root)!;
+  const close = () => { root.remove(); document.documentElement.style.overflow = ''; removeEventListener('keydown', onKey); form!.scrollIntoView({ block: 'center' }); };
+  const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
+  const refuse = (m: string) => { err.textContent = m; err.hidden = false; yes.remove(); };
+  $('[data-n]', root)!.addEventListener('click', close);
+  addEventListener('keydown', onKey);
+  yes.onclick = async () => {
+    if (Date.now() > ends) return refuse('انتهت مدة العرض.');
+    yes.disabled = true;
+    try {
+      const r = await fetch(`/lp-api/upsell/${c.slug}/${encodeURIComponent(j.orderNumber)}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: j.addonToken, offerId: o.id }) });
+      const x = await r.json().catch(() => ({}));
+      if (!r.ok) return refuse(x.error || 'تعذر تبديل العرض');
+      // Every figure is the OMS's own for the new offer; this page computes no money.
+      $('#lp-paid')!.textContent = money(x.cod ?? x.total, j.currency);
+      $('#lp-payn')!.textContent = x.cod == null || x.feeKnown === false ? ' + أجرة التوصيل' : x.feeExact === false ? ' كحد أقصى' : '';
+      $('#lp-up')!.innerHTML = `<p><b>تم تبديل طلبك إلى ${escapeText(x.offer?.name ?? o.name)} ✓</b></p>`;
+      close();
+    } catch { yes.disabled = false; err.textContent = 'تعذر الاتصال، حاول مرة أخرى'; err.hidden = false; }
+  };
+  document.body.appendChild(root);
+  document.documentElement.style.overflow = 'hidden';
+  yes.focus();
+}
+
+// ── small widgets ──
+$$('[data-slider]').forEach((root) => {
+  const track_ = $('.sl-t', root)!, dots = $$<HTMLButtonElement>('.sl-d button', root), n = track_.children.length;
+  let i = 0, timer = 0, x0: number | null = null;
+  const go = (to: number) => {
+    i = (to + n) % n;
+    track_.style.transform = `translateX(${i * 100}%)`; // rtl: positive moves toward the next image
+    dots.forEach((d, k) => (k === i ? d.setAttribute('aria-current', 'true') : d.removeAttribute('aria-current')));
+  };
+  dots.forEach((d, k) => (d.onclick = () => go(k)));
+  const secs = Number(root.dataset.auto);
+  const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
+  const stop = () => clearInterval(timer);
+  const play = () => { stop(); if (secs && n > 1 && !calm) timer = window.setInterval(() => go(i + 1), secs * 1000); };
+  root.addEventListener('pointerdown', (e) => { x0 = e.clientX; stop(); });
+  addEventListener('pointerup', (e) => { if (x0 == null) return; const dx = e.clientX - x0; x0 = null; if (Math.abs(dx) >= 40) go(i + (dx > 0 ? 1 : -1)); play(); });
+  play();
+});
+
+$$('[data-quiz]').forEach((q) => {
+  const res = $('.res', q);
+  q.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest('button'); if (!b) return;
+    $$('button', b.parentElement!).forEach((x) => x.setAttribute('aria-pressed', 'false'));
+    b.setAttribute('aria-pressed', 'true');
+    if (res && $$('[aria-pressed=true]', q).length === Number(q.dataset.n)) res.hidden = false;
+  });
+});
+
+$$('[role=timer]').forEach((el) => {
+  let end = Number(el.dataset.until);
+  if (!end) {
+    const key = `lp-cd:${location.pathname}:${el.dataset.key}:${el.dataset.min}`;
+    let saved = 0; try { saved = Number(localStorage.getItem(key)); } catch { /* */ }
+    if (saved && Date.now() < saved + 864e5) end = saved;
+    else { end = Date.now() + Number(el.dataset.min) * 60000; try { localStorage.setItem(key, String(end)); } catch { /* */ } }
+  }
+  const p2 = (n: number) => String(n).padStart(2, '0');
+  const tick = () => {
+    const s = Math.max(0, Math.floor((end - Date.now()) / 1000));
+    if (s === 0) { el.textContent = 'انتهى وقت العرض'; clearInterval(t); return; }
+    const h = Math.floor(s / 3600);
+    el.textContent = `${h ? p2(h) + ':' : ''}${p2(Math.floor(s / 60) % 60)}:${p2(s % 60)}`;
+  };
+  const t = setInterval(tick, 1000); tick();
+});
+
+// ── consent, only where the workspace requires it ──
+if (c.cc && !consentOk()) {
+  const bar = document.createElement('div');
+  bar.style.cssText = 'position:fixed;inset-inline:12px;inset-block-start:12px;z-index:50;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px 12px;display:flex;gap:10px;align-items:center;font-size:14px;box-shadow:0 10px 30px -12px #0005';
+  bar.innerHTML = '<span style="flex:1">نستخدم ملفات تعريف لقياس الإعلانات.</span><button type="button" class="btn" style="min-height:38px;padding:4px 16px;font-size:14px">موافق</button>';
+  $('button', bar)!.onclick = () => {
+    try { localStorage.setItem('lp_consent', '1'); } catch { /* */ }
+    bar.remove();
+    track('PageView');
+    if (c.p) track('ViewContent', { ids: [c.p.id], name: c.p.name, value: c.p.base, currency: c.cur });
+  };
+  document.body.appendChild(bar);
+}

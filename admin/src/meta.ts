@@ -1,0 +1,83 @@
+// One declaration per section drives the whole inspector, so a new field cannot
+// exist in the schema without a control (and vice versa).
+import type { SectionType } from '../../src/shared/sections.ts';
+
+export type F =
+  | { k: string; l: string; t: 'text' | 'area' | 'rich'; max: number; hint?: string }
+  | { k: string; l: string; t: 'bool'; hint?: string }
+  | { k: string; l: string; t: 'num'; min: number; max: number; hint?: string }
+  | { k: string; l: string; t: 'select'; opts: [string, string][]; hint?: string }
+  | { k: string; l: string; t: 'image' | 'images'; hint?: string }
+  | { k: string; l: string; t: 'strings'; max: number; limit: number }
+  | { k: string; l: string; t: 'list'; limit: number; fields: F[]; empty: Record<string, unknown>; itemLabel: string };
+
+const title: F = { k: 'title', l: 'العنوان', t: 'rich', max: 120 };
+
+export const HINT: Record<SectionType, string> = {
+  announcement: 'سطر واحد فوق الصفحة', hero: 'أول شاشة يراها الزائر', slider: 'صور تتقلّب وحدها', benefits: 'لماذا يشتري', gallery: 'صور إضافية',
+  text: 'الشرح المطوّل', offers: 'البطاقات تُقرأ من نظام الطلبات', reviews: 'آراء حقيقية تكتبها بنفسك', faq: 'أسئلة تمنع الشراء', comparison: 'منتجنا والبدائل',
+  timeline: 'ما يحدث مع الوقت', quiz: 'أسئلة ثم توصية', objections: 'الشك وجوابه', mechanism: 'خطوات ومكوّنات', urgency: 'عدّاد ومخزون حقيقيان',
+  form: 'لا يُحذف: هنا يصل الطلب', trust: 'طمأنات قبل الطلب', footer: 'روابط وحقوق', sticky: 'لا يُحذف: يلاحق الزائر', thankyou: 'تظهر بعد الطلب', catalog: 'روابط لصفحاتك المنشورة',
+};
+
+export const FIELDS: Record<SectionType, F[]> = {
+  announcement: [{ k: 'text', l: 'النص', t: 'rich', max: 140 }],
+  hero: [
+    { k: 'variant', l: 'شكل الواجهة', t: 'select', opts: [['productFirst', 'المنتج أولًا'], ['worldFirst', 'صورة كاملة بالخلفية'], ['offerStrip', 'شريط العروض'], ['editorial', 'عنوان كبير'], ['splitProof', 'عمودان']] },
+    { k: 'image', l: 'صورة المنتج', t: 'image' },
+    { k: 'headline', l: 'العنوان', t: 'rich', max: 120, hint: 'الفارغ يستعمل اسم المنتج' },
+    { k: 'subheadline', l: 'العنوان الفرعي', t: 'rich', max: 240 },
+    { k: 'ctaText', l: 'نص الزر', t: 'text', max: 40 },
+    { k: 'showPrice', l: 'إظهار السعر', t: 'bool', hint: 'سعر العرض المختار من نظام الطلبات' },
+  ],
+  slider: [title, { k: 'images', l: 'الصور', t: 'images' }, { k: 'autoplay', l: 'تقليب تلقائي', t: 'bool' }, { k: 'seconds', l: 'الثواني بين الصور', t: 'num', min: 2, max: 10 }],
+  benefits: [title, { k: 'items', l: 'البنود', t: 'list', limit: 8, itemLabel: 'بند', empty: { title: '', text: '' }, fields: [{ k: 'title', l: 'العنوان', t: 'rich', max: 80 }, { k: 'text', l: 'الشرح', t: 'rich', max: 200 }] }],
+  gallery: [title, { k: 'images', l: 'الصور', t: 'images' }, { k: 'layout', l: 'الشكل', t: 'select', opts: [['grid', 'شبكة مربعة'], ['stack', 'ملصق طويل']] }],
+  text: [title, { k: 'body', l: 'النص', t: 'area', max: 4000, hint: 'سطر فارغ يبدأ فقرة جديدة' }],
+  offers: [title],
+  reviews: [title, { k: 'items', l: 'الآراء', t: 'list', limit: 12, itemLabel: 'رأي', empty: { name: '', text: '', stars: 5, source: 'other' }, fields: [
+    { k: 'name', l: 'الاسم', t: 'rich', max: 60 }, { k: 'text', l: 'الرأي', t: 'rich', max: 400 }, { k: 'stars', l: 'النجوم', t: 'num', min: 1, max: 5 },
+    { k: 'source', l: 'المصدر', t: 'select', opts: [['whatsapp', 'واتساب'], ['facebook', 'فيسبوك'], ['call', 'مكالمة'], ['other', 'آخر']] },
+  ] }],
+  faq: [title, { k: 'items', l: 'الأسئلة', t: 'list', limit: 12, itemLabel: 'سؤال', empty: { q: '', a: '' }, fields: [{ k: 'q', l: 'السؤال', t: 'text', max: 200 }, { k: 'a', l: 'الجواب', t: 'area', max: 800 }] }],
+  comparison: [title, { k: 'oursLabel', l: 'عنوان عمودنا', t: 'text', max: 40 }, { k: 'theirsLabel', l: 'عنوان البدائل', t: 'text', max: 40 },
+    { k: 'rows', l: 'الصفوف', t: 'list', limit: 6, itemLabel: 'صف', empty: { aspect: '', ours: '', theirs: '' }, fields: [{ k: 'aspect', l: 'وجه المقارنة', t: 'text', max: 80 }, { k: 'ours', l: 'منتجنا', t: 'text', max: 120 }, { k: 'theirs', l: 'البدائل', t: 'text', max: 120 }] }],
+  timeline: [title, { k: 'points', l: 'النقاط', t: 'list', limit: 5, itemLabel: 'نقطة', empty: { when: '', what: '' }, fields: [{ k: 'when', l: 'متى', t: 'text', max: 40 }, { k: 'what', l: 'ماذا يحدث', t: 'area', max: 240 }] }],
+  quiz: [title, { k: 'questions', l: 'الأسئلة', t: 'list', limit: 3, itemLabel: 'سؤال', empty: { ask: '', options: ['', ''] }, fields: [{ k: 'ask', l: 'السؤال', t: 'text', max: 120 }, { k: 'options', l: 'الخيارات', t: 'strings', max: 60, limit: 4 }] }, { k: 'result', l: 'التوصية بعد الجواب', t: 'rich', max: 240 }],
+  objections: [title, { k: 'items', l: 'الاعتراضات', t: 'list', limit: 6, itemLabel: 'اعتراض', empty: { doubt: '', answer: '' }, fields: [{ k: 'doubt', l: 'الشك', t: 'text', max: 160 }, { k: 'answer', l: 'الجواب', t: 'area', max: 600 }] }, { k: 'guarantee', l: 'سطر الضمان', t: 'rich', max: 240, hint: 'يظهر أيضًا في صف الضمانات' }],
+  mechanism: [title,
+    { k: 'steps', l: 'الخطوات', t: 'list', limit: 5, itemLabel: 'خطوة', empty: { title: '', text: '' }, fields: [{ k: 'title', l: 'العنوان', t: 'text', max: 80 }, { k: 'text', l: 'الشرح', t: 'area', max: 240 }] },
+    { k: 'ingredients', l: 'المكوّنات', t: 'list', limit: 8, itemLabel: 'مكوّن', empty: { name: '', does: '' }, fields: [{ k: 'name', l: 'الاسم', t: 'text', max: 60 }, { k: 'does', l: 'ماذا يفعل', t: 'text', max: 160 }] }],
+  urgency: [
+    { k: 'text', l: 'الجملة', t: 'rich', max: 140 },
+    { k: 'countdown', l: 'مصدر العدّاد', t: 'select', opts: [['visitor', 'مدة تبدأ مع كل زائر'], ['offer', 'تاريخ انتهاء العرض الحقيقي']], hint: 'عدّاد الزائر يرجع لكل زائر والعرض ما بينتهي. الأصدق ربطه بتاريخ انتهاء حقيقي.' },
+    { k: 'minutes', l: 'الدقائق (0 = بلا عدّاد)', t: 'num', min: 0, max: 1440 },
+    { k: 'showRealStock', l: 'إظهار المخزون الحقيقي', t: 'bool', hint: 'يظهر فقط إذا كان بين 1 و20' },
+  ],
+  form: [
+    title, { k: 'subtitle', l: 'العنوان الفرعي', t: 'rich', max: 240 }, { k: 'submitLabel', l: 'نص زر التأكيد', t: 'text', max: 40 },
+    { k: 'formStyle', l: 'الشكل', t: 'select', opts: [['card', 'بطاقة'], ['compact', 'مضغوط']] },
+    { k: 'offerStyle', l: 'عرض الكميات', t: 'select', opts: [['cards', 'أزرار فوق الحقول'], ['select', 'قائمة منسدلة']] },
+    { k: 'altPhone', l: 'هاتف بديل', t: 'select', opts: [['hidden', 'مخفي'], ['optional', 'اختياري'], ['required', 'إلزامي']] },
+    { k: 'notes', l: 'ملاحظات', t: 'select', opts: [['hidden', 'مخفي'], ['optional', 'اختياري'], ['required', 'إلزامي']] },
+    { k: 'whatsappAfter', l: 'زر واتساب بعد الطلب', t: 'bool', hint: 'يستعمل رقم واتساب من الإعدادات' },
+    { k: 'whatsappLabel', l: 'نص زر واتساب', t: 'text', max: 40 },
+    { k: 'whatsappMessage', l: 'رسالة واتساب', t: 'area', max: 300, hint: '{رقم_الطلب} يُستبدل برقم الطلب' },
+    { k: 'messengerAfter', l: 'زر ماسنجر بعد الطلب', t: 'bool', hint: 'يستعمل صفحة ماسنجر من الإعدادات' },
+    { k: 'messengerLabel', l: 'نص زر ماسنجر', t: 'text', max: 40 },
+    { k: 'messengerMessage', l: 'رسالة ماسنجر الجاهزة', t: 'area', max: 300, hint: 'الإيموجي تُحذف تلقائيًا لأنها تخرب الرسالة. {رقم_الطلب} يُستبدل برقم الطلب' },
+  ],
+  trust: [{ k: 'items', l: 'البنود', t: 'list', limit: 4, itemLabel: 'بند', empty: { title: '', text: '' }, fields: [{ k: 'title', l: 'العنوان', t: 'rich', max: 40 }, { k: 'text', l: 'الشرح', t: 'rich', max: 80 }] }],
+  footer: [{ k: 'text', l: 'سطر الحقوق', t: 'rich', max: 200 }, { k: 'columns', l: 'أعمدة الروابط', t: 'list', limit: 4, itemLabel: 'عمود', empty: { title: '', links: [] }, fields: [
+    { k: 'title', l: 'العنوان', t: 'text', max: 60 },
+    { k: 'links', l: 'الروابط', t: 'list', limit: 8, itemLabel: 'رابط', empty: { label: '', url: '' }, fields: [{ k: 'label', l: 'الاسم', t: 'text', max: 60 }, { k: 'url', l: 'الرابط', t: 'text', max: 2048 }] },
+  ] }],
+  sticky: [{ k: 'text', l: 'النص', t: 'text', max: 40 }, { k: 'showPrice', l: 'إظهار السعر', t: 'bool' },
+    { k: 'motion', l: 'الحركة', t: 'select', opts: [['none', 'بلا'], ['bounce', 'قفز'], ['sway', 'اهتزاز']] }, { k: 'motionSpeed', l: 'السرعة', t: 'select', opts: [['slow', 'بطيئة'], ['normal', 'عادية'], ['fast', 'سريعة']] }],
+  thankyou: [{ k: 'title', l: 'العنوان', t: 'text', max: 80 }, { k: 'message', l: 'الرسالة', t: 'area', max: 400 },
+    { k: 'upsellTitle', l: 'عنوان صفحة الأب سيل', t: 'text', max: 80, hint: 'تظهر مرة وحدة بعد الطلب، وتبدّل عرض الطلب بالعرض الأكبر التالي من كتالوج المنتج' },
+    { k: 'upsellText', l: 'وصف الأب سيل', t: 'area', max: 300 },
+    { k: 'upsellImage', l: 'صورة الأب سيل', t: 'image', hint: 'بدون صورة تُستعمل صورة المنتج' },
+    { k: 'upsellYes', l: 'زر القبول', t: 'text', max: 40 }, { k: 'upsellNo', l: 'زر الرفض', t: 'text', max: 40 }],
+  catalog: [title, { k: 'columns', l: 'الأعمدة', t: 'num', min: 2, max: 4 }, { k: 'limit', l: 'الحد (0 = الكل)', t: 'num', min: 0, max: 60 }],
+};
