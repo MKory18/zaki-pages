@@ -29,11 +29,13 @@ npm test
 
 ## الإنتاج
 
+النشر على Coolify بالـDockerfile، والخطوات كاملة في [docs/DEPLOY.md](docs/DEPLOY.md).
+
 - `NODE_ENV=production` و`PUBLIC_BASE_URL=https://pages.example.com` و`TRUST_PROXY=true`. بدون `TRUST_PROXY` كل الزوار يتشاركون حد معدّل واحد.
 - `EDGE_IPV4` أو `EDGE_CNAME`: عنوان الخادم الذي يجب أن تشير إليه النطاقات الخاصة.
 - انسخ مجلد `data/` احتياطيًا: فيه قاعدة البيانات والصور.
 
-شهادات النطاقات الخاصة عبر Caddy، وهو يسأل النظام قبل إصدار أي شهادة:
+وراء Caddy بدل Coolify، شهادات النطاقات الخاصة تصدر تلقائيًا، وCaddy يسأل النظام قبل إصدار أي شهادة:
 
 ```caddyfile
 {
