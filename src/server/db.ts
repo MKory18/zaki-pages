@@ -79,6 +79,8 @@ CREATE TABLE users_new (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENC
 INSERT INTO users_new SELECT id,workspace_id,email,pass,role,created_at FROM users;
 DROP TABLE users; ALTER TABLE users_new RENAME TO users; COMMIT; PRAGMA foreign_keys=ON;`);
 }
+// After the rebuild above, which copies only the original columns.
+addColumn('users', 'notif_seen_at', 'INTEGER NOT NULL DEFAULT 0');
 
 export function tx<T>(fn: () => T): T {
   db.exec('BEGIN IMMEDIATE');

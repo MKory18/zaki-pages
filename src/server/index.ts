@@ -8,6 +8,7 @@ import { get, run, uid } from './db.ts';
 import { hashPassword } from './secrets.ts';
 import { publicApp } from './public.ts';
 import { adminApp } from './admin.ts';
+import './admin-home.ts';
 import { startJobs } from './services.ts';
 
 function bootstrap() {

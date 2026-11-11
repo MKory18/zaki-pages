@@ -470,3 +470,15 @@ test('audit log cannot be edited', async () => {
   assert.throws(() => d.exec(`UPDATE audit_log SET actor='x'`));
   d.close();
 });
+
+test('home: setup steps, counts and a bell that clears once read', async () => {
+  const h = await j(await admin('/home'));
+  assert.equal(h.steps.length, 7);
+  assert.ok(h.steps.find((s: any) => s.key === 'page').done, 'pages exist by now');
+  assert.ok(h.counts.pages > 0 && h.counts.orders > 0, JSON.stringify(h.counts));
+  const n = await j(await admin('/notifications'));
+  assert.ok(n.items.some((x: any) => x.kind === 'order'), 'a sent order shows in the drawer');
+  assert.equal((await admin('/notifications/seen', { method: 'POST' })).status, 200);
+  assert.equal((await j(await admin('/home'))).unread, 0);
+  assert.equal((await fetch(`${BASE}/admin-api/home`)).status, 401);
+});

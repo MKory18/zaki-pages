@@ -1,11 +1,12 @@
 import './zod-config.ts';
-import { StrictMode, useEffect, useState } from 'react';
+import { StrictMode, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BarChart3, Code2, Files, Globe, Image as ImageIcon, LogOut, PhoneMissed, Radar, ReceiptText, Settings as Cog } from 'lucide-react';
-import { api, navigate } from './api.ts';
+import { BarChart3, Bell, Code2, Files, Globe, Image as ImageIcon, LayoutDashboard, LogOut, PhoneMissed, Radar, ReceiptText, Settings as Cog, Sparkles, UserRound } from 'lucide-react';
+import { api, fmt, navigate } from './api.ts';
 import { Editor } from './Editor.tsx';
 import { Analytics, Domains, Pages, Pixels, Settings } from './Screens.tsx';
 import { CustomCode, Leads, MediaLibrary, Orders } from './Ops.tsx';
+import { Home, Notifications, type HomeData } from './Home.tsx';
 import './styles.css';
 
 const path = () => location.pathname.replace(/^\/admin/, '') || '/';
@@ -22,21 +23,66 @@ function Login({ onDone }: { onDone: (u: any) => void }) {
   </form></div>;
 }
 
-const NAV = [['/', 'الصفحات', Files, 0], ['/orders', 'الطلبات', ReceiptText, 0], ['/leads', 'السلات المهجورة', PhoneMissed, 0], ['/analytics', 'التحليلات', BarChart3, 0], ['/media', 'مكتبة الصور', ImageIcon, 0], ['/pixels', 'البكسل', Radar, 0], ['/domains', 'النطاقات', Globe, 0], ['/code', 'الكود المخصص', Code2, 1], ['/settings', 'الإعدادات', Cog, 0]] as const;
+/** 30000 → 30K, the way a sidebar badge has room for it. */
+const compact = (n: number) => (n >= 1e6 ? `${Math.round(n / 1e5) / 10}M` : n >= 1e4 ? `${Math.round(n / 1e3)}K` : n >= 1e3 ? `${Math.round(n / 100) / 10}K` : String(n));
+
+type Badge = 'pages' | 'orders' | 'leads' | '';
+const NAV: [string, string, typeof Files, Badge, boolean][] = [
+  ['/', 'لوحة التحكم', LayoutDashboard, '', false],
+  ['/pages', 'الصفحات', Files, 'pages', false],
+  ['/orders', 'الطلبات', ReceiptText, 'orders', false],
+  ['/leads', 'السلات المهجورة', PhoneMissed, 'leads', false],
+  ['/analytics', 'التحليلات', BarChart3, '', false],
+  ['/media', 'مكتبة الصور', ImageIcon, '', false],
+  ['/pixels', 'البكسل', Radar, '', false],
+  ['/domains', 'النطاقات', Globe, '', false],
+  ['/code', 'الكود المخصص', Code2, '', true],
+  ['/settings', 'الإعدادات', Cog, '', false],
+];
 
 function App() {
   const [user, setUser] = useState<any | undefined>(undefined);
   const [route, setRoute] = useState(path());
+  const [home, setHome] = useState<HomeData | null>(null);
+  const [drawer, setDrawer] = useState(false);
+  const [menu, setMenu] = useState(false);
+  const loadHome = useCallback(() => api('/home').then(setHome).catch(() => {}), []);
   useEffect(() => { api('/me').then(setUser).catch(() => setUser(null)); const f = () => setRoute(path()); addEventListener('popstate', f); return () => removeEventListener('popstate', f); }, []);
+  useEffect(() => { if (!user) return; loadHome(); const t = setInterval(loadHome, 60_000); return () => clearInterval(t); }, [user, loadHome]);
   if (user === undefined) return <div className="center-msg"><div className="spinner" /></div>;
   if (!user) return <Login onDone={setUser} />;
   const edit = /^\/edit\/([\w-]+)/.exec(route);
   if (edit) return <Editor key={edit[1]} id={edit[1]} canPublish={user.role === 'owner' || user.role === 'publisher'} />;
-  return <div className="shell">
-    <nav className="side"><div className="brand"><span className="logo sm">ز</span><b>زكي صفحات</b></div>
-      {NAV.filter(([, , , ownerOnly]) => !ownerOnly || user.role === 'owner').map(([to, label, Icon]) => <a key={to} href={`/admin${to}`} className={route === to ? 'on' : ''} aria-current={route === to ? 'page' : undefined} onClick={(e) => { e.preventDefault(); navigate(to); }}><Icon size={17} />{label}</a>)}
-      <div className="side-end"><small dir="ltr">{user.email}</small><button type="button" className="link-btn" onClick={async () => { await api('/logout', 'POST'); setUser(null); }}><LogOut size={14} /> خروج</button></div></nav>
-    <div className="content">{route === '/orders' ? <Orders /> : route === '/leads' ? <Leads /> : route === '/media' ? <MediaLibrary /> : route === '/code' ? <CustomCode /> : route === '/analytics' ? <Analytics /> : route === '/pixels' ? <Pixels /> : route === '/domains' ? <Domains /> : route === '/settings' ? <Settings /> : <Pages />}</div>
+  const badge = (b: Badge) => (b && home ? home.counts[b] : 0);
+  return <div className="app">
+    <header className="topbar">
+      <div className="tb-brand">{home?.logo ? <img src={home.logo} alt="" /> : <span className="logo sm">ز</span>}<b>{home?.store ?? 'زكي صفحات'}</b></div>
+      <div className="tb-stats">
+        <div><small>طلبات اليوم</small><b>{fmt(home?.today.orders ?? 0)}</b></div>
+        <div><small>قيمة طلبات اليوم</small><b dir="ltr">{fmt(Math.round((home?.today.revenue ?? 0) * 100) / 100)}</b></div>
+        <div className={`tb-oms ${home?.oms ? 'ok' : 'bad'}`}><i />{home ? (home.oms ? 'نظام الطلبات متصل' : 'نظام الطلبات غير متصل') : '…'}</div>
+      </div>
+      <div className="tb-actions">
+        <button type="button" className="tb-btn" aria-label="الإشعارات" onClick={() => setDrawer(true)}><Bell size={19} />{!!home?.unread && <span className="tb-count">{home.unread > 99 ? '+99' : home.unread}</span>}</button>
+        <div className="tb-user"><button type="button" className="tb-btn" aria-label="الحساب" aria-expanded={menu} onClick={() => setMenu((m) => !m)}><UserRound size={19} /></button>
+          {menu && <div className="tb-menu" role="menu"><small dir="ltr">{user.email}</small><button type="button" onClick={async () => { await api('/logout', 'POST'); setUser(null); }}><LogOut size={14} /> خروج</button></div>}
+        </div>
+      </div>
+    </header>
+    <div className="shell">
+      <nav className="side">
+        {NAV.filter(([, , , , ownerOnly]) => !ownerOnly || user.role === 'owner').map(([to, label, Icon, b]) => {
+          const on = route === to;
+          const n = badge(b);
+          return <a key={to} href={`/admin${to}`} className={on ? 'on' : ''} aria-current={on ? 'page' : undefined} onClick={(e) => { e.preventDefault(); setMenu(false); navigate(to); }}>
+            <Icon size={18} /><span>{label}</span>{n > 0 && <em className={b === 'leads' ? 'hot' : ''}>{compact(n)}</em>}
+          </a>;
+        })}
+        <div className="promo"><Sparkles size={18} /><b>نظام تصميم جديد</b><p>24 خط عربي، و38 تصميم، وصفحات خفيفة حتى على النت الضعيف.</p><button type="button" onClick={() => navigate('/pages')}>جرّبه بصفحة</button></div>
+      </nav>
+      <main className="content">{route === '/' ? <Home data={home} reload={loadHome} /> : route === '/pages' ? <Pages /> : route === '/orders' ? <Orders /> : route === '/leads' ? <Leads /> : route === '/media' ? <MediaLibrary /> : route === '/code' ? <CustomCode /> : route === '/analytics' ? <Analytics /> : route === '/pixels' ? <Pixels /> : route === '/domains' ? <Domains /> : route === '/settings' ? <Settings /> : <Home data={home} reload={loadHome} />}</main>
+    </div>
+    {drawer && <Notifications onClose={() => setDrawer(false)} onRead={loadHome} />}
   </div>;
 }
 
