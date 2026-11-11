@@ -81,72 +81,6 @@ function Wizard({ onClose }: { onClose: () => void }) {
   </div></div>;
 }
 
-function Bars({ data, field, label, format }: { data: any[]; field: string; label: string; format: (v: number) => string }) {
-  const [hover, setHover] = useState<number | null>(null);
-  const W = 560, H = 170, P = { t: 12, b: 24, l: 8, r: 42 };
-  const max = Math.max(1, ...data.map((d) => d[field]));
-  const niceMax = (() => { const m = 10 ** Math.floor(Math.log10(max)); const n = Math.ceil(max / m); return n * m; })();
-  const n = Math.max(1, data.length);
-  const step = (W - P.l - P.r) / n;
-  const bw = Math.max(3, Math.min(22, step - 2));
-  // RTL reading: most recent day on the left edge of time's direction is confusing in charts, so time runs right-to-left with the document.
-  const x = (i: number) => W - P.r - (i + 1) * step + (step - bw) / 2;
-  const y = (v: number) => P.t + (H - P.t - P.b) * (1 - v / niceMax);
-  const base = H - P.b;
-  const bar = (i: number, v: number) => {
-    const top = y(v), r = Math.min(4, bw / 2, base - top);
-    const X = x(i);
-    return `M${X},${base}V${top + r}Q${X},${top} ${X + r},${top}H${X + bw - r}Q${X + bw},${top} ${X + bw},${top + r}V${base}Z`;
-  };
-  const d = hover != null ? data[hover] : null;
-  return <figure className="chart"><figcaption><b>{label}</b></figcaption>
-    <div className="chart-box" onMouseLeave={() => setHover(null)}>
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={label}>
-        {[0, 0.5, 1].map((t) => <g key={t}><line x1={P.l} x2={W - P.r} y1={y(niceMax * t)} y2={y(niceMax * t)} stroke="#e7e5df" strokeWidth={1} /><text x={W - P.r + 6} y={y(niceMax * t) + 4} className="tick" textAnchor="start">{format(niceMax * t)}</text></g>)}
-        {data.map((row, i) => row[field] > 0 && <path key={row.day} d={bar(i, row[field])} fill={hover === i ? '#0b7d73' : '#0d9488'} />)}
-        {data.map((row, i) => <rect key={row.day} x={x(i) - (step - bw) / 2} y={P.t} width={step} height={H - P.t} fill="transparent" onMouseEnter={() => setHover(i)} onFocus={() => setHover(i)} />)}
-        {data.length > 0 && <><text x={x(0) + bw / 2} y={H - 6} className="tick" textAnchor="middle">{data[0].day.slice(5)}</text>{data.length > 1 && <text x={x(data.length - 1) + bw / 2} y={H - 6} className="tick" textAnchor="middle">{data.at(-1).day.slice(5)}</text>}</>}
-      </svg>
-      {d && <div className="tip" style={{ insetInlineStart: `${Math.min(80, Math.max(2, (x(hover!) / W) * 100 - 8))}%`, direction: 'rtl', left: `${Math.min(78, Math.max(2, (x(hover!) / W) * 100 - 8))}%` }}><small dir="ltr">{d.day}</small><b>{format(d[field])}</b></div>}
-    </div></figure>;
-}
-
-export function Analytics() {
-  const [days, setDays] = useState(30);
-  const [pageId, setPageId] = useState('');
-  const [a, setA] = useState<any>(null);
-  const [pages, setPages] = useState<any[]>([]);
-  useEffect(() => { api('/pages').then((r) => setPages(r.pages)); }, []);
-  useEffect(() => { api(`/analytics?days=${days}${pageId ? `&pageId=${pageId}` : ''}`).then(setA); }, [days, pageId]);
-  const sum = (k: string) => (a?.series ?? []).reduce((n: number, r: any) => n + (r[k] ?? 0), 0);
-  const filled = useMemo(() => {
-    if (!a) return [];
-    const map = new Map(a.series.map((r: any) => [r.day, r]));
-    const out: any[] = [];
-    for (let i = a.days - 1; i >= 0; i--) {
-      const day = new Date(Date.now() - i * 864e5).toISOString().slice(0, 10);
-      out.push(map.get(day) ?? { day, views: 0, orders: 0, revenue: 0 });
-    }
-    return out;
-  }, [a]);
-  const views = sum('views'), orders = sum('orders'), ics = sum('ics');
-  const tile = (l: string, v: string, sub?: string) => <div className="tile"><span>{l}</span><b>{v}</b>{sub && <small>{sub}</small>}</div>;
-  return <div className="screen">
-    <header className="screen-h"><div><h1>التحليلات</h1><p>الطلبات من وقت الإرسال، والتأكيد والتسليم من أحداث نظام الطلبات.</p></div>
-      <div className="filters"><select value={pageId} onChange={(e) => setPageId(e.target.value)} aria-label="الصفحة"><option value="">كل الصفحات</option>{pages.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
-      <div className="seg">{[7, 30, 90].map((d) => <button key={d} type="button" className={days === d ? 'on' : ''} onClick={() => setDays(d)}>{d} يوم</button>)}</div></div></header>
-    {!a ? <div className="spinner" /> : <>
-      <div className="tiles">{tile('الزيارات', fmt(views))}{tile('بدأوا الطلب', fmt(ics), views ? `${fmt((ics / views) * 100)}% من الزيارات` : undefined)}{tile('الطلبات', fmt(orders), views ? `${fmt((orders / views) * 100)}% تحويل` : undefined)}{tile('مؤكّدة', fmt(sum('confirmed')), orders ? `${fmt((sum('confirmed') / orders) * 100)}% من الطلبات` : undefined)}{tile('مسلّمة', fmt(sum('delivered')), orders ? `${fmt((sum('delivered') / orders) * 100)}% من الطلبات` : undefined)}{tile('ملغاة أو مرتجعة', fmt(sum('cancelled') + sum('returned')))}</div>
-      <div className="charts"><Bars data={filled} field="views" label="الزيارات اليومية" format={(v) => fmt(v)} /><Bars data={filled} field="orders" label="الطلبات اليومية" format={(v) => fmt(v)} /></div>
-      <div className="two">
-        <section className="card"><h3>حسب الصفحة</h3>{a.pages.length === 0 ? <p className="muted">لا توجد بيانات بعد.</p> : <table className="tbl"><thead><tr><th>الصفحة</th><th className="num">زيارات</th><th className="num">طلبات</th><th className="num">تحويل</th><th className="num">مسلّمة</th></tr></thead><tbody>{a.pages.map((p: any) => <tr key={p.id}><td>{p.name}</td><td className="num">{fmt(p.views)}</td><td className="num">{fmt(p.orders)}</td><td className="num">{p.views ? `${fmt((p.orders / p.views) * 100)}%` : '—'}</td><td className="num">{fmt(p.delivered)}</td></tr>)}</tbody></table>}</section>
-        <section className="card"><h3>حسب المصدر (utm_source)</h3>{a.sources.length === 0 ? <p className="muted">لا توجد بيانات بعد.</p> : <table className="tbl"><thead><tr><th>المصدر</th><th className="num">زيارات</th><th className="num">طلبات</th></tr></thead><tbody>{a.sources.map((s: any) => <tr key={s.source}><td dir="ltr" style={{ textAlign: 'right' }}>{s.source}</td><td className="num">{fmt(s.views)}</td><td className="num">{fmt(s.orders)}</td></tr>)}</tbody></table>}</section>
-      </div>
-      <details className="card"><summary>جدول الأرقام اليومية</summary><table className="tbl"><thead><tr><th>اليوم</th><th className="num">زيارات</th><th className="num">طلبات</th></tr></thead><tbody>{filled.filter((r) => r.views || r.orders).reverse().map((r) => <tr key={r.day}><td dir="ltr" style={{ textAlign: 'right' }}>{r.day}</td><td className="num">{fmt(r.views)}</td><td className="num">{fmt(r.orders)}</td></tr>)}</tbody></table></details>
-    </>}
-  </div>;
-}
-
 const PLATFORM: Record<string, string> = { META: 'ميتا', TIKTOK: 'تيك توك', SNAPCHAT: 'سناب شات', GOOGLE: 'جوجل' };
 
 export function Pixels() {
@@ -211,11 +145,8 @@ export function Domains() {
 export function Settings() {
   const [s, setS] = useState<any>(null);
   const [status, setStatus] = useState<any>(null);
-  const [users, setUsers] = useState<any[]>([]);
-  const [nu, setNu] = useState({ email: '', password: '', role: 'editor' });
   const [msg, setMsg] = useState(''); const [err, setErr] = useState('');
-  const loadUsers = () => api('/users').then((r) => setUsers(r.users)).catch(() => {});
-  useEffect(() => { api('/settings').then(setS); api('/status').then(setStatus); loadUsers(); }, []);
+  useEffect(() => { api('/settings').then(setS); api('/status').then(setStatus); }, []);
   if (!s) return <div className="spinner" />;
   const set = (k: string, v: unknown) => setS({ ...s, [k]: v });
   return <div className="screen narrow">
@@ -227,10 +158,6 @@ export function Settings() {
       <h4>الطلبات المكررة والتجريبية</h4>
       <div className="grid2"><Field label="نافذة الطلب المكرر بالساعات" hint="نفس الرقم على نفس المنتج خلال هذه المدة يُحجز ولا يصل لفريق التأكيد. 0 يوقف الفحص"><input type="number" dir="ltr" min={0} max={720} value={s.duplicateHours ?? 24} onChange={(e) => set('duplicateHours', Number(e.target.value))} /></Field><Field label="أرقام الطلبات التجريبية" hint="رقم بكل سطر. طلبات هذه الأرقام لا تصل لنظام الطلبات ولا تُحسب بالبكسل"><textarea dir="ltr" rows={3} value={(s.testPhones ?? []).join('\n')} onChange={(e) => set('testPhones', e.target.value.split('\n'))} /></Field></div>
       <button type="button" className="btn primary" onClick={async () => { setErr(''); try { setS(await api('/settings', 'PUT', s)); setMsg('تم الحفظ'); setTimeout(() => setMsg(''), 2000); } catch (e) { setErr((e as Error).message); } }}>حفظ</button> {msg && <span className="muted">{msg}</span>}{err && <p className="err-text">{err}</p>}
-    </section>
-    <section className="card"><h3>المستخدمون</h3>
-      <table className="tbl"><tbody>{users.map((u) => <tr key={u.id}><td dir="ltr" style={{ textAlign: 'right' }}>{u.email}</td><td>{{ owner: 'مالك', publisher: 'ناشر', editor: 'محرر', viewer: 'مشاهد' }[u.role as string]}</td><td className="acts">{u.role !== 'owner' && <button type="button" className="icon-btn" aria-label="حذف المستخدم" onClick={async () => { await api(`/users/${u.id}`, 'DELETE'); loadUsers(); }}><Trash2 size={15} /></button>}</td></tr>)}</tbody></table>
-      <div className="row wrap mt"><input dir="ltr" placeholder="email" value={nu.email} onChange={(e) => setNu({ ...nu, email: e.target.value })} /><input dir="ltr" type="password" autoComplete="new-password" placeholder="كلمة مرور 10 أحرف" value={nu.password} onChange={(e) => setNu({ ...nu, password: e.target.value })} /><select value={nu.role} aria-label="الدور" onChange={(e) => setNu({ ...nu, role: e.target.value })}><option value="editor">محرر</option><option value="publisher">ناشر</option><option value="viewer">مشاهد</option><option value="owner">مالك</option></select><button type="button" className="btn ghost" onClick={async () => { setErr(''); try { await api('/users', 'POST', nu); setNu({ email: '', password: '', role: 'editor' }); loadUsers(); } catch (e) { setErr((e as Error).message); } }}>إضافة</button></div>
     </section>
   </div>;
 }

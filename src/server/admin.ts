@@ -45,7 +45,8 @@ adminApp.post('/login', async (c) => {
   const token = randomBytes(32).toString('hex');
   run('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)', sha256(token), u.id, Date.now() + SESSION_MS);
   setCookie(c, COOKIE, token, { httpOnly: true, sameSite: 'Lax', secure: config.production, path: '/', maxAge: SESSION_MS / 1000 });
-  return c.json({ email: u.email, role: u.role });
+  run('UPDATE users SET last_seen_at=? WHERE id=?', Date.now(), u.id);
+  return c.json(meOf(u));
 });
 
 const requireAuth: MiddlewareHandler<Env> = async (c, next) => {
@@ -59,6 +60,8 @@ const requireAuth: MiddlewareHandler<Env> = async (c, next) => {
       if (!allowed) return c.json({ error: 'طلب غير موثوق المصدر' }, 403);
     }
   }
+  // "Last seen" for the team list, written at most every five minutes.
+  if (!u.last_seen_at || Date.now() - u.last_seen_at > 300_000) run('UPDATE users SET last_seen_at=? WHERE id=?', Date.now(), u.id);
   c.set('user', u);
   await next();
 };
@@ -74,7 +77,11 @@ adminApp.post('/logout', (c) => {
   deleteCookie(c, COOKIE, { path: '/' });
   return c.json({ ok: true });
 });
-adminApp.get('/me', (c) => { const u = c.get('user'); return c.json({ email: u.email, role: u.role }); });
+function meOf(u: Row) {
+  let prefs = {}; try { prefs = JSON.parse(u.prefs || '{}'); } catch { /* defaults */ }
+  return { id: u.id, email: u.email, name: u.name || '', role: u.role, prefs };
+}
+adminApp.get('/me', (c) => c.json(meOf(c.get('user'))));
 
 function omsFail(c: Context, e: unknown) {
   if (e instanceof OmsRejected) return c.json(e.body, e.status as 400);
@@ -495,18 +502,7 @@ adminApp.delete('/domains/:id', need('owner'), (c) => {
 });
 
 // ── analytics ───────────────────────────────────────────────────────────
-adminApp.get('/analytics', (c) => {
-  const ws = c.get('user').workspace_id;
-  const days = Math.min(90, Math.max(1, Number(c.req.query('days') ?? 30)));
-  const pageId = c.req.query('pageId') ?? '';
-  const scope = pageId ? 'AND s.page_id=?' : '';
-  const args = pageId ? [ws, pageId] : [ws];
-  const since = `date('now','-${days - 1} day')`;
-  const series = all(`SELECT s.day, SUM(s.views) views, SUM(s.ics) ics, SUM(s.orders) orders, SUM(s.revenue) revenue, SUM(s.confirmed) confirmed, SUM(s.delivered) delivered, SUM(s.cancelled) cancelled, SUM(s.returned) returned FROM stats_daily s JOIN pages p ON p.id=s.page_id WHERE p.workspace_id=? ${scope} AND s.day>=${since} GROUP BY s.day ORDER BY s.day`, ...args);
-  const pages = all(`SELECT p.id, p.name, p.slug, SUM(s.views) views, SUM(s.orders) orders, SUM(s.revenue) revenue, SUM(s.confirmed) confirmed, SUM(s.delivered) delivered FROM stats_daily s JOIN pages p ON p.id=s.page_id WHERE p.workspace_id=? AND s.day>=${since} GROUP BY p.id ORDER BY orders DESC, views DESC LIMIT 50`, ws);
-  const sources = all(`SELECT s.source, SUM(s.views) views, SUM(s.orders) orders FROM stats_source s JOIN pages p ON p.id=s.page_id WHERE p.workspace_id=? ${scope} AND s.day>=${since} GROUP BY s.source ORDER BY views DESC LIMIT 12`, ...args);
-  return c.json({ series, pages, sources, days });
-});
+// (served from admin-analytics.ts)
 
 // ── settings ────────────────────────────────────────────────────────────
 adminApp.get('/settings', (c) => c.json(JSON.parse(get('SELECT settings FROM workspaces WHERE id=?', c.get('user').workspace_id)!.settings)));
@@ -527,19 +523,44 @@ adminApp.put('/settings', need('owner'), async (c) => {
   return c.json(s);
 });
 
-adminApp.get('/users', need('owner'), (c) => c.json({ users: all('SELECT id,email,role,created_at FROM users WHERE workspace_id=? ORDER BY created_at', c.get('user').workspace_id) }));
+// ── team ────────────────────────────────────────────────────────────────
+const ROLES = ['viewer', 'editor', 'publisher', 'owner'];
+const cleanName = (v: unknown) => String(v ?? '').replace(/[<>]/g, '').trim().slice(0, 60);
+const owners = (ws: string) => Number(get(`SELECT COUNT(*) n FROM users WHERE workspace_id=? AND role='owner'`, ws)?.n ?? 0);
+
+adminApp.get('/users', need('owner'), (c) => c.json({ users: all('SELECT id,email,name,role,created_at createdAt,last_seen_at lastSeenAt FROM users WHERE workspace_id=? ORDER BY created_at', c.get('user').workspace_id) }));
 adminApp.post('/users', need('owner'), async (c) => {
   const u = c.get('user');
-  const b = await c.req.json().catch(() => ({})) as { email?: string; password?: string; role?: string };
+  const b = await c.req.json().catch(() => ({})) as { email?: string; password?: string; role?: string; name?: string };
   const email = (b.email ?? '').trim().toLowerCase();
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return c.json({ error: 'بريد غير صالح' }, 400);
   if ((b.password ?? '').length < 10) return c.json({ error: 'كلمة المرور 10 أحرف على الأقل' }, 400);
-  if (!['editor', 'publisher', 'viewer', 'owner'].includes(b.role ?? '')) return c.json({ error: 'دور غير صالح' }, 400);
+  if (!ROLES.includes(b.role ?? '')) return c.json({ error: 'دور غير صالح' }, 400);
   if (get('SELECT 1 x FROM users WHERE email=?', email)) return c.json({ error: 'البريد مستخدم' }, 409);
-  const id = uid();
-  run('INSERT INTO users(id,workspace_id,email,pass,role,created_at) VALUES(?,?,?,?,?,?)', id, u.workspace_id, email, hashPassword(b.password!), b.role, Date.now());
+  const id = uid(), name = cleanName(b.name);
+  run('INSERT INTO users(id,workspace_id,email,pass,role,created_at,name) VALUES(?,?,?,?,?,?,?)', id, u.workspace_id, email, hashPassword(b.password!), b.role, Date.now(), name);
   audit(u.workspace_id, u.email, 'user.create', id, { email, role: b.role });
-  return c.json({ id, email, role: b.role });
+  return c.json({ id, email, name, role: b.role });
+});
+/** The owner changes someone's role or name, or sets them a new password (which signs them out everywhere). */
+adminApp.patch('/users/:id', need('owner'), async (c) => {
+  const u = c.get('user');
+  const target = get('SELECT * FROM users WHERE id=? AND workspace_id=?', c.req.param('id'), u.workspace_id);
+  if (!target) return c.json({ error: 'المستخدم غير موجود' }, 404);
+  const b = await c.req.json().catch(() => ({})) as { role?: string; name?: string; password?: string };
+  if (b.role !== undefined) {
+    if (!ROLES.includes(b.role)) return c.json({ error: 'دور غير صالح' }, 400);
+    if (target.role === 'owner' && b.role !== 'owner' && owners(u.workspace_id) <= 1) return c.json({ error: 'لازم يضل مالك واحد على الأقل' }, 400);
+    run('UPDATE users SET role=? WHERE id=?', b.role, target.id);
+  }
+  if (b.name !== undefined) run('UPDATE users SET name=? WHERE id=?', cleanName(b.name), target.id);
+  if (b.password !== undefined) {
+    if (b.password.length < 10) return c.json({ error: 'كلمة المرور 10 أحرف على الأقل' }, 400);
+    run('UPDATE users SET pass=? WHERE id=?', hashPassword(b.password), target.id);
+    if (target.id !== u.id) run('DELETE FROM sessions WHERE user_id=?', target.id);
+  }
+  audit(u.workspace_id, u.email, 'user.update', target.id, { role: b.role, name: b.name !== undefined, password: b.password !== undefined });
+  return c.json({ ok: true });
 });
 adminApp.delete('/users/:id', need('owner'), (c) => {
   const u = c.get('user');
@@ -547,6 +568,34 @@ adminApp.delete('/users/:id', need('owner'), (c) => {
   const r = run('DELETE FROM users WHERE id=? AND workspace_id=?', c.req.param('id'), u.workspace_id);
   if (!r.changes) return c.json({ error: 'المستخدم غير موجود' }, 404);
   audit(u.workspace_id, u.email, 'user.delete', c.req.param('id'));
+  return c.json({ ok: true });
+});
+
+// ── my account ──────────────────────────────────────────────────────────
+const PREF_KEYS: Record<string, RegExp> = { accent: /^#[0-9a-f]{6}$/i, mode: /^(light|dark|auto)$/, header: /^(dark|light|brand)$/, font: /^[a-z]{2,12}$/, size: /^(s|m|l)$/, radius: /^(soft|round|sharp)$/, preset: /^[a-z-]{1,24}$/ };
+adminApp.put('/me', async (c) => {
+  const u = c.get('user');
+  const b = await c.req.json().catch(() => ({})) as { name?: string; prefs?: Record<string, unknown> };
+  if (b.name !== undefined) run('UPDATE users SET name=? WHERE id=?', cleanName(b.name), u.id);
+  if (b.prefs && typeof b.prefs === 'object') {
+    const prefs: Record<string, string> = {};
+    for (const [k, re] of Object.entries(PREF_KEYS)) { const v = b.prefs[k]; if (typeof v === 'string' && re.test(v)) prefs[k] = v; }
+    run('UPDATE users SET prefs=? WHERE id=?', JSON.stringify(prefs), u.id);
+  }
+  return c.json(meOf(get('SELECT * FROM users WHERE id=?', u.id)!));
+});
+adminApp.put('/me/password', async (c) => {
+  const u = c.get('user');
+  const rl = rateLimit(`pw:${u.id}`, 10, 600_000);
+  if (!rl.ok) return c.json({ error: 'محاولات كثيرة، انتظر قليلًا' }, 429);
+  const b = await c.req.json().catch(() => ({})) as { current?: string; next?: string };
+  if (!verifyPassword(b.current ?? '', u.pass)) return c.json({ error: 'كلمة المرور الحالية غير صحيحة' }, 400);
+  if ((b.next ?? '').length < 10) return c.json({ error: 'كلمة المرور 10 أحرف على الأقل' }, 400);
+  run('UPDATE users SET pass=? WHERE id=?', hashPassword(b.next!), u.id);
+  // Every other device signs in again; this one stays.
+  const token = getCookie(c, COOKIE);
+  run('DELETE FROM sessions WHERE user_id=? AND token_hash<>?', u.id, sha256(token ?? ''));
+  audit(u.workspace_id, u.email, 'user.password');
   return c.json({ ok: true });
 });
 

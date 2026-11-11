@@ -18,7 +18,9 @@
   },
   "dependencies": {
     "@hono/node-server": "^1.13.0",
+    "@ip-location-db/geo-whois-asn-country-mmdb": "^2.3.2026061719",
     "hono": "^4.6.0",
+    "mmdb-lib": "^3.0.5",
     "sharp": "^0.35.5",
     "subset-font": "^2.9.0",
     "zod": "^4.0.0"
@@ -38,6 +40,7 @@
     "@fontsource/el-messiri": "^5.3.0",
     "@fontsource/harmattan": "^5.3.0",
     "@fontsource/ibm-plex-sans-arabic": "^5.0.0",
+    "@fontsource/inter": "^5.3.0",
     "@fontsource/kufam": "^5.3.0",
     "@fontsource/lalezar": "^5.3.0",
     "@fontsource/lemonada": "^5.3.0",

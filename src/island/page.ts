@@ -42,8 +42,12 @@ ss.set('lp_attr', JSON.stringify(attr));
 const cookie = (n: string) => document.cookie.split('; ').find((x) => x.startsWith(n + '='))?.split('=')[1];
 
 // ── beacons ──
+// First visit to this page today on this device: counted once as a visitor, every load as a visit.
+const seenKey = `lp_seen_${c.id}`, now = new Date(), dayKey = now.toISOString().slice(0, 10);
+let isNew = 0;
+try { if (localStorage.getItem(seenKey) !== dayKey) { localStorage.setItem(seenKey, dayKey); isNew = 1; } } catch { isNew = 1; }
 function beacon(t: string) {
-  const body = JSON.stringify({ p: c.id, v: c.v, t, u: attr.utm_source || '' });
+  const body = JSON.stringify({ p: c.id, v: c.v, t, u: attr.utm_source || '', w: now.getDay(), h: now.getHours(), n: t === 'view' ? isNew : 0 });
   if (!navigator.sendBeacon?.('/lp-api/e', body)) fetch('/lp-api/e', { method: 'POST', body, keepalive: true }).catch(() => {});
 }
 beacon('view');

@@ -210,3 +210,19 @@ test('every ready-made design keeps its fonts inside the first-screen budget', (
   assert.ok(DESIGNS.length >= 38);
   for (const d of DESIGNS) assert.ok(fontPairKb(d.theme.font, d.theme.headingFont) <= FONT_BUDGET_KB, `${d.id}: ${fontPairKb(d.theme.font, d.theme.headingFont)}KB`);
 });
+
+test('visitor: country from the address, device, system and in-app browser from the user-agent', async () => {
+  const { countryOf, parseUa } = await import('../src/server/visitor.ts');
+  assert.equal(countryOf('82.212.64.1'), 'JO');
+  assert.equal(countryOf('8.8.8.8'), 'US');
+  assert.equal(countryOf('2001:4860:4860:0'), 'US', 'the /64 clientIp keeps still maps');
+  assert.equal(countryOf('local'), '');
+  assert.equal(countryOf('10.0.0.1'), '');
+  const ig = parseUa('Mozilla/5.0 (iPhone; CPU iPhone OS 17_1 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Instagram 309.0.0.0 (iPhone14,2; iOS 17_1)');
+  assert.deepEqual(ig, { device: 'mobile', os: 'ios', app: 'instagram' });
+  assert.equal(parseUa('Mozilla/5.0 (Linux; Android 13; SM-A515F) AppleWebKit/537.36 Chrome/119 Mobile Safari/537.36 [FB_IAB/FB4A;FBAV/440.0]').app, 'facebook');
+  assert.equal(parseUa('Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/118 Mobile Safari/537.36 trill_310405 BytedanceWebview/d8a21c6').app, 'tiktok');
+  assert.deepEqual(parseUa('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36 Edg/120'), { device: 'desktop', os: 'windows', app: 'edge' });
+  assert.deepEqual(parseUa('Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1'), { device: 'tablet', os: 'ios', app: 'safari' });
+  assert.equal(parseUa('Mozilla/5.0 (Linux; Android 13; SM-X200) AppleWebKit/537.36 Chrome/119 Safari/537.36').device, 'tablet');
+});

@@ -81,6 +81,12 @@ DROP TABLE users; ALTER TABLE users_new RENAME TO users; COMMIT; PRAGMA foreign_
 }
 // After the rebuild above, which copies only the original columns.
 addColumn('users', 'notif_seen_at', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('users', 'name', `TEXT NOT NULL DEFAULT ''`);
+addColumn('users', 'prefs', `TEXT NOT NULL DEFAULT '{}'`);
+addColumn('users', 'last_seen_at', 'INTEGER');
+addColumn('stats_daily', 'visitors', 'INTEGER NOT NULL DEFAULT 0');
+// Visits and orders split by one coarse fact at a time: country, device, system, app, weekday-hour.
+db.exec(`CREATE TABLE IF NOT EXISTS stats_dim (page_id TEXT NOT NULL, day TEXT NOT NULL, dim TEXT NOT NULL, key TEXT NOT NULL, views INTEGER NOT NULL DEFAULT 0, ics INTEGER NOT NULL DEFAULT 0, orders INTEGER NOT NULL DEFAULT 0, revenue REAL NOT NULL DEFAULT 0, PRIMARY KEY(page_id, day, dim, key));`);
 
 export function tx<T>(fn: () => T): T {
   db.exec('BEGIN IMMEDIATE');
@@ -93,7 +99,17 @@ export function audit(workspaceId: string, actor: string, action: string, target
 
 export const today = (t = Date.now()) => new Date(t).toISOString().slice(0, 10);
 
-export function bumpStats(pageId: string, variant: string, field: 'views' | 'views_server' | 'ics' | 'orders' | 'confirmed' | 'delivered' | 'cancelled' | 'returned', extraRevenue = 0, day = today()) {
+export type Dims = Partial<Record<'country' | 'device' | 'os' | 'app' | 'hw', string>>;
+/** One visit, form start or order counted under each of its facts. */
+export function bumpDims(pageId: string, dims: Dims, field: 'views' | 'ics' | 'orders', revenue = 0, day = today()) {
+  for (const [dim, raw] of Object.entries(dims)) {
+    const key = (raw || '??').slice(0, 24);
+    run(`INSERT INTO stats_dim(page_id,day,dim,key,${field},revenue) VALUES(?,?,?,?,1,?)
+         ON CONFLICT(page_id,day,dim,key) DO UPDATE SET ${field}=${field}+1, revenue=revenue+excluded.revenue`, pageId, day, dim, key, revenue);
+  }
+}
+
+export function bumpStats(pageId: string, variant: string, field: 'views' | 'visitors' | 'views_server' | 'ics' | 'orders' | 'confirmed' | 'delivered' | 'cancelled' | 'returned', extraRevenue = 0, day = today()) {
   run(`INSERT INTO stats_daily(page_id,day,variant,${field},revenue) VALUES(?,?,?,1,?)
        ON CONFLICT(page_id,day,variant) DO UPDATE SET ${field}=${field}+1, revenue=revenue+excluded.revenue`, pageId, day, variant, extraRevenue);
 }

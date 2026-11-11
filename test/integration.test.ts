@@ -482,3 +482,51 @@ test('home: setup steps, counts and a bell that clears once read', async () => {
   assert.equal((await j(await admin('/home'))).unread, 0);
   assert.equal((await fetch(`${BASE}/admin-api/home`)).status, 401);
 });
+
+test('analytics: a visit is split by country, device, system, app and the visitor clock', async () => {
+  const fbIphone = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 [FBAN/FBIOS;FBAV/450.0]';
+  const hit = (body: object) => fetch(`${BASE}/lp-api/e`, { method: 'POST', headers: { 'user-agent': fbIphone, 'x-forwarded-for': '82.212.64.1' }, body: JSON.stringify({ p: pageId, v: 'a', u: 'facebook', ...body }) });
+  const before = await j(await admin(`/analytics?days=1&pageId=${pageId}`));
+  const n = (d: string, k: string) => (before.dims[d].find((r: any) => r.key === k)?.views ?? 0) as number;
+  await hit({ t: 'view', w: 4, h: 21, n: 1 });
+  await hit({ t: 'view', w: 9, h: 99 }); // a made-up clock is not kept
+  const a = await j(await admin(`/analytics?days=1&pageId=${pageId}`));
+  const v = (d: string, k: string) => (a.dims[d].find((r: any) => r.key === k)?.views ?? 0) as number;
+  assert.equal(v('country', 'JO'), n('country', 'JO') + 2);
+  assert.equal(v('device', 'mobile'), n('device', 'mobile') + 2);
+  assert.equal(v('os', 'ios'), n('os', 'ios') + 2);
+  assert.equal(v('app', 'facebook'), n('app', 'facebook') + 2);
+  assert.ok(a.heat.some((c: any) => c.key === '4-21'));
+  assert.ok(!a.heat.some((c: any) => c.key === '9-99'));
+  assert.equal(a.totals.visitors, before.totals.visitors + 1, 'only the first load of the day is a visitor');
+  for (const k of ['series', 'prevSeries', 'totals', 'prev', 'pages', 'sources']) assert.ok(k in a, k);
+});
+
+test('team: owner adds, renames, re-roles and resets; the last owner stays an owner', async () => {
+  const me = await j(await admin('/me'));
+  const r = await j(await admin('/users', { method: 'POST', body: JSON.stringify({ email: 'sara@x.co', password: 'first-pass-1', role: 'viewer', name: 'سارة' }) }));
+  const signIn = (password: string) => fetch(`${BASE}/admin-api/login`, { method: 'POST', headers: { 'content-type': 'application/json', ...ipHdr() }, body: JSON.stringify({ email: 'sara@x.co', password }) });
+  const s1 = await signIn('first-pass-1');
+  assert.equal(s1.status, 200);
+  assert.equal((await j(s1)).name, 'سارة');
+  const cookie1 = s1.headers.get('set-cookie')!.split(';')[0];
+  assert.equal((await admin(`/users/${r.id}`, { method: 'PATCH', body: JSON.stringify({ role: 'editor', password: 'second-pass-2' }) })).status, 200);
+  assert.equal((await fetch(`${BASE}/admin-api/me`, { headers: { cookie: cookie1 } })).status, 401, 'a new password signs the old sessions out');
+  assert.equal((await signIn('first-pass-1')).status, 401);
+  assert.equal((await signIn('second-pass-2')).status, 200);
+  const list = (await j(await admin('/users'))).users;
+  assert.equal(list.find((u: any) => u.id === r.id).role, 'editor');
+  assert.equal((await admin(`/users/${me.id}`, { method: 'PATCH', body: JSON.stringify({ role: 'editor' }) })).status, 400);
+  assert.equal((await admin(`/users/${r.id}`, { method: 'PATCH', body: JSON.stringify({ role: 'king' }) })).status, 400);
+});
+
+test('my account: the look and the name are kept on the account; junk is dropped', async () => {
+  const m = await j(await admin('/me', { method: 'PUT', body: JSON.stringify({ name: 'أحمد', prefs: { accent: '#7c3aed', mode: 'dark', header: 'brand', font: 'sf', size: 'l', evil: '<script>', accentX: 1 } }) }));
+  assert.equal(m.name, 'أحمد');
+  assert.deepEqual(m.prefs, { accent: '#7c3aed', mode: 'dark', header: 'brand', font: 'sf', size: 'l' });
+  assert.deepEqual((await j(await admin('/me'))).prefs, m.prefs);
+  assert.equal((await j(await admin('/home'))).name, 'أحمد');
+  assert.equal((await admin('/me', { method: 'PUT', body: JSON.stringify({ prefs: { accent: 'red;}' } }) })).status, 200);
+  assert.deepEqual((await j(await admin('/me'))).prefs, {});
+  assert.equal((await admin('/me/password', { method: 'PUT', body: JSON.stringify({ current: 'wrong', next: 'whatever-123' }) })).status, 400);
+});

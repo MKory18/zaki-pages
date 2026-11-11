@@ -1,14 +1,18 @@
 import './zod-config.ts';
 import { StrictMode, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BarChart3, Bell, Code2, Files, Globe, Image as ImageIcon, LayoutDashboard, LogOut, PhoneMissed, Radar, ReceiptText, Settings as Cog, Sparkles, UserRound } from 'lucide-react';
+import { BarChart3, Bell, Code2, Files, Globe, Image as ImageIcon, LayoutDashboard, LogOut, Palette, PhoneMissed, Radar, ReceiptText, Settings as Cog, Sparkles, UserRound, Users } from 'lucide-react';
 import { api, fmt, navigate } from './api.ts';
 import { Editor } from './Editor.tsx';
-import { Analytics, Domains, Pages, Pixels, Settings } from './Screens.tsx';
+import { Domains, Pages, Pixels, Settings } from './Screens.tsx';
+import { Analytics } from './Analytics.tsx';
+import { Account, ROLE_NAME, Team } from './People.tsx';
+import { applyLook, bootLook, normalizeLook, type Look } from './look.ts';
 import { CustomCode, Leads, MediaLibrary, Orders } from './Ops.tsx';
 import { Home, Notifications, type HomeData } from './Home.tsx';
 import './styles.css';
 
+bootLook();
 const path = () => location.pathname.replace(/^\/admin/, '') || '/';
 
 function Login({ onDone }: { onDone: (u: any) => void }) {
@@ -37,7 +41,9 @@ const NAV: [string, string, typeof Files, Badge, boolean][] = [
   ['/pixels', 'البكسل', Radar, '', false],
   ['/domains', 'النطاقات', Globe, '', false],
   ['/code', 'الكود المخصص', Code2, '', true],
+  ['/team', 'الفريق', Users, '', true],
   ['/settings', 'الإعدادات', Cog, '', false],
+  ['/account', 'حسابي والمظهر', Palette, '', false],
 ];
 
 function App() {
@@ -46,11 +52,14 @@ function App() {
   const [home, setHome] = useState<HomeData | null>(null);
   const [drawer, setDrawer] = useState(false);
   const [menu, setMenu] = useState(false);
+  const [look, setLook] = useState<Look>(() => { try { return normalizeLook(JSON.parse(localStorage.getItem('zp_look') ?? 'null')); } catch { return normalizeLook(null); } });
   const loadHome = useCallback(() => api('/home').then(setHome).catch(() => {}), []);
-  useEffect(() => { api('/me').then(setUser).catch(() => setUser(null)); const f = () => setRoute(path()); addEventListener('popstate', f); return () => removeEventListener('popstate', f); }, []);
+  // The account's look wins over what this browser remembered.
+  const signedIn = (u: any) => { setUser(u); if (u?.prefs && Object.keys(u.prefs).length) { const l = normalizeLook(u.prefs); applyLook(l); setLook(l); } };
+  useEffect(() => { api('/me').then(signedIn).catch(() => setUser(null)); const f = () => setRoute(path()); addEventListener('popstate', f); return () => removeEventListener('popstate', f); }, []);
   useEffect(() => { if (!user) return; loadHome(); const t = setInterval(loadHome, 60_000); return () => clearInterval(t); }, [user, loadHome]);
   if (user === undefined) return <div className="center-msg"><div className="spinner" /></div>;
-  if (!user) return <Login onDone={setUser} />;
+  if (!user) return <Login onDone={signedIn} />;
   const edit = /^\/edit\/([\w-]+)/.exec(route);
   if (edit) return <Editor key={edit[1]} id={edit[1]} canPublish={user.role === 'owner' || user.role === 'publisher'} />;
   const badge = (b: Badge) => (b && home ? home.counts[b] : 0);
@@ -65,7 +74,7 @@ function App() {
       <div className="tb-actions">
         <button type="button" className="tb-btn" aria-label="الإشعارات" onClick={() => setDrawer(true)}><Bell size={19} />{!!home?.unread && <span className="tb-count">{home.unread > 99 ? '+99' : home.unread}</span>}</button>
         <div className="tb-user"><button type="button" className="tb-btn" aria-label="الحساب" aria-expanded={menu} onClick={() => setMenu((m) => !m)}><UserRound size={19} /></button>
-          {menu && <div className="tb-menu" role="menu"><small dir="ltr">{user.email}</small><button type="button" onClick={async () => { await api('/logout', 'POST'); setUser(null); }}><LogOut size={14} /> خروج</button></div>}
+          {menu && <div className="tb-menu" role="menu"><b>{user.name || user.email.split('@')[0]}</b><small dir="ltr">{user.email} · {ROLE_NAME[user.role]}</small><button type="button" onClick={() => { setMenu(false); navigate('/account'); }}><Palette size={14} /> حسابي والمظهر</button><button type="button" onClick={async () => { await api('/logout', 'POST'); setUser(null); }}><LogOut size={14} /> خروج</button></div>}
         </div>
       </div>
     </header>
@@ -80,7 +89,7 @@ function App() {
         })}
         <div className="promo"><Sparkles size={18} /><b>نظام تصميم جديد</b><p>24 خط عربي، و38 تصميم، وصفحات خفيفة حتى على النت الضعيف.</p><button type="button" onClick={() => navigate('/pages')}>جرّبه بصفحة</button></div>
       </nav>
-      <main className="content">{route === '/' ? <Home data={home} reload={loadHome} /> : route === '/pages' ? <Pages /> : route === '/orders' ? <Orders /> : route === '/leads' ? <Leads /> : route === '/media' ? <MediaLibrary /> : route === '/code' ? <CustomCode /> : route === '/analytics' ? <Analytics /> : route === '/pixels' ? <Pixels /> : route === '/domains' ? <Domains /> : route === '/settings' ? <Settings /> : <Home data={home} reload={loadHome} />}</main>
+      <main className="content">{route === '/' ? <Home data={home} reload={loadHome} /> : route === '/pages' ? <Pages /> : route === '/orders' ? <Orders /> : route === '/leads' ? <Leads /> : route === '/media' ? <MediaLibrary /> : route === '/code' ? <CustomCode /> : route === '/analytics' ? <Analytics /> : route === '/pixels' ? <Pixels /> : route === '/domains' ? <Domains /> : route === '/settings' ? <Settings /> : route === '/team' && user.role === 'owner' ? <Team me={user} /> : route === '/account' ? <Account me={user} look={look} onMe={(m) => setUser({ ...user, ...m })} onLook={setLook} /> : <Home data={home} reload={loadHome} />}</main>
     </div>
     {drawer && <Notifications onClose={() => setDrawer(false)} onRead={loadHome} />}
   </div>;

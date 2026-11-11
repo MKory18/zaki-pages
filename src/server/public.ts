@@ -3,7 +3,8 @@ import { getConnInfo } from '@hono/node-server/conninfo';
 import { readFileSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { audit, get, all, bumpStats, bumpSource, rateLimit, run, uid, type Row } from './db.ts';
+import { audit, get, all, bumpDims, bumpStats, bumpSource, rateLimit, run, uid, type Dims, type Row } from './db.ts';
+import { countryOf, parseUa } from './visitor.ts';
 import { config, primaryHost } from './config.ts';
 import { checkPreview, encrypt, hmac, safeEqual, sha256 } from './secrets.ts';
 import { oms, OmsDown, OmsRejected } from './oms.ts';
@@ -53,6 +54,12 @@ export function clientIp(c: Context): string {
   }
   try { return getConnInfo(c).remote.address ?? 'local'; } catch { return 'local'; }
 }
+
+export function visitorDims(ip: string, ua: string): Dims {
+  const v = parseUa(ua);
+  return { country: countryOf(ip), device: v.device, os: v.os, app: v.app };
+}
+const orderValue = (r: any) => Number(r?.total ?? r?.value ?? 0) || 0;
 
 const BOT = /bot|crawl|spider|facebookexternalhit|whatsapp|preview|slurp|headless/i;
 const isBot = (ua: string) => !ua || BOT.test(ua);
@@ -258,6 +265,7 @@ publicApp.post('/lp-api/order/:slug', async (c) => {
     match: { phone: v.phone, city: v.city, country: product.country, ip, ua, name: v.full_name, fbp: attribution.fbp, fbc: attribution.fbc, ttclid: attribution.ttclid, ttp: attribution.ttp, sccid: attribution.sccid, scid: attribution.scid, ga: attribution.ga },
     source: attribution.utm_source ?? '',
   });
+  if (result.kind === 'sent' || result.kind === 'queued') bumpDims(page.id, visitorDims(ip, ua), 'orders', result.kind === 'sent' ? orderValue(result.receipt) : 0);
   // It became an order, so nobody should chase it as abandoned.
   if (result.kind === 'sent' || result.kind === 'queued' || result.kind === 'held') run('DELETE FROM leads WHERE page_id=? AND (session_key=? OR phone_hash=?)', page.id, idem, sha256(matchPhone));
   if (result.kind === 'sent' || result.kind === 'held') return c.json(result.receipt);
@@ -315,8 +323,13 @@ publicApp.post('/lp-api/e', async (c) => {
   let j: any; try { j = JSON.parse(text); } catch { return c.body(null, 204); }
   if (typeof j?.p !== 'string' || (j.v !== 'a' && j.v !== 'b')) return c.body(null, 204);
   if (isBot(c.req.header('user-agent') ?? '') || !get(`SELECT 1 x FROM pages WHERE id=? AND status='published'`, j.p)) return c.body(null, 204);
-  if (j.t === 'view') { bumpStats(j.p, j.v, 'views'); bumpSource(j.p, typeof j.u === 'string' ? j.u : '', 'views'); }
-  else if (j.t === 'ic') bumpStats(j.p, j.v, 'ics');
+  const dims = visitorDims(ip, c.req.header('user-agent') ?? '');
+  // The visitor's own clock: when people in that market browse, not when the server does.
+  if (Number.isInteger(j.w) && Number.isInteger(j.h) && j.w >= 0 && j.w <= 6 && j.h >= 0 && j.h <= 23) dims.hw = `${j.w}-${j.h}`;
+  if (j.t === 'view') {
+    bumpStats(j.p, j.v, 'views'); bumpSource(j.p, typeof j.u === 'string' ? j.u : '', 'views'); bumpDims(j.p, dims, 'views');
+    if (j.n === 1) bumpStats(j.p, j.v, 'visitors');
+  } else if (j.t === 'ic') { bumpStats(j.p, j.v, 'ics'); delete dims.hw; bumpDims(j.p, dims, 'ics'); }
   return c.body(null, 204);
 });
 
