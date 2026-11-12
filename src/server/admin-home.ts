@@ -1,5 +1,5 @@
 // The dashboard's first screen, the setup checklist and the notification drawer.
-import { adminApp } from './admin.ts';
+import { adminApp, thumbOf } from './admin.ts';
 import { all, get, run, type Row } from './db.ts';
 import { oms } from './oms.ts';
 import { decrypt } from './secrets.ts';
@@ -7,6 +7,13 @@ import { workspaceSettings } from './public.ts';
 
 const quietMs = () => Number(process.env.ZP_LEAD_QUIET_MS ?? 15 * 60_000);
 const count = (sql: string, ...a: unknown[]) => Number(get(sql, ...a)?.n ?? 0);
+/** The pages that sold most (then were seen most) since a day, for the header's leaderboard. */
+function topPages(ws: string, since: string, limit = 4) {
+  return all(`SELECT p.id, p.name, p.slug, p.status, COALESCE(NULLIF(p.live,''), p.draft) json, SUM(s.views) views, SUM(s.orders) orders, SUM(s.revenue) revenue
+    FROM stats_daily s JOIN pages p ON p.id=s.page_id WHERE p.workspace_id=? AND s.day>=${since} GROUP BY p.id HAVING SUM(s.views)+SUM(s.orders)>0
+    ORDER BY orders DESC, views DESC LIMIT ${limit}`, ws)
+    .map(({ json, ...p }) => ({ ...p, views: Number(p.views), orders: Number(p.orders), revenue: Number(p.revenue), thumb: thumbOf(json) }));
+}
 const dayStart = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); };
 
 export interface Note { id: string; kind: 'order' | 'queued' | 'failed' | 'lead' | 'held'; title: string; sub: string; at: number; link: string }
@@ -57,6 +64,7 @@ adminApp.get('/home', async (c) => {
       held: count('SELECT COUNT(*) n FROM held_orders WHERE workspace_id=?', ws),
     },
     unread: notifications(ws).filter((n) => n.at > seen).length,
+    top: { today: topPages(ws, `date('now')`), week: topPages(ws, `date('now','-6 day')`) },
   });
 });
 

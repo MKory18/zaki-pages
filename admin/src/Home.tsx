@@ -9,6 +9,7 @@ export interface HomeData {
   today: { orders: number; revenue: number };
   counts: { pages: number; orders: number; leads: number; held: number };
   unread: number;
+  top?: { today: import('./TopPages.tsx').TopPage[]; week: import('./TopPages.tsx').TopPage[] };
 }
 
 const STEP: Record<string, { title: string; text: string; cta: string; to: string }> = {

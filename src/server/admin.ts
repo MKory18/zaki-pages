@@ -114,7 +114,7 @@ function summary(p: Row) {
 }
 
 /** The page's first picture, as its phone-size copy when one exists: what the page cards show. */
-function thumbOf(json: string): string {
+export function thumbOf(json: string): string {
   const m = /"((?:\/m\/[\w-]+\.(?:webp|png|jpe?g|gif))|(?:https:\/\/[^"\s]+?\.(?:webp|png|jpe?g)(?:\?[^"\s]*)?))"/i.exec(json ?? '');
   if (!m) return '';
   const src = m[1].replace(/\\u0026/g, '&');

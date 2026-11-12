@@ -279,4 +279,25 @@ html[data-mode=dark] .stage.t-good{background:#0b2e1d;color:#75e0a7}html[data-mo
 .tg-msg{color:#067647;font-weight:700;margin-top:10px}html[data-mode=dark] .tg-msg{color:#75e0a7}
 .tg-foot{display:flex;align-items:center;gap:14px;flex-wrap:wrap;border-top:1px solid var(--line);margin-top:14px;padding-top:10px}.tg-foot .danger-link{color:var(--red);margin-inline-start:auto}
 @media(max-width:720px){.soon-grid{grid-template-columns:1fr}}
-/* The logo alone, centred in the bar; the stats keep their side, the buttons theirs. */.topbar{position:relative}.tb-brand{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);border:0;background:none;padding:4px;cursor:pointer;border-radius:12px;display:grid;place-items:center}.tb-brand:focus-visible{outline:2px solid var(--brand)}.tb-brand .tb-logo{width:42px;height:42px;transition:transform .2s}.tb-brand:hover .tb-logo{transform:scale(1.06)}.tb-stats{margin-inline-start:0}.topbar>.tb-actions{margin-inline-start:auto}
+
+/* ── header: logo in the corner, day/night, top pages ── */
+.tb-brand{border:0;background:none;padding:2px;cursor:pointer;border-radius:12px;display:grid;place-items:center;flex:none}.tb-brand:focus-visible{outline:2px solid var(--brand)}
+.tb-brand .tb-logo{width:40px;height:40px;transition:transform .2s}.tb-brand:hover .tb-logo{transform:scale(1.06) rotate(-4deg)}
+.tb-stats{margin-inline-start:6px}.topbar>.tb-actions{margin-inline-start:auto}
+.tb-top{position:relative}
+.tb-top-btn{display:flex;align-items:center;gap:8px;height:38px;max-width:300px;padding:0 10px;border-radius:10px;border:1px solid var(--hd-line);background:var(--hd-btn);color:var(--hd-ink);cursor:pointer}.tb-top-btn:hover{background:var(--hd-btn-h)}
+.tb-top-btn>svg:first-child{color:#f5b301;flex:none}
+.tt-txt{display:grid;line-height:1.15;text-align:start;min-width:0}.tt-txt small{color:var(--hd-muted);font-size:calc(10.5px*var(--fs))}.tt-txt b{font-size:calc(12.5px*var(--fs));white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:150px}
+.tb-top-btn em{font-style:normal;font-size:calc(11px*var(--fs));font-weight:800;background:color-mix(in oklab,#f5b301 22%,transparent);color:#f5b301;border-radius:999px;padding:1px 8px;white-space:nowrap}
+.tt-thumb{width:26px;height:26px;border-radius:7px;overflow:hidden;flex:none;display:grid;place-items:center;background:var(--brand);color:#fff;font-weight:800;font-size:13px}.tt-thumb img{width:100%;height:100%;object-fit:cover}
+.tb-top-pop{position:absolute;inset-block-start:calc(100% + 8px);inset-inline-end:0;z-index:45;width:min(470px,92vw);background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:16px;box-shadow:0 24px 60px -20px rgba(0,0,0,.45);padding:14px;display:grid;gap:10px;animation:slidein .18s ease}
+.tt-head{display:flex;justify-content:space-between;align-items:center;gap:10px}.tt-head b{display:flex;align-items:center;gap:6px}.tt-head svg{color:#f5b301}
+.tt-list{list-style:none;margin:0;padding:0;display:grid;gap:4px}
+.tt-list button{width:100%;display:grid;grid-template-columns:22px 38px minmax(0,1fr) 46px 52px 50px;gap:10px;align-items:center;padding:8px;border:0;border-radius:11px;background:none;cursor:pointer;text-align:start;color:inherit}.tt-list button:hover{background:var(--bg2)}
+.tt-list .tt-thumb{width:38px;height:38px;border-radius:9px}
+.tt-rank{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:900;background:var(--hover);color:var(--ink2)}.tt-rank.r1{background:#f5b301;color:#3d2c00}.tt-rank.r2{background:#c9ced6;color:#2b2f36}.tt-rank.r3{background:#d7925b;color:#3b1d06}
+.tt-name{display:grid;min-width:0}.tt-name b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.tt-name small{text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tt-num{display:grid;text-align:center;line-height:1.2}.tt-num b{font-size:calc(14px*var(--fs))}.tt-num small{font-size:calc(10.5px*var(--fs))}
+.tt-empty{color:var(--muted);text-align:center;padding:14px}.tt-more{justify-self:center}
+@media(max-width:1100px){.tt-txt,.tb-top-btn em{display:none}}
+@media(max-width:720px){.tb-top-pop{position:fixed;inset-inline:8px;inset-block-start:60px;width:auto}.tt-list button{grid-template-columns:22px 34px minmax(0,1fr) 44px 48px}.tt-list .tt-num:last-child{display:none}}

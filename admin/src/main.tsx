@@ -1,7 +1,7 @@
 import './zod-config.ts';
 import { StrictMode, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BarChart3, Bell, Wand2, Code2, Files, Globe, Image as ImageIcon, LayoutDashboard, LogOut, Palette, PhoneMissed, Radar, ReceiptText, Settings as Cog, Sparkles, UserRound, Users } from 'lucide-react';
+import { BarChart3, Bell, Moon, Sun, Wand2, Code2, Files, Globe, Image as ImageIcon, LayoutDashboard, LogOut, Palette, PhoneMissed, Radar, ReceiptText, Settings as Cog, Sparkles, UserRound, Users } from 'lucide-react';
 import { api, fmt, navigate } from './api.ts';
 import { Editor } from './Editor.tsx';
 import { Domains, Pages, Pixels, Settings } from './Screens.tsx';
@@ -12,6 +12,7 @@ import { CustomCode, Leads, MediaLibrary } from './Ops.tsx';
 import { Orders } from './OrdersView.tsx';
 import { Home, Notifications, type HomeData } from './Home.tsx';
 import { ComingSoon } from './ComingSoon.tsx';
+import { TopPages } from './TopPages.tsx';
 import './styles.css';
 import logo from './brand/logo.webp';
 
@@ -66,16 +67,21 @@ function App() {
   if (!user) return <Login onDone={signedIn} />;
   const edit = /^\/edit\/([\w-]+)/.exec(route);
   if (edit) return <Editor key={edit[1]} id={edit[1]} canPublish={user.role === 'owner' || user.role === 'publisher'} />;
+  // One click between day and night; kept on the account like the rest of the look.
+  const isDark = document.documentElement.dataset.mode === 'dark';
+  const flip = () => { const next = { ...look, mode: isDark ? 'light' : 'dark', preset: undefined } as Look; applyLook(next); setLook(next); api('/me', 'PUT', { prefs: next }).catch(() => {}); };
   const badge = (b: Badge) => (b && b !== 'soon' && home ? home.counts[b] : 0);
   return <div className="app">
     <header className="topbar">
-      <button type="button" className="tb-brand" aria-label="Zaki pages، لوحة التحكم" title="Zaki pages" onClick={() => navigate('/')}><img className="tb-logo" src={logo} alt="" width={42} height={42} /></button>
+      <button type="button" className="tb-brand" aria-label="Zaki pages، لوحة التحكم" title="Zaki pages" onClick={() => navigate('/')}><img className="tb-logo" src={logo} alt="" width={40} height={40} /></button>
       <div className="tb-stats">
         <div><small>طلبات اليوم</small><b>{fmt(home?.today.orders ?? 0)}</b></div>
         <div><small>قيمة طلبات اليوم</small><b dir="ltr">{fmt(Math.round((home?.today.revenue ?? 0) * 100) / 100)}</b></div>
         <div className={`tb-oms ${home?.oms ? 'ok' : 'bad'}`}><i />{home ? (home.oms ? 'نظام الطلبات متصل' : 'نظام الطلبات غير متصل') : '…'}</div>
       </div>
       <div className="tb-actions">
+        <TopPages top={home?.top} />
+        <button type="button" className="tb-btn" aria-label={isDark ? 'الوضع النهاري' : 'الوضع الليلي'} title={isDark ? 'الوضع النهاري' : 'الوضع الليلي'} onClick={flip}>{isDark ? <Sun size={19} /> : <Moon size={19} />}</button>
         <button type="button" className="tb-btn" aria-label="الإشعارات" onClick={() => setDrawer(true)}><Bell size={19} />{!!home?.unread && <span className="tb-count">{home.unread > 99 ? '+99' : home.unread}</span>}</button>
         <div className="tb-user"><button type="button" className="tb-btn" aria-label="الحساب" aria-expanded={menu} onClick={() => setMenu((m) => !m)}><UserRound size={19} /></button>
           {menu && <div className="tb-menu" role="menu"><b>{user.name || user.email.split('@')[0]}</b><small dir="ltr">{user.email} · {ROLE_NAME[user.role]}</small><button type="button" onClick={() => { setMenu(false); navigate('/account'); }}><Palette size={14} /> حسابي والمظهر</button><button type="button" onClick={async () => { await api('/logout', 'POST'); setUser(null); }}><LogOut size={14} /> خروج</button></div>}

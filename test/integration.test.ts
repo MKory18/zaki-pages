@@ -611,3 +611,15 @@ test('coming soon and the new name do not break the admin page', async () => {
   const html = await (await fetch(`${BASE}/admin/generate`)).text();
   assert.ok(html.includes('<title>Zaki pages</title>'));
 });
+
+test('header leaderboard: top pages today and this week, best sellers first, at most four', async () => {
+  const h = await j(await admin('/home'));
+  for (const k of ['today', 'week'] as const) {
+    const list = h.top[k];
+    assert.ok(Array.isArray(list) && list.length <= 4, k);
+    for (let i = 1; i < list.length; i++) assert.ok(list[i - 1].orders > list[i].orders || (list[i - 1].orders === list[i].orders && list[i - 1].views >= list[i].views), `${k} order`);
+    for (const p of list) assert.ok(typeof p.thumb === 'string' && p.slug && !('json' in p));
+  }
+  assert.ok(h.top.week.length >= h.top.today.length);
+  assert.ok(h.top.week.some((p: any) => p.id === pageId), 'the page that took orders in the tests is on the board');
+});
