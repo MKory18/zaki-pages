@@ -1,7 +1,7 @@
 import './zod-config.ts';
 import { StrictMode, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BarChart3, Bell, Code2, Files, Globe, Image as ImageIcon, LayoutDashboard, LogOut, Palette, PhoneMissed, Radar, ReceiptText, Settings as Cog, Sparkles, UserRound, Users } from 'lucide-react';
+import { BarChart3, Bell, Wand2, Code2, Files, Globe, Image as ImageIcon, LayoutDashboard, LogOut, Palette, PhoneMissed, Radar, ReceiptText, Settings as Cog, Sparkles, UserRound, Users } from 'lucide-react';
 import { api, fmt, navigate } from './api.ts';
 import { Editor } from './Editor.tsx';
 import { Domains, Pages, Pixels, Settings } from './Screens.tsx';
@@ -11,6 +11,7 @@ import { applyLook, bootLook, normalizeLook, type Look } from './look.ts';
 import { CustomCode, Leads, MediaLibrary } from './Ops.tsx';
 import { Orders } from './OrdersView.tsx';
 import { Home, Notifications, type HomeData } from './Home.tsx';
+import { ComingSoon } from './ComingSoon.tsx';
 import './styles.css';
 import logo from './brand/logo.webp';
 
@@ -21,7 +22,7 @@ function Login({ onDone }: { onDone: (u: any) => void }) {
   const [email, setEmail] = useState(''); const [password, setPassword] = useState('');
   const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
   return <div className="login"><form onSubmit={async (e) => { e.preventDefault(); setBusy(true); setErr(''); try { onDone(await api('/login', 'POST', { email, password })); } catch (x) { setErr((x as Error).message); setBusy(false); } }}>
-    <img className="brand-logo" src={logo} alt="" width={96} height={96} /><h1>زكي صفحات</h1><p>صفحات هبوط مربوطة بنظام طلباتك</p>
+    <img className="brand-logo" src={logo} alt="" width={96} height={96} /><h1 className="brand-name" dir="ltr">Zaki pages</h1><p>صفحات هبوط مربوطة بنظام طلباتك</p>
     <label>البريد<input dir="ltr" type="email" autoComplete="username" autoFocus value={email} onChange={(e) => setEmail(e.target.value)} required /></label>
     <label>كلمة المرور<input dir="ltr" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required /></label>
     {err && <p className="err-text">{err}</p>}
@@ -32,10 +33,11 @@ function Login({ onDone }: { onDone: (u: any) => void }) {
 /** 30000 → 30K, the way a sidebar badge has room for it. */
 const compact = (n: number) => (n >= 1e6 ? `${Math.round(n / 1e5) / 10}M` : n >= 1e4 ? `${Math.round(n / 1e3)}K` : n >= 1e3 ? `${Math.round(n / 100) / 10}K` : String(n));
 
-type Badge = 'pages' | 'orders' | 'leads' | '';
+type Badge = 'pages' | 'orders' | 'leads' | 'soon' | '';
 const NAV: [string, string, typeof Files, Badge, boolean][] = [
   ['/', 'لوحة التحكم', LayoutDashboard, '', false],
   ['/pages', 'الصفحات', Files, 'pages', false],
+  ['/generate', 'توليد اللاندينج', Wand2, 'soon', false],
   ['/orders', 'الطلبات', ReceiptText, 'orders', false],
   ['/leads', 'السلات المهجورة', PhoneMissed, 'leads', false],
   ['/analytics', 'التحليلات', BarChart3, '', false],
@@ -64,10 +66,10 @@ function App() {
   if (!user) return <Login onDone={signedIn} />;
   const edit = /^\/edit\/([\w-]+)/.exec(route);
   if (edit) return <Editor key={edit[1]} id={edit[1]} canPublish={user.role === 'owner' || user.role === 'publisher'} />;
-  const badge = (b: Badge) => (b && home ? home.counts[b] : 0);
+  const badge = (b: Badge) => (b && b !== 'soon' && home ? home.counts[b] : 0);
   return <div className="app">
     <header className="topbar">
-      <div className="tb-brand"><img className="tb-logo" src={logo} alt="" width={34} height={34} /><b>{home?.store ?? 'زكي صفحات'}</b></div>
+      <div className="tb-brand"><img className="tb-logo" src={logo} alt="" width={34} height={34} /><b className="brand-name" dir="ltr">Zaki pages</b>{home?.store && <span className="tb-store">{home.store}</span>}</div>
       <div className="tb-stats">
         <div><small>طلبات اليوم</small><b>{fmt(home?.today.orders ?? 0)}</b></div>
         <div><small>قيمة طلبات اليوم</small><b dir="ltr">{fmt(Math.round((home?.today.revenue ?? 0) * 100) / 100)}</b></div>
@@ -86,12 +88,12 @@ function App() {
           const on = route === to;
           const n = badge(b);
           return <a key={to} href={`/admin${to}`} className={on ? 'on' : ''} aria-current={on ? 'page' : undefined} onClick={(e) => { e.preventDefault(); setMenu(false); navigate(to); }}>
-            <Icon size={18} /><span>{label}</span>{n > 0 && <em className={b === 'leads' ? 'hot' : ''}>{compact(n)}</em>}
+            <Icon size={18} /><span>{label}</span>{b === 'soon' ? <em className="soon">قريبًا</em> : n > 0 && <em className={b === 'leads' ? 'hot' : ''}>{compact(n)}</em>}
           </a>;
         })}
         <div className="promo"><Sparkles size={18} /><b>نظام تصميم جديد</b><p>24 خط عربي، و38 تصميم، وصفحات خفيفة حتى على النت الضعيف.</p><button type="button" onClick={() => navigate('/pages')}>جرّبه بصفحة</button></div>
       </nav>
-      <main className="content">{route === '/' ? <Home data={home} reload={loadHome} /> : route === '/pages' ? <Pages /> : route === '/orders' ? <Orders /> : route === '/leads' ? <Leads /> : route === '/media' ? <MediaLibrary /> : route === '/code' ? <CustomCode /> : route === '/analytics' ? <Analytics /> : route === '/pixels' ? <Pixels /> : route === '/domains' ? <Domains /> : route === '/settings' ? <Settings /> : route === '/team' && user.role === 'owner' ? <Team me={user} /> : route === '/account' ? <Account me={user} look={look} onMe={(m) => setUser({ ...user, ...m })} onLook={setLook} /> : <Home data={home} reload={loadHome} />}</main>
+      <main className="content">{route === '/' ? <Home data={home} reload={loadHome} /> : route === '/pages' ? <Pages /> : route === '/orders' ? <Orders /> : route === '/leads' ? <Leads /> : route === '/media' ? <MediaLibrary /> : route === '/code' ? <CustomCode /> : route === '/analytics' ? <Analytics /> : route === '/pixels' ? <Pixels /> : route === '/domains' ? <Domains /> : route === '/settings' ? <Settings owner={user.role === 'owner'} /> : route === '/generate' ? <ComingSoon /> : route === '/team' && user.role === 'owner' ? <Team me={user} /> : route === '/account' ? <Account me={user} look={look} onMe={(m) => setUser({ ...user, ...m })} onLook={setLook} /> : <Home data={home} reload={loadHome} />}</main>
     </div>
     {drawer && <Notifications onClose={() => setDrawer(false)} onRead={loadHome} />}
   </div>;

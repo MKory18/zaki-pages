@@ -49,7 +49,7 @@ adminApp.get('/home', async (c) => {
   const today = get(`SELECT COUNT(*) n, COALESCE(SUM(total),0) revenue FROM orders WHERE workspace_id=? AND status IN ('sent','queued') AND created_at>=?`, ws, dayStart())!;
   const seen = Number(u.notif_seen_at ?? 0);
   return c.json({
-    name: u.name || String(u.email).split('@')[0], store: s.name || 'زكي صفحات', logo: s.logo || '', role: u.role,
+    name: u.name || String(u.email).split('@')[0], store: s.name || '', logo: s.logo || '', role: u.role,
     oms: omsOk, steps, week, today: { orders: Number(today.n), revenue: Number(today.revenue) },
     counts: {
       pages, orders: count(`SELECT COUNT(*) n FROM orders WHERE workspace_id=? AND status IN ('sent','queued')`, ws),

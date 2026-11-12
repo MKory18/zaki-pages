@@ -9,13 +9,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const PORT = 4901, OMS = 4902, GRAPH = 4903;
+const TG_TOKEN = '123456789:AAHfakeTokenForTheTestsOnly_0123456789';
 const BASE = `http://localhost:${PORT}`, MOCK = `http://localhost:${OMS}`;
 const WEBHOOK_SECRET = randomBytes(24).toString('hex');
 const dir = mkdtempSync(join(tmpdir(), 'zp-'));
 const env = {
   ...process.env, ZP_NO_DOTENV: '1', PORT: String(PORT), PUBLIC_BASE_URL: BASE, DATA_DIR: dir, APP_ENCRYPTION_KEY: randomBytes(32).toString('hex'),
   OMS_BASE_URL: MOCK, OMS_API_KEY: 'k'.repeat(32), OMS_API_SECRET: 's'.repeat(32), OMS_WEBHOOK_SECRET: WEBHOOK_SECRET, MOCK_OMS_PORT: String(OMS),
-  MOCK_WEBHOOK_URL: `${BASE}/webhooks/oms`, ADMIN_EMAIL: 'o@x.co', ADMIN_PASSWORD: 'password-1234', META_GRAPH_BASE: `http://localhost:${GRAPH}`, TIKTOK_EVENTS_BASE: `http://localhost:${GRAPH}/tt`, SNAP_EVENTS_BASE: `http://localhost:${GRAPH}/snap`, GOOGLE_COLLECT_BASE: `http://localhost:${GRAPH}/ga`, ZP_LEAD_QUIET_MS: '0', ZP_JOB_MS: '300', TRUST_PROXY: 'true',
+  MOCK_WEBHOOK_URL: `${BASE}/webhooks/oms`, ADMIN_EMAIL: 'o@x.co', ADMIN_PASSWORD: 'password-1234', META_GRAPH_BASE: `http://localhost:${GRAPH}`, TIKTOK_EVENTS_BASE: `http://localhost:${GRAPH}/tt`, SNAP_EVENTS_BASE: `http://localhost:${GRAPH}/snap`, GOOGLE_COLLECT_BASE: `http://localhost:${GRAPH}/ga`, ZP_LEAD_QUIET_MS: '0', ZP_JOB_MS: '300', TRUST_PROXY: 'true', TELEGRAM_API_BASE: `http://localhost:${GRAPH}/tg`,
 };
 const procs: ChildProcess[] = [];
 let graph: Server;
@@ -35,7 +36,20 @@ async function waitFor(fn: () => Promise<boolean>, ms = 8000) {
 
 before(async () => {
   for (const f of ['src/mock-oms/server.ts', 'src/server/index.ts']) procs.push(spawn(process.execPath, ['--disable-warning=ExperimentalWarning', f], { env, stdio: 'inherit' }));
-  graph = createServer((req, res) => { let b = ''; req.on('data', (d) => (b += d)); req.on('end', () => { graphCalls.push({ url: req.url!, body: JSON.parse(b) }); res.end('{"events_received":1}'); }); }).listen(GRAPH);
+  graph = createServer((req, res) => { let b = ''; req.on('data', (d) => (b += d)); req.on('end', () => {
+    graphCalls.push({ url: req.url!, body: JSON.parse(b || '{}') });
+    // A small Telegram: one bot, one forum group with a topic someone wrote in.
+    const tg = /^\/tg\/bot([^/]+)\/(\w+)$/.exec(req.url!);
+    if (tg) {
+      if (tg[1] !== TG_TOKEN) { res.end(JSON.stringify({ ok: false, error_code: 401, description: 'Unauthorized' })); return; }
+      const result = tg[2] === 'getMe' ? { username: 'zaki_orders_bot' }
+        : tg[2] === 'getUpdates' ? [{ update_id: 1, message: { chat: { id: -1009876543210, title: 'طلبات المتجر', type: 'supergroup', is_forum: true }, message_thread_id: 7, is_topic_message: true, reply_to_message: { forum_topic_created: { name: 'طلبات جديدة' } }, text: 'hi' } }]
+        : true;
+      res.end(JSON.stringify({ ok: true, result }));
+      return;
+    }
+    res.end('{"events_received":1}');
+  }); }).listen(GRAPH);
   await waitFor(async () => (await fetch(`${BASE}/health`)).ok, 15000);
   const r = await fetch(`${BASE}/admin-api/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'o@x.co', password: 'password-1234' }) });
   cookie = r.headers.get('set-cookie')!.split(';')[0];
@@ -542,4 +556,58 @@ test('page cards carry a picture, colour and design name; an order remembers the
   assert.ok(withVisitor, 'an order placed after the change keeps its device');
   assert.equal(withVisitor.visitor.device, 'mobile');
   assert.ok(!('payload' in withVisitor), 'no customer data in the list');
+});
+
+test('telegram: connect a bot, find the topic, and every new order lands in it once', async () => {
+  const put = (body: object) => admin('/telegram', { method: 'PUT', body: JSON.stringify(body) });
+  assert.equal((await put({ token: 'not-a-token' })).status, 400);
+  assert.equal((await put({ token: '123456789:AAHsomeOtherTokenThatTelegramRejects_99' })).status, 400, 'Telegram refuses an unknown token');
+  assert.equal((await put({ enabled: true })).status, 400, 'cannot switch on before a bot and a group');
+  const saved = await j(await put({ token: TG_TOKEN }));
+  assert.equal(saved.bot, 'zaki_orders_bot');
+  assert.ok(!JSON.stringify(saved).includes(TG_TOKEN), 'the token never comes back');
+  const found = await j(await admin('/telegram/discover', { method: 'POST' }));
+  const group = found.chats[0];
+  assert.equal(group.chatId, '-1009876543210');
+  assert.deepEqual(group.threads, [{ id: 7, name: 'طلبات جديدة' }]);
+  const on = await j(await put({ chatId: group.chatId, chatTitle: group.title, threadId: 7, threadName: 'طلبات جديدة', enabled: true }));
+  assert.equal(on.enabled, true);
+  assert.equal(on.threadId, 7);
+
+  const sends = () => graphCalls.filter((c) => c.url.endsWith('/sendMessage'));
+  const before = sends().length;
+  assert.equal((await admin('/telegram/test', { method: 'POST' })).status, 200);
+  assert.equal(sends().length, before + 1);
+  assert.equal(sends().at(-1)!.body.message_thread_id, 7);
+
+  const key = randomUUID(), body = form({ full_name: 'سلمى تيليجرام' });
+  assert.equal((await post(slug, body, key)).status, 200);
+  assert.equal((await post(slug, body, key)).status, 200, 'the same press again');
+  const mine = () => sends().filter((c) => String(c.body.text).includes('سلمى تيليجرام'));
+  for (let i = 0; i < 40 && mine().length === 0; i++) await new Promise((r) => setTimeout(r, 50));
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(mine().length, 1, 'one message per order');
+  const msg = mine()[0].body;
+  assert.equal(msg.chat_id, '-1009876543210');
+  assert.equal(msg.message_thread_id, 7);
+  assert.equal(msg.parse_mode, 'HTML');
+  assert.ok(msg.text.includes(body.phone) && msg.text.includes('عمّان'));
+
+  await put({ customer: false });
+  const quiet = form({ full_name: 'زبون مخفي' });
+  const n0 = sends().length;
+  await post(slug, quiet);
+  for (let i = 0; i < 60 && sends().length === n0; i++) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(sends().length, n0 + 1, 'the order still goes out');
+  const last = sends().at(-1)!.body.text as string;
+  assert.ok(last.includes('عمّان'), 'the city stays');
+  assert.ok(!last.includes(quiet.phone) && !last.includes('زبون مخفي'), 'no customer details when switched off');
+
+  const off = await j(await admin('/telegram', { method: 'DELETE' }));
+  assert.equal(off.connected, false);
+});
+
+test('coming soon and the new name do not break the admin page', async () => {
+  const html = await (await fetch(`${BASE}/admin/generate`)).text();
+  assert.ok(html.includes('<title>Zaki pages</title>'));
 });

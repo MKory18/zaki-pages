@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { audit, get, all, bumpDims, bumpStats, bumpSource, rateLimit, run, uid, type Dims, type Row } from './db.ts';
 import { countryOf, parseUa } from './visitor.ts';
+import { notifyOrder } from './telegram.ts';
 import { config, primaryHost } from './config.ts';
 import { checkPreview, encrypt, hmac, safeEqual, sha256 } from './secrets.ts';
 import { oms, OmsDown, OmsRejected } from './oms.ts';
@@ -267,8 +268,18 @@ publicApp.post('/lp-api/order/:slug', async (c) => {
   });
   if (result.kind === 'sent' || result.kind === 'queued') {
     const vd = visitorDims(ip, ua);
-    bumpDims(page.id, vd, 'orders', result.kind === 'sent' ? orderValue(result.receipt) : 0);
-    run('UPDATE orders SET visitor=? WHERE idem=? AND visitor IS NULL', JSON.stringify(vd), `lp:${page.id}:${idem}`);
+    // A second press with the same key answers with the same order; it is counted and announced once.
+    const first = run('UPDATE orders SET visitor=? WHERE idem=? AND visitor IS NULL', JSON.stringify(vd), `lp:${page.id}:${idem}`).changes > 0;
+    if (first) {
+      bumpDims(page.id, vd, 'orders', result.kind === 'sent' ? orderValue(result.receipt) : 0);
+      const offer = product.offers.find((o) => o.id === v.offerId);
+      notifyOrder(page.workspace_id, {
+        orderNumber: result.kind === 'sent' ? result.receipt.orderNumber : undefined, queued: result.kind === 'queued',
+        product: product.name, offer: offer?.name, total: result.kind === 'sent' ? orderValue(result.receipt) : offer?.price, currency: result.kind === 'sent' ? (result.receipt as any).currency ?? product.currency : product.currency,
+        name: v.full_name, phone: v.phone, city: v.city, address: v.address, notes: v.notes || undefined, page: page.name,
+        source: attribution.utm_source, campaign: attribution.utm_campaign ?? attribution.c, country: vd.country, device: vd.device, app: vd.app,
+      });
+    }
   }
   // It became an order, so nobody should chase it as abandoned.
   if (result.kind === 'sent' || result.kind === 'queued' || result.kind === 'held') run('DELETE FROM leads WHERE page_id=? AND (session_key=? OR phone_hash=?)', page.id, idem, sha256(matchPhone));

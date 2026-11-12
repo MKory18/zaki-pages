@@ -10,6 +10,7 @@ import { publicApp } from './public.ts';
 import { adminApp } from './admin.ts';
 import './admin-home.ts';
 import './admin-analytics.ts';
+import './admin-telegram.ts';
 import { startJobs } from './services.ts';
 
 function bootstrap() {

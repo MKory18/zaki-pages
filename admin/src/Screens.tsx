@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Check, Files, Globe, Plus, Trash2 } from 'lucide-react';
 import { api, fmt, navigate } from './api.ts';
 import { PagesView, type PageRow } from './PagesView.tsx';
+import { TelegramCard } from './Telegram.tsx';
 import { Field, ImageInput, Toggle } from './Fields.tsx';
 import { STRUCTURES } from '../../src/shared/structures.ts';
 import { DESIGNS } from '../../src/shared/designs.ts';
@@ -133,7 +134,7 @@ export function Domains() {
   </div>;
 }
 
-export function Settings() {
+export function Settings({ owner = false }: { owner?: boolean }) {
   const [s, setS] = useState<any>(null);
   const [status, setStatus] = useState<any>(null);
   const [msg, setMsg] = useState(''); const [err, setErr] = useState('');
@@ -150,6 +151,7 @@ export function Settings() {
       <div className="grid2"><Field label="نافذة الطلب المكرر بالساعات" hint="نفس الرقم على نفس المنتج خلال هذه المدة يُحجز ولا يصل لفريق التأكيد. 0 يوقف الفحص"><input type="number" dir="ltr" min={0} max={720} value={s.duplicateHours ?? 24} onChange={(e) => set('duplicateHours', Number(e.target.value))} /></Field><Field label="أرقام الطلبات التجريبية" hint="رقم بكل سطر. طلبات هذه الأرقام لا تصل لنظام الطلبات ولا تُحسب بالبكسل"><textarea dir="ltr" rows={3} value={(s.testPhones ?? []).join('\n')} onChange={(e) => set('testPhones', e.target.value.split('\n'))} /></Field></div>
       <button type="button" className="btn primary" onClick={async () => { setErr(''); try { setS(await api('/settings', 'PUT', s)); setMsg('تم الحفظ'); setTimeout(() => setMsg(''), 2000); } catch (e) { setErr((e as Error).message); } }}>حفظ</button> {msg && <span className="muted">{msg}</span>}{err && <p className="err-text">{err}</p>}
     </section>
+    {owner && <TelegramCard />}
   </div>;
 }
 

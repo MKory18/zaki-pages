@@ -29,6 +29,7 @@ export const config = {
   tiktokEventsBase: process.env.TIKTOK_EVENTS_BASE ?? 'https://business-api.tiktok.com/open_api/v1.3',
   snapEventsBase: process.env.SNAP_EVENTS_BASE ?? 'https://tr.snapchat.com/v3',
   googleCollectBase: process.env.GOOGLE_COLLECT_BASE ?? 'https://www.google-analytics.com',
+  telegramApiBase: process.env.TELEGRAM_API_BASE ?? 'https://api.telegram.org',
   bootstrapEmail: process.env.ADMIN_EMAIL ?? '',
   bootstrapPassword: process.env.ADMIN_PASSWORD ?? '',
   jobMs: Number(process.env.ZP_JOB_MS ?? 10_000),
