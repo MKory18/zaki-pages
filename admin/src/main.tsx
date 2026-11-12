@@ -69,7 +69,7 @@ function App() {
   const badge = (b: Badge) => (b && b !== 'soon' && home ? home.counts[b] : 0);
   return <div className="app">
     <header className="topbar">
-      <div className="tb-brand"><img className="tb-logo" src={logo} alt="" width={34} height={34} /><b className="brand-name" dir="ltr">Zaki pages</b>{home?.store && <span className="tb-store">{home.store}</span>}</div>
+      <button type="button" className="tb-brand" aria-label="Zaki pages، لوحة التحكم" title="Zaki pages" onClick={() => navigate('/')}><img className="tb-logo" src={logo} alt="" width={42} height={42} /></button>
       <div className="tb-stats">
         <div><small>طلبات اليوم</small><b>{fmt(home?.today.orders ?? 0)}</b></div>
         <div><small>قيمة طلبات اليوم</small><b dir="ltr">{fmt(Math.round((home?.today.revenue ?? 0) * 100) / 100)}</b></div>
