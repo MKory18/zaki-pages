@@ -596,6 +596,12 @@ test('telegram: connect a bot, find the topic, and every new order lands in it o
   assert.equal(msg.message_thread_id, 7);
   assert.equal(msg.parse_mode, 'HTML');
   assert.ok(msg.text.includes(body.phone) && msg.text.includes('عمّان'));
+  // The team's format: one "label: value" per line, in this order.
+  const labels = (msg.text as string).split('\n').map((l) => l.split(':')[0]);
+  assert.deepEqual(labels, ['رقم الطلب', 'تاريخ الطلب', 'إسم العميل', 'رقم الهاتف', 'عنوان العميل', 'إسم المنتج', 'إسم العرض', 'السعر', 'الكمية']);
+  assert.match(msg.text, /^تاريخ الطلب: \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/m);
+  assert.match(msg.text, /^الكمية: \d+$/m);
+  assert.match(msg.text, /^السعر: [\d.]+$/m);
 
   await put({ customer: false });
   const quiet = form({ full_name: 'زبون مخفي' });

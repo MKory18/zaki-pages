@@ -275,7 +275,7 @@ publicApp.post('/lp-api/order/:slug', async (c) => {
       const offer = product.offers.find((o) => o.id === v.offerId);
       notifyOrder(page.workspace_id, {
         orderNumber: result.kind === 'sent' ? result.receipt.orderNumber : undefined, queued: result.kind === 'queued',
-        product: product.name, offer: offer?.name, total: result.kind === 'sent' ? orderValue(result.receipt) : offer?.price, currency: result.kind === 'sent' ? (result.receipt as any).currency ?? product.currency : product.currency,
+        product: product.name, offer: offer?.name, quantity: offer ? offer.quantity + (offer.freeQuantity ?? 0) : undefined, at: Date.now(), total: result.kind === 'sent' ? orderValue(result.receipt) : offer?.price, currency: result.kind === 'sent' ? (result.receipt as any).currency ?? product.currency : product.currency,
         name: v.full_name, phone: v.phone, city: v.city, address: v.address, notes: v.notes || undefined, page: page.name,
         source: attribution.utm_source, campaign: attribution.utm_campaign ?? attribution.c, country: vd.country, device: vd.device, app: vd.app,
       });

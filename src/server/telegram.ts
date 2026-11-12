@@ -25,22 +25,33 @@ export function settingsOf(ws: string): Row | undefined { return get('SELECT * F
 export function tokenOf(row: Row | undefined): string { try { return row?.token_enc ? decrypt(row.token_enc) : ''; } catch { return ''; } }
 
 export interface OrderNote {
-  orderNumber?: string; queued?: boolean; product: string; offer?: string; total?: number; currency?: string;
+  orderNumber?: string; queued?: boolean; at?: number; product: string; offer?: string; total?: number; currency?: string; quantity?: number;
   name: string; phone: string; city: string; address?: string; notes?: string; page: string; source?: string; campaign?: string; country?: string; device?: string; app?: string;
 }
 
+/** "2026-11-12 09:29:49" on the sellers' clock (Amman and Damascus share it). */
+export function orderTime(t = Date.now(), timeZone = process.env.ZP_TIMEZONE || 'Asia/Amman'): string {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
+    .formatToParts(t).map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
+}
+
+/** One line per fact, the way the team already reads orders: label, colon, value. */
 export function orderMessage(o: OrderNote, withCustomer: boolean): string {
-  const lines = [
-    `🛒 <b>طلب جديد</b>${o.orderNumber ? ` <code>${esc(o.orderNumber)}</code>` : ''}${o.queued ? '\n⏳ <i>بانتظار نظام الطلبات، رح يوصل لحاله</i>' : ''}`,
-    '',
-    `📦 <b>${esc(o.product)}</b>${o.offer ? `\n🏷 ${esc(o.offer)}` : ''}`,
-    o.total != null ? `💰 <b>${esc(o.total)} ${esc(o.currency ?? '')}</b>` : '',
-  ];
-  if (withCustomer) lines.push('', `👤 ${esc(o.name)}`, `📞 <code>${esc(o.phone)}</code>`, `📍 ${esc(o.city)}${o.address ? ` - ${esc(o.address)}` : ''}`, o.notes ? `📝 ${esc(o.notes)}` : '');
-  else lines.push('', `📍 ${esc(o.city)}`);
-  const from = [o.source && `المصدر: ${esc(o.source)}`, o.campaign && `الحملة: ${esc(o.campaign)}`, [o.country, o.device, o.app].filter(Boolean).map(esc).join(' · ')].filter(Boolean);
-  lines.push('', `📄 ${esc(o.page)}`, ...from.map((x) => `<i>${x}</i>`));
-  return lines.filter((l, i, a) => l !== '' || (i > 0 && a[i - 1] !== '')).join('\n').trim();
+  const num = (n: number) => String(Math.round(n * 100) / 100);
+  const line = (label: string, value: unknown) => (value === undefined || value === null || value === '' ? '' : `${label}: ${esc(value)}`);
+  const address = [o.city, o.address].filter(Boolean).join(' - ');
+  return [
+    o.queued ? 'رقم الطلب: بانتظار نظام الطلبات' : line('رقم الطلب', o.orderNumber),
+    line('تاريخ الطلب', orderTime(o.at)),
+    ...(withCustomer
+      ? [line('إسم العميل', o.name), line('رقم الهاتف', o.phone), line('عنوان العميل', address), line('ملاحظات', o.notes)]
+      : [line('المدينة', o.city)]),
+    line('إسم المنتج', o.product),
+    line('إسم العرض', o.offer),
+    o.total != null ? line('السعر', num(o.total)) : '',
+    line('الكمية', o.quantity),
+  ].filter(Boolean).join('\n');
 }
 
 /** Called once per order that reached (or is queued for) the OMS. Never throws into the order path. */

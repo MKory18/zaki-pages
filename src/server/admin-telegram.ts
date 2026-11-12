@@ -127,9 +127,9 @@ adminApp.post('/telegram/test', need, async (c) => {
   const ws = c.get('user').workspace_id;
   const t = settingsOf(ws);
   if (!t?.token_enc || !t.chat_id) return c.json({ error: 'اربط البوت واختار المجموعة أول' }, 400);
-  const sample = orderMessage({ orderNumber: 'TEST-0001', product: 'منتج تجريبي', offer: 'قطعتين', total: 25, currency: 'JOD', name: 'زبون تجريبي', phone: '0790000000', city: 'عمّان', address: 'الشارع الرئيسي', page: 'صفحة تجريبية', source: 'facebook', device: 'mobile' }, !!t.customer);
+  const sample = orderMessage({ orderNumber: 'TEST-0001', product: 'منتج تجريبي', offer: 'قطعتين: 25 + توصيل مجاني', total: 25, currency: 'JOD', quantity: 2, name: 'زبون تجريبي', phone: '0790000000', city: 'عمّان', address: 'الشارع الرئيسي', page: 'صفحة تجريبية' }, !!t.customer);
   let r: TgResult<unknown>;
-  try { r = await send(t, `🧪 <b>رسالة تجربة من Zaki pages</b>\n\n${sample}`); } catch { return c.json({ error: 'ما قدرنا نوصل لتيليجرام' }, 502); }
+  try { r = await send(t, `🧪 رسالة تجربة من Zaki pages\n\n${sample}`); } catch { return c.json({ error: 'ما قدرنا نوصل لتيليجرام' }, 502); }
   if (!r.ok) return c.json({ error: `تيليجرام رفض الرسالة: ${why(r)}` }, 400);
   return c.json({ ok: true });
 });
