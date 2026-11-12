@@ -104,8 +104,22 @@ const pageOf = (c: Context<Env>): Row | undefined => get('SELECT * FROM pages WH
 
 function summary(p: Row) {
   const s = get(`SELECT COALESCE(SUM(views),0) v, COALESCE(SUM(orders),0) o, COALESCE(SUM(revenue),0) r FROM stats_daily WHERE page_id=? AND day>=date('now','-6 day')`, p.id)!;
-  const design = JSON.parse(p.draft).theme?.design ?? '';
-  return { id: p.id, slug: p.slug, name: p.name, productId: p.product_id, status: p.status, publishAt: p.publish_at, publishedAt: p.published_at, updatedAt: p.updated_at, hasUnpublished: p.status === 'published' && p.live !== p.draft, design, views7: s.v, orders7: s.o, revenue7: s.r };
+  const draft = JSON.parse(p.draft);
+  const design = draft.theme?.design ?? '';
+  return {
+    id: p.id, slug: p.slug, name: p.name, productId: p.product_id, status: p.status, publishAt: p.publish_at, publishedAt: p.published_at, updatedAt: p.updated_at,
+    hasUnpublished: p.status === 'published' && p.live !== p.draft, design, designName: designById(design)?.name ?? '', accent: draft.theme?.accent ?? '#0f766e',
+    thumb: thumbOf(p.live || p.draft), views7: s.v, orders7: s.o, revenue7: s.r,
+  };
+}
+
+/** The page's first picture, as its phone-size copy when one exists: what the page cards show. */
+function thumbOf(json: string): string {
+  const m = /"((?:\/m\/[\w-]+\.(?:webp|png|jpe?g|gif))|(?:https:\/\/[^"\s]+?\.(?:webp|png|jpe?g)(?:\?[^"\s]*)?))"/i.exec(json ?? '');
+  if (!m) return '';
+  const src = m[1].replace(/\\u0026/g, '&');
+  const r = get(`SELECT url480 FROM image_cache WHERE src=? AND status='done'`, src);
+  return r?.url480 || src;
 }
 
 adminApp.get('/pages', (c) => c.json({ pages: all('SELECT * FROM pages WHERE workspace_id=? ORDER BY updated_at DESC', c.get('user').workspace_id).map(summary) }));
@@ -677,8 +691,8 @@ adminApp.patch('/leads/:id', async (c) => {
 // ── orders as this system saw them, with the ad parameters saved beside each one ──
 adminApp.get('/orders', (c) => {
   const ws = c.get('user').workspace_id;
-  const orders = all(`SELECT o.id,o.order_number,o.status,o.oms_state,o.total,o.currency,o.attribution,o.created_at,p.name page FROM orders o JOIN pages p ON p.id=o.page_id WHERE o.workspace_id=? ORDER BY o.created_at DESC LIMIT 200`, ws)
-    .map((o) => ({ ...o, attribution: JSON.parse(o.attribution ?? '{}') }));
+  const orders = all(`SELECT o.id,o.order_number,o.status,o.oms_state,o.total,o.currency,o.country,o.variant,o.attempts,o.last_error,o.visitor,o.attribution,o.created_at,o.page_id,p.name page,p.slug FROM orders o JOIN pages p ON p.id=o.page_id WHERE o.workspace_id=? ORDER BY o.created_at DESC LIMIT 500`, ws)
+    .map((o) => ({ ...o, attribution: JSON.parse(o.attribution ?? '{}'), visitor: JSON.parse(o.visitor ?? '{}') }));
   const held = all(`SELECT h.*, p.name page FROM held_orders h JOIN pages p ON p.id=h.page_id WHERE h.workspace_id=? ORDER BY h.created_at DESC LIMIT 200`, ws).map((h) => {
     const i = JSON.parse(decrypt(h.payload));
     return { id: h.id, kind: h.kind, page: h.page, name: i.full_name, phone: i.phone, city: i.city, offerId: i.offerId, at: h.created_at };

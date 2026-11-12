@@ -530,3 +530,16 @@ test('my account: the look and the name are kept on the account; junk is dropped
   assert.deepEqual((await j(await admin('/me'))).prefs, {});
   assert.equal((await admin('/me/password', { method: 'PUT', body: JSON.stringify({ current: 'wrong', next: 'whatever-123' }) })).status, 400);
 });
+
+test('page cards carry a picture, colour and design name; an order remembers the visitor device', async () => {
+  const pages = (await j(await admin('/pages'))).pages;
+  const p = pages.find((x: any) => x.id === pageId);
+  assert.match(p.accent, /^#[0-9a-f]{6}$/i);
+  assert.equal(typeof p.thumb, 'string');
+  assert.equal(typeof p.designName, 'string');
+  const orders = (await j(await admin('/orders'))).orders;
+  const withVisitor = orders.find((o: any) => o.visitor?.device);
+  assert.ok(withVisitor, 'an order placed after the change keeps its device');
+  assert.equal(withVisitor.visitor.device, 'mobile');
+  assert.ok(!('payload' in withVisitor), 'no customer data in the list');
+});

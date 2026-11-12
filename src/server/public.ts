@@ -265,7 +265,11 @@ publicApp.post('/lp-api/order/:slug', async (c) => {
     match: { phone: v.phone, city: v.city, country: product.country, ip, ua, name: v.full_name, fbp: attribution.fbp, fbc: attribution.fbc, ttclid: attribution.ttclid, ttp: attribution.ttp, sccid: attribution.sccid, scid: attribution.scid, ga: attribution.ga },
     source: attribution.utm_source ?? '',
   });
-  if (result.kind === 'sent' || result.kind === 'queued') bumpDims(page.id, visitorDims(ip, ua), 'orders', result.kind === 'sent' ? orderValue(result.receipt) : 0);
+  if (result.kind === 'sent' || result.kind === 'queued') {
+    const vd = visitorDims(ip, ua);
+    bumpDims(page.id, vd, 'orders', result.kind === 'sent' ? orderValue(result.receipt) : 0);
+    run('UPDATE orders SET visitor=? WHERE idem=? AND visitor IS NULL', JSON.stringify(vd), `lp:${page.id}:${idem}`);
+  }
   // It became an order, so nobody should chase it as abandoned.
   if (result.kind === 'sent' || result.kind === 'queued' || result.kind === 'held') run('DELETE FROM leads WHERE page_id=? AND (session_key=? OR phone_hash=?)', page.id, idem, sha256(matchPhone));
   if (result.kind === 'sent' || result.kind === 'held') return c.json(result.receipt);

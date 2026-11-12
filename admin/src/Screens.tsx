@@ -1,47 +1,38 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Copy, ExternalLink, Files, Globe, Plus, Trash2 } from 'lucide-react';
-import { api, fmt, navigate, when } from './api.ts';
+import { Check, Files, Globe, Plus, Trash2 } from 'lucide-react';
+import { api, fmt, navigate } from './api.ts';
+import { PagesView, type PageRow } from './PagesView.tsx';
 import { Field, ImageInput, Toggle } from './Fields.tsx';
 import { STRUCTURES } from '../../src/shared/structures.ts';
 import { DESIGNS } from '../../src/shared/designs.ts';
 import type { OmsProduct } from '../../src/shared/oms-types.ts';
 
 export function Pages() {
-  const [pages, setPages] = useState<any[] | null>(null);
-  const [wizard, setWizard] = useState(false);
+  const [pages, setPages] = useState<PageRow[] | null>(null);
+  // false: closed; '': open on the product step; an id: open with that product already chosen.
+  const [wizard, setWizard] = useState<string | false>(false);
   const load = () => api('/pages').then((r) => setPages(r.pages));
   useEffect(() => { load(); }, []);
-  const STATUS: Record<string, string> = { draft: 'مسودة', published: 'منشورة', paused: 'موقوفة' };
-  return <div className="screen">
-    <header className="screen-h"><div><h1>صفحات الهبوط</h1><p>كل صفحة مربوطة بمنتج في نظام الطلبات.</p></div><button type="button" className="btn primary" onClick={() => setWizard(true)}><Plus size={16} /> صفحة جديدة</button></header>
-    {pages === null ? <div className="spinner" /> : pages.length === 0 ? <div className="empty"><h3>ما في صفحات بعد</h3><p>اختر منتجًا وبنية إقناع وتصميمًا، وخلال دقيقة بتكون صفحتك جاهزة للتعديل.</p><button type="button" className="btn primary" onClick={() => setWizard(true)}>أنشئ أول صفحة</button></div> :
-      <div className="table-wrap"><table className="tbl"><thead><tr><th>الصفحة</th><th>الحالة</th><th className="num">زيارات 7 أيام</th><th className="num">طلبات 7 أيام</th><th className="num">تحويل</th><th>آخر تعديل</th><th /></tr></thead>
-        <tbody>{pages.map((p) => <tr key={p.id}>
-          <td><button type="button" className="tbl-link" onClick={() => navigate(`/edit/${p.id}`)}><b>{p.name}</b><small dir="ltr">/lp/{p.slug}</small></button></td>
-          <td><span className={`pill ${p.status}`}>{p.hasUnpublished ? 'تعديلات غير منشورة' : p.publishAt ? 'مجدولة' : STATUS[p.status]}</span></td>
-          <td className="num">{fmt(p.views7)}</td><td className="num">{fmt(p.orders7)}</td><td className="num">{p.views7 ? `${fmt((p.orders7 / p.views7) * 100)}%` : '—'}</td>
-          <td className="muted">{when(p.updatedAt)}</td>
-          <td className="acts">
-            {p.status === 'published' && <a className="icon-btn" href={`/lp/${p.slug}`} target="_blank" rel="noreferrer" aria-label="فتح الصفحة"><ExternalLink size={15} /></a>}
-            <button type="button" className="icon-btn" aria-label="نسخ الصفحة" onClick={async () => { await api(`/pages/${p.id}/duplicate`, 'POST'); load(); }}><Copy size={15} /></button>
-            {p.status !== 'published' && <button type="button" className="icon-btn" aria-label="حذف الصفحة" onClick={async () => { if (confirm(`حذف «${p.name}» نهائيًا؟`)) { await api(`/pages/${p.id}`, 'DELETE'); load(); } }}><Trash2 size={15} /></button>}
-          </td></tr>)}</tbody></table></div>}
-    {wizard && <Wizard onClose={() => setWizard(false)} />}
+  return <div className="screen pages-screen">
+    <header className="screen-h"><div><h1>صفحات الهبوط</h1><p>اسحب بين منتجاتك، وتحت كل منتج صفحاته. أو بدّل لكل الصفحات كشبكة أو قائمة.</p></div><button type="button" className="btn primary" onClick={() => setWizard('')}><Plus size={16} /> صفحة جديدة</button></header>
+    {pages === null ? <div className="spinner" /> : pages.length === 0 ? <div className="empty"><h3>ما في صفحات بعد</h3><p>اختر منتجًا وبنية إقناع وتصميمًا، وخلال دقيقة بتكون صفحتك جاهزة للتعديل.</p><button type="button" className="btn primary" onClick={() => setWizard('')}>أنشئ أول صفحة</button></div> :
+      <PagesView pages={pages} reload={load} onNew={(id) => setWizard(id ?? '')} />}
+    {wizard !== false && <Wizard productId={wizard} onClose={() => setWizard(false)} />}
   </div>;
 }
 
-function Wizard({ onClose }: { onClose: () => void }) {
-  const [step, setStep] = useState(0);
+function Wizard({ onClose, productId: preset = '' }: { onClose: () => void; productId?: string }) {
+  const [step, setStep] = useState(preset ? 1 : 0);
   const [products, setProducts] = useState<OmsProduct[] | null>(null);
   const [omsErr, setOmsErr] = useState('');
-  const [productId, setProductId] = useState('');
+  const [productId, setProductId] = useState(preset);
   const [structure, setStructure] = useState(STRUCTURES[0].id);
   const [design, setDesign] = useState(DESIGNS[0].id);
   const [cat, setCat] = useState('');
   const [name, setName] = useState('');
   const [err, setErr] = useState('');
   const [query, setQuery] = useState('');
-  useEffect(() => { api('/products').then((r) => setProducts(r.products)).catch((e) => setOmsErr(e.message)); }, []);
+  useEffect(() => { api('/products').then((r) => { setProducts(r.products); const p = r.products.find((x: OmsProduct) => x.id === preset); if (p) setName(p.name); }).catch((e) => setOmsErr(e.message)); }, []);
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     return (products ?? []).filter((p) => !q || `${p.name} ${p.sku} ${p.storeName}`.toLowerCase().includes(q));

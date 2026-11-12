@@ -8,9 +8,11 @@ import { Domains, Pages, Pixels, Settings } from './Screens.tsx';
 import { Analytics } from './Analytics.tsx';
 import { Account, ROLE_NAME, Team } from './People.tsx';
 import { applyLook, bootLook, normalizeLook, type Look } from './look.ts';
-import { CustomCode, Leads, MediaLibrary, Orders } from './Ops.tsx';
+import { CustomCode, Leads, MediaLibrary } from './Ops.tsx';
+import { Orders } from './OrdersView.tsx';
 import { Home, Notifications, type HomeData } from './Home.tsx';
 import './styles.css';
+import logo from './brand/logo.webp';
 
 bootLook();
 const path = () => location.pathname.replace(/^\/admin/, '') || '/';
@@ -19,7 +21,7 @@ function Login({ onDone }: { onDone: (u: any) => void }) {
   const [email, setEmail] = useState(''); const [password, setPassword] = useState('');
   const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
   return <div className="login"><form onSubmit={async (e) => { e.preventDefault(); setBusy(true); setErr(''); try { onDone(await api('/login', 'POST', { email, password })); } catch (x) { setErr((x as Error).message); setBusy(false); } }}>
-    <div className="logo">ز</div><h1>زكي صفحات</h1><p>صفحات هبوط مربوطة بنظام طلباتك</p>
+    <img className="brand-logo" src={logo} alt="" width={96} height={96} /><h1>زكي صفحات</h1><p>صفحات هبوط مربوطة بنظام طلباتك</p>
     <label>البريد<input dir="ltr" type="email" autoComplete="username" autoFocus value={email} onChange={(e) => setEmail(e.target.value)} required /></label>
     <label>كلمة المرور<input dir="ltr" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required /></label>
     {err && <p className="err-text">{err}</p>}
@@ -65,7 +67,7 @@ function App() {
   const badge = (b: Badge) => (b && home ? home.counts[b] : 0);
   return <div className="app">
     <header className="topbar">
-      <div className="tb-brand">{home?.logo ? <img src={home.logo} alt="" /> : <span className="logo sm">ز</span>}<b>{home?.store ?? 'زكي صفحات'}</b></div>
+      <div className="tb-brand"><img className="tb-logo" src={logo} alt="" width={34} height={34} /><b>{home?.store ?? 'زكي صفحات'}</b></div>
       <div className="tb-stats">
         <div><small>طلبات اليوم</small><b>{fmt(home?.today.orders ?? 0)}</b></div>
         <div><small>قيمة طلبات اليوم</small><b dir="ltr">{fmt(Math.round((home?.today.revenue ?? 0) * 100) / 100)}</b></div>

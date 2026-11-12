@@ -73,12 +73,14 @@ export function Home({ data, reload }: { data: HomeData | null; reload: () => vo
 interface Note { id: string; kind: 'order' | 'queued' | 'failed' | 'lead' | 'held'; title: string; sub: string; at: number; link: string; unread: boolean }
 const ICONS = { order: PackageCheck, queued: Timer, failed: TriangleAlert, lead: PhoneMissed, held: ShieldAlert } as const;
 
+/** "قبل دقيقة"، "قبل ساعتين"، "قبل 5 أيام": Arabic counts, one and two have their own words. */
+const count = (n: number, one: string, two: string, few: string, many: string) => (n === 1 ? one : n === 2 ? two : n <= 10 ? `${n} ${few}` : `${n} ${many}`);
 export function ago(t: number): string {
   const s = Math.max(1, Math.round((Date.now() - t) / 1000));
   if (s < 60) return 'هلأ';
-  const m = Math.round(s / 60); if (m < 60) return `قبل ${m} ${m <= 10 ? 'دقائق' : 'دقيقة'}`;
-  const h = Math.round(m / 60); if (h < 24) return `قبل ${h} ${h <= 10 ? 'ساعات' : 'ساعة'}`;
-  const d = Math.round(h / 24); return `قبل ${d} ${d <= 10 ? 'أيام' : 'يوم'}`;
+  const m = Math.round(s / 60); if (m < 60) return `قبل ${count(m, 'دقيقة', 'دقيقتين', 'دقائق', 'دقيقة')}`;
+  const h = Math.round(m / 60); if (h < 24) return `قبل ${count(h, 'ساعة', 'ساعتين', 'ساعات', 'ساعة')}`;
+  const d = Math.round(h / 24); return `قبل ${count(d, 'يوم', 'يومين', 'أيام', 'يوم')}`;
 }
 
 export function Notifications({ onClose, onRead }: { onClose: () => void; onRead: () => void }) {

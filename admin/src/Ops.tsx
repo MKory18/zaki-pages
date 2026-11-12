@@ -1,35 +1,9 @@
 import { useEffect, useState } from 'react';
-import { MessageCircle, Phone, RotateCcw, Send, Trash2, Upload } from 'lucide-react';
+import { MessageCircle, Phone, RotateCcw, Trash2, Upload } from 'lucide-react';
 import { api, fmt, upload, when } from './api.ts';
 import { Field } from './Fields.tsx';
 
-const STATUS: Record<string, string> = { sent: 'وصل', queued: 'بالطابور', sending: 'قيد الإرسال', dead: 'فشل نهائيًا', rejected: 'مرفوض' };
 const kb = (n: number) => `${Math.round(n / 1024)}KB`;
-
-export function Orders() {
-  const [data, setData] = useState<{ orders: any[]; held: any[] } | null>(null);
-  const [err, setErr] = useState('');
-  const load = () => api('/orders').then(setData);
-  useEffect(() => { load(); }, []);
-  const act = async (fn: () => Promise<unknown>) => { setErr(''); try { await fn(); await load(); } catch (e) { setErr((e as Error).message); } };
-  if (!data) return <div className="spinner" />;
-  return <div className="screen">
-    <header className="screen-h"><div><h1>الطلبات</h1><p>كل طلب مرّ من الصفحات، ومعه مصدره الإعلاني. المال والحالة النهائية في نظام الطلبات.</p></div></header>
-    {err && <p className="err-text">{err}</p>}
-    {data.held.length > 0 && <section className="card"><h3>طلبات محجوزة</h3><p className="hint">ما وصلت لفريق التأكيد. المكرر يوصل إذا ضغطت إرسال، والتجريبي يبقى هنا.</p>
-      <table className="tbl"><thead><tr><th>النوع</th><th>الزبون</th><th>الصفحة</th><th>الوقت</th><th /></tr></thead><tbody>{data.held.map((h) => <tr key={h.id}>
-        <td><span className="pill draft">{h.kind === 'test' ? 'تجريبي' : 'مكرر'}</span></td>
-        <td>{h.name}<small dir="ltr" className="mono">{h.phone}</small></td><td>{h.page}</td><td>{when(h.at)}</td>
-        <td className="acts">{h.kind === 'duplicate' && <button type="button" className="btn ghost small" onClick={() => act(() => api(`/held/${h.id}/release`, 'POST'))}><Send size={14} /> أرسل للتأكيد</button>}<button type="button" className="icon-btn" aria-label="حذف الطلب المحجوز" onClick={() => act(() => api(`/held/${h.id}`, 'DELETE'))}><Trash2 size={15} /></button></td>
-      </tr>)}</tbody></table></section>}
-    <section className="card"><h3>آخر الطلبات</h3>{data.orders.length === 0 ? <p className="hint">ما في طلبات بعد.</p> :
-      <table className="tbl"><thead><tr><th>الرقم</th><th>الصفحة</th><th>القيمة</th><th>الحالة</th><th>المصدر</th><th>الحملة</th><th>معرّف الإعلان</th><th>الوقت</th></tr></thead><tbody>{data.orders.map((o) => <tr key={o.id}>
-        <td dir="ltr" className="mono">{o.order_number ?? '—'}</td><td>{o.page}</td><td>{o.total != null ? `${fmt(o.total)} ${o.currency ?? ''}` : '—'}</td><td>{STATUS[o.status] ?? o.status}</td>
-        <td>{o.attribution.utm_source ?? 'مباشر'}</td><td>{o.attribution.utm_campaign ?? o.attribution.c ?? '—'}</td>
-        <td>{['fbclid', 'fbp', 'fbc', 'ttclid', 'sccid', 'gclid'].filter((k) => o.attribution[k]).map((k) => <span className="pill" key={k} dir="ltr" title={o.attribution[k]}>{k}</span>)}</td><td>{when(o.created_at)}</td>
-      </tr>)}</tbody></table>}</section>
-  </div>;
-}
 
 export function Leads() {
   const [list, setList] = useState<any[] | null>(null);
