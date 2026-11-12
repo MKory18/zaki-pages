@@ -15,6 +15,7 @@ export function TelegramCard() {
   const [token, setToken] = useState('');
   const [chats, setChats] = useState<Chat[] | null>(null);
   const [manual, setManual] = useState(false);
+  const [link, setLink] = useState('');
   const [form, setForm] = useState({ chatId: '', chatTitle: '', threadId: '', threadName: '' });
   const [busy, setBusy] = useState(''); const [msg, setMsg] = useState(''); const [err, setErr] = useState('');
   const load = () => api<Tg>('/telegram').then((r) => { setT(r); setForm({ chatId: r.chatId, chatTitle: r.chatTitle, threadId: r.threadId ? String(r.threadId) : '', threadName: r.threadName }); });
@@ -41,9 +42,12 @@ export function TelegramCard() {
       </li>
       <li className={t.chatId ? 'done' : ''}>
         <b>ضيف البوت للمجموعة واختار التوبك</b>
-        <small>ضيف البوت للمجموعة وخلّيه مشرف، وبعدين اكتب أي رسالة بالتوبك اللي بدك الطلبات توصل عليه، وارجع اكبس «جيب المجموعات».</small>
+        <small>ضيف البوت للمجموعة وخلّيه مشرف. بعدين بالتوبك اللي بدك الطلبات توصل عليه، اكبس على أي رسالة (أو كليك يمين) واختار «نسخ رابط الرسالة»، والصقه هون.</small>
+        <div className="row"><input dir="ltr" placeholder="https://t.me/c/1234567890/12/345" value={link} onChange={(e) => setLink(e.target.value)} aria-label="رابط رسالة من التوبك" />
+          <button type="button" className="btn primary" disabled={!t.connected || !link.trim() || !!busy} onClick={() => run('link', async () => { setT(await api('/telegram/link', 'POST', { link })); setLink(''); }, 'المجموعة والتوبك انحفظوا')}>{busy === 'link' ? '…' : 'احفظ'}</button></div>
+        <small className="muted">أو خلّينا نلاقيها لحالنا: اكتب رسالة بالتوبك وبعدين اكبس «جيب المجموعات».</small>
         <div className="row wrap">
-          <button type="button" className="btn ghost" disabled={!t.connected || !!busy} onClick={() => run('discover', async () => { const r = await api('/telegram/discover', 'POST'); setChats(r.chats); if (!r.chats.length) setErr('البوت ما شاف ولا مجموعة لسا. تأكد إنك ضفته وكتبت رسالة بعدها.'); })}><RefreshCw size={15} /> {busy === 'discover' ? 'عم دوّر…' : 'جيب المجموعات'}</button>
+          <button type="button" className="btn ghost" disabled={!t.connected || !!busy} onClick={() => run('discover', async () => { const r = await api('/telegram/discover', 'POST'); setChats(r.chats); if (!r.chats.length) setErr(r.privateOnly ? 'البوت شاف رسائل خاصة بس، ولا رسالة من مجموعة. خلّيه مشرف بالمجموعة واكتب رسالة جديدة، أو الصق رابط رسالة فوق.' : 'البوت ما شاف ولا رسالة من مجموعة. تيليجرام ما بيوصّل للبوت رسائل المجموعة إلا إذا كان مشرف، والأسهل تلصق رابط رسالة من التوبك فوق.'); })}><RefreshCw size={15} /> {busy === 'discover' ? 'عم دوّر…' : 'جيب المجموعات'}</button>
           <button type="button" className="link-btn" onClick={() => setManual(!manual)}>{manual ? 'اختار من القائمة' : 'بدخل الأرقام بإيدي'}</button>
         </div>
         {!manual && chats && chats.length > 0 && <div className="tg-pick">

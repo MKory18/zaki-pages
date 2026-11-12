@@ -83,7 +83,44 @@ adminApp.post('/telegram/discover', need, async (c) => {
     }
     chats.set(k, entry);
   }
-  return c.json({ chats: [...chats.values()].map((x) => ({ ...x, threads: [...x.threads].map(([id, name]) => ({ id, name })) })) });
+  // What the bot did see, so an empty list can say why.
+  const privateOnly = r.result.length > 0 && chats.size === 0;
+  return c.json({ chats: [...chats.values()].map((x) => ({ ...x, threads: [...x.threads].map(([id, name]) => ({ id, name })) })), seen: r.result.length, privateOnly });
+});
+
+/**
+ * The sure way: a link to any message in the topic ("Copy message link" in Telegram).
+ * t.me/c/<id>/<topic>/<message> in a private group, t.me/<name>/<topic>/<message> in a public one; without the topic part, the whole group.
+ */
+export function parseMessageLink(raw: string): { chatId: string; threadId: number | null } | null {
+  const m = /^(?:https?:\/\/)?(?:t\.me|telegram\.me)\/(?:(c)\/(\d{5,20})|([A-Za-z]\w{3,40}))\/(\d+)(?:\/(\d+))?\/?(?:\?.*)?$/.exec(raw.trim());
+  if (!m) return null;
+  const chatId = m[1] ? `-100${m[2]}` : `@${m[3]}`;
+  // Two numbers: topic then message. One number: only the message, in the group's general chat.
+  const threadId = m[5] ? Number(m[4]) : null;
+  return { chatId, threadId };
+}
+
+adminApp.post('/telegram/link', need, async (c) => {
+  const u = c.get('user'), ws = u.workspace_id;
+  const t = settingsOf(ws), token = tokenOf(t);
+  if (!token) return c.json({ error: 'احفظ توكن البوت أول' }, 400);
+  const b = await c.req.json().catch(() => ({})) as { link?: string };
+  const parsed = parseMessageLink(String(b.link ?? ''));
+  if (!parsed) return c.json({ error: 'هاد مش رابط رسالة. بتيليجرام اكبس على رسالة بالتوبك واختار «نسخ رابط الرسالة»' }, 400);
+  let chat: TgResult<{ id: number; title?: string; is_forum?: boolean; type: string }>;
+  try { chat = await call(token, 'getChat', { chat_id: parsed.chatId }); } catch { return c.json({ error: 'ما قدرنا نوصل لتيليجرام' }, 502); }
+  if (!chat.ok) return c.json({ error: 'البوت مش شايف هالمجموعة. ضيفه للمجموعة أول (ويفضّل مشرف)، وبعدين جرّب مرة تانية' }, 400);
+  const botId = token.split(':')[0];
+  const member = await call<{ status: string }>(token, 'getChatMember', { chat_id: chat.result.id, user_id: Number(botId) }).catch(() => null);
+  if (member?.ok && ['left', 'kicked'].includes(member.result.status)) return c.json({ error: 'البوت مش عضو بالمجموعة. ضيفه وجرّب مرة تانية' }, 400);
+  if (member?.ok && member.result.status === 'restricted') return c.json({ error: 'البوت ممنوع يكتب بالمجموعة. فك عنه القيود أو خلّيه مشرف' }, 400);
+  const threadId = chat.result.is_forum ? parsed.threadId : null;
+  run(`INSERT INTO telegram(workspace_id,token_enc,bot,chat_id,chat_title,thread_id,thread_name,enabled,customer,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(workspace_id) DO UPDATE SET chat_id=excluded.chat_id, chat_title=excluded.chat_title, thread_id=excluded.thread_id, thread_name=excluded.thread_name, updated_at=excluded.updated_at`,
+    ws, t!.token_enc, t!.bot, String(chat.result.id), String(chat.result.title ?? '').slice(0, 120), threadId, threadId ? `توبك ${threadId}` : '', t!.enabled, t!.customer, Date.now());
+  audit(ws, u.email, 'telegram.update', undefined, { chatId: String(chat.result.id), threadId, via: 'link' });
+  return c.json(view(ws));
 });
 
 adminApp.post('/telegram/test', need, async (c) => {

@@ -42,7 +42,11 @@ before(async () => {
     const tg = /^\/tg\/bot([^/]+)\/(\w+)$/.exec(req.url!);
     if (tg) {
       if (tg[1] !== TG_TOKEN) { res.end(JSON.stringify({ ok: false, error_code: 401, description: 'Unauthorized' })); return; }
+      const body = JSON.parse(b || '{}');
+      if (tg[2] === 'getChat' && String(body.chat_id) !== '-1009876543210') { res.end(JSON.stringify({ ok: false, error_code: 400, description: 'Bad Request: chat not found' })); return; }
       const result = tg[2] === 'getMe' ? { username: 'zaki_orders_bot' }
+        : tg[2] === 'getChat' ? { id: -1009876543210, title: 'طلبات المتجر', type: 'supergroup', is_forum: true }
+        : tg[2] === 'getChatMember' ? { status: 'administrator' }
         : tg[2] === 'getUpdates' ? [{ update_id: 1, message: { chat: { id: -1009876543210, title: 'طلبات المتجر', type: 'supergroup', is_forum: true }, message_thread_id: 7, is_topic_message: true, reply_to_message: { forum_topic_created: { name: 'طلبات جديدة' } }, text: 'hi' } }]
         : true;
       res.end(JSON.stringify({ ok: true, result }));
@@ -622,4 +626,22 @@ test('header leaderboard: top pages today and this week, best sellers first, at 
   }
   assert.ok(h.top.week.length >= h.top.today.length);
   assert.ok(h.top.week.some((p: any) => p.id === pageId), 'the page that took orders in the tests is on the board');
+});
+
+test('telegram: a pasted message link picks the group and the topic', async () => {
+  const put = (body: object) => admin('/telegram', { method: 'PUT', body: JSON.stringify(body) });
+  const link = (l: string) => admin('/telegram/link', { method: 'POST', body: JSON.stringify({ link: l }) });
+  assert.equal((await put({ token: TG_TOKEN })).status, 200);
+  assert.equal((await link('https://example.com/c/9876543210/7/55')).status, 400, 'not a Telegram link');
+  assert.equal((await link('https://t.me/c/1111111111/7/55')).status, 400, 'a group the bot is not in');
+  const r = await j(await link('https://t.me/c/9876543210/7/55'));
+  assert.equal(r.chatId, '-1009876543210');
+  assert.equal(r.threadId, 7);
+  assert.equal(r.chatTitle, 'طلبات المتجر');
+  const general = await j(await link('t.me/c/9876543210/55'));
+  assert.equal(general.threadId, null, 'one number is a message in the general chat');
+  const discovered = await j(await admin('/telegram/discover', { method: 'POST' }));
+  assert.equal(discovered.seen, 1);
+  assert.equal(discovered.privateOnly, false);
+  await admin('/telegram', { method: 'DELETE' });
 });
