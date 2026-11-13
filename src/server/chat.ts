@@ -8,7 +8,8 @@ import { all, audit, get, run, uid, type Row } from './db.ts';
 import { hmac, safeEqual, sha256 } from './secrets.ts';
 import { oms, OmsRejected } from './oms.ts';
 import { esc, notifyText } from './telegram.ts';
-import { SYSTEM_PROMPT, TOOLS } from './chat-prompt.ts';
+import { TOOLS } from './chat-prompt.ts';
+import { doorFor, profileOf, SandboxRefused, sandboxOrder, systemPromptFor, welcomeOf } from './assistant.ts';
 import { explicitCancel, explicitYes, mentionsAmount, said, splitQuick } from './chat-words.ts';
 import type { ChatOrder } from '../shared/oms-types.ts';
 import type { PageContent } from '../shared/sections.ts';
@@ -25,16 +26,16 @@ export const MAX_USER_MSGS = 40;
 export const MAX_LEN = 1000;
 const MAX_ROUNDS = 6;
 
-export const WELCOME = 'أهلاً وسهلاً فيك ❤️ يعطيك العافية! أنا سارة من فريق خدمة العملاء. وصلني طلبك وحابة أتأكد معك من التفاصيل حتى نجهزه إلك بأسرع وقت. خلينا نراجع الطلب سوا؟';
-export const WELCOME_QUICK = ['يلا نراجع الطلب', 'عندي سؤال عن المنتج', 'بدي أحكي مع موظف'];
 const BLANK = 'عذرًا، ما وصلني الرد منيح. فيك تعيد رسالتك؟ وإذا بتحب بحوّلك لحدا من الفريق.';
 const SYSTEM_NOTE = '(رسالة من النظام)';
 
 /** Bound to the session id with the server key: re-issued to the same browser on a repeated order press, never stored. */
 export const chatToken = (id: string) => hmac(config.appKey, `chat:${id}`);
 
-export function chatEnabled(content: PageContent | null | undefined): boolean {
-  return !!config.aiKey && !!content?.sections.some((s) => s.type === 'form' && s.enabled && (s as { aiChat?: boolean }).aiChat);
+/** On where the page's form asks for it, or everywhere once the owner puts the assistant in charge of all pages. */
+export function chatEnabled(content: PageContent | null | undefined, workspaceId: string): boolean {
+  if (!config.aiKey) return false;
+  return profileOf(workspaceId).allPages || !!content?.sections.some((s) => s.type === 'form' && s.enabled && (s as { aiChat?: boolean }).aiChat);
 }
 
 // ── storage: every row is one message exactly as the model saw it ──
@@ -43,9 +44,9 @@ function addMsg(sessionId: string, api: LlmMessage, shown: string | null, quick:
     sessionId, api.role, JSON.stringify(api), shown, quick.length ? JSON.stringify(quick) : null, cid, Date.now()).lastInsertRowid);
 }
 /** The conversation for the model. Notes from the system go in as marked user text: not every server takes a late system message. */
-function history(sessionId: string): LlmMessage[] {
-  const out: LlmMessage[] = [{ role: 'system', content: SYSTEM_PROMPT }];
-  for (const r of all('SELECT api FROM chat_messages WHERE session_id=? ORDER BY id', sessionId)) {
+function history(s: Row): LlmMessage[] {
+  const out: LlmMessage[] = [{ role: 'system', content: systemPromptFor(profileOf(s.workspace_id)) }];
+  for (const r of all('SELECT api FROM chat_messages WHERE session_id=? ORDER BY id', s.id)) {
     let m = JSON.parse(r.api) as LlmMessage;
     if (m.role === 'system') m = { role: 'user', content: `${SYSTEM_NOTE} ${m.content}` };
     const prev = out.at(-1)!;
@@ -87,18 +88,38 @@ export async function openChat(page: Row, orderIdem: string): Promise<{ id: stri
     const again = get('SELECT id FROM chat_sessions WHERE order_number=?', o.order_number); // two presses at once
     return again ? { id: again.id, token: chatToken(again.id) } : null;
   }
-  addMsg(id, { role: 'user', content: `${SYSTEM_NOTE} الزبون أرسل الطلب رقم ${order.orderNumber} من صفحة «${page.name}» قبل لحظات، وانفتحت محادثة التأكيد تلقائيًا. انبعتت رسالة الترحيب.` }, null);
-  addMsg(id, { role: 'assistant', content: WELCOME }, WELCOME, WELCOME_QUICK);
-  setState(id, 'ACTIVE');
-  audit(page.workspace_id, 'سارة', 'chat.open', o.order_number);
+  greet(id, page.workspace_id, order.orderNumber, page.name);
+  audit(page.workspace_id, 'المساعد الذكي', 'chat.open', o.order_number);
   return { id, token: chatToken(id) };
+}
+
+function greet(id: string, workspaceId: string, orderNumber: string, pageName: string) {
+  const p = profileOf(workspaceId), welcome = welcomeOf(p);
+  addMsg(id, { role: 'user', content: `${SYSTEM_NOTE} الزبون أرسل الطلب رقم ${orderNumber} من صفحة «${pageName}» قبل لحظات، وانفتحت محادثة التأكيد تلقائيًا. انبعتت رسالة الترحيب.` }, null);
+  addMsg(id, { role: 'assistant', content: welcome }, welcome, p.quick);
+  setState(id, 'ACTIVE');
+}
+
+/** A practice conversation for the owner: a real product and real prices, and no order anywhere. */
+export async function openSandbox(workspaceId: string, productId: string): Promise<{ id: string }> {
+  const p = await oms.product(productId);
+  if (!p) throw new SandboxRefused(404, 'المنتج غير موجود بنظام الطلبات');
+  const regions = (await oms.geo(p.country))?.regions ?? [];
+  if (!regions.length) throw new SandboxRefused(409, 'ما في مناطق لبلد هالمنتج بنظام الطلبات');
+  const order = await sandboxOrder(p.id, '', regions[0].name, 'عنوان تجريبي، شارع رئيسي 1');
+  const id = uid(), now = Date.now();
+  run(`DELETE FROM chat_sessions WHERE sandbox=1 AND created_at<?`, now - CHAT_TTL);
+  run(`INSERT INTO chat_sessions(id,workspace_id,page_id,order_id,order_number,state,order_json,created_at,updated_at,expires_at,sandbox) VALUES(?,?,'','',?,'INITIALIZING',?,?,?,?,1)`,
+    id, workspaceId, `${order.orderNumber}-${id.slice(0, 8)}`, JSON.stringify(order), now, now, now + CHAT_TTL);
+  greet(id, workspaceId, order.orderNumber, 'صفحة تجريبية');
+  return { id };
 }
 
 /** The session behind an id and its token, or null. An old one turns EXPIRED here. */
 export function sessionFor(id: string, token: string | undefined): Row | null {
   if (!/^[0-9a-f-]{36}$/.test(id) || !token) return null;
   const s = get('SELECT * FROM chat_sessions WHERE id=?', id);
-  if (!s || !safeEqual(token, chatToken(id))) return null;
+  if (!s || s.sandbox || !safeEqual(token, chatToken(id))) return null;
   if (!ENDED.has(s.state) && Date.now() > s.expires_at) { setState(s.id, 'EXPIRED'); s.state = 'EXPIRED'; }
   return s;
 }
@@ -106,7 +127,9 @@ export function sessionFor(id: string, token: string | undefined): Row | null {
 export function chatView(s: Row) {
   const msgs = all('SELECT role, shown, quick, at FROM chat_messages WHERE session_id=? AND shown IS NOT NULL ORDER BY id', s.id);
   const last = msgs.at(-1);
+  const p = profileOf(s.workspace_id);
   return {
+    agent: { name: p.name, subtitle: p.subtitle, avatar: p.avatar },
     state: s.state, expiresAt: s.expires_at, order: publicOrder(JSON.parse(s.order_json)),
     messages: msgs.map((m) => ({ role: m.role === 'user' ? 'user' : 'assistant', text: m.shown, at: m.at })),
     quick: last?.role === 'assistant' && !ENDED.has(s.state) && last.quick ? JSON.parse(last.quick) : [],
@@ -151,7 +174,7 @@ const current = (id: string) => get('SELECT * FROM chat_sessions WHERE id=?', id
 async function noticeOutsideChange(s: Row, addon: string, emit: Emit) {
   const before = JSON.parse(s.order_json) as ChatOrder;
   let order: ChatOrder;
-  try { order = await oms.chatOrder(s.order_number, addon); } catch { return; }
+  try { order = await doorFor(s, addon).order(); } catch { return; }
   saveOrder(s.id, order);
   if (order.confirmationStatus === before.confirmationStatus) return;
   const mine = s.state === 'CONFIRMED' || s.state === 'REJECTED';
@@ -164,7 +187,7 @@ async function noticeOutsideChange(s: Row, addon: string, emit: Emit) {
 async function converse(ctx: Ctx) {
   for (let round = 0; round < MAX_ROUNDS; round++) {
     ctx.emit('start', {});
-    const reply = await complete(history(ctx.s.id), TOOLS, (t) => ctx.emit('delta', { t }));
+    const reply = await complete(history(ctx.s), TOOLS, (t) => ctx.emit('delta', { t }));
     // A tool call cut off by the length limit is never run, and never kept: an unanswered call breaks the next request.
     const calls = reply.finish === 'length' ? [] : reply.toolCalls;
     if (!reply.content && !calls.length) {
@@ -181,6 +204,8 @@ async function converse(ctx: Ctx) {
       let r: ToolOut;
       try { r = await runTool(c.function.name, JSON.parse(c.function.arguments || '{}'), ctx); }
       catch (e) { r = { error: e instanceof SyntaxError ? 'The tool arguments were not valid JSON. Call the tool again with valid arguments.' : `tool failed: ${e instanceof Error ? e.message : 'unknown'}` }; }
+      // For the owner's test screen: what was asked and what came back. The customer's page ignores it.
+      ctx.emit('tool_done', { name: c.function.name, args: c.function.arguments.slice(0, 400), ok: !r.error, error: r.error ?? '' });
       addMsg(ctx.s.id, { role: 'tool', tool_call_id: c.id, content: JSON.stringify(r.error ? { error: r.error } : r.data) }, null);
     }
   }
@@ -203,7 +228,7 @@ const SCHEMAS = {
 } as const;
 
 function omsFail(e: unknown): ToolOut {
-  if (e instanceof OmsRejected) return { error: `OMS refused (${e.status}): ${e.body.error}${e.body.fieldErrors ? ` ${JSON.stringify(e.body.fieldErrors)}` : ''}` };
+  if (e instanceof OmsRejected || e instanceof SandboxRefused) return { error: `OMS refused (${e.status}): ${e.body.error}${e.body.fieldErrors ? ` ${JSON.stringify(e.body.fieldErrors)}` : ''}` };
   return { error: 'The order system is not reachable right now. Nothing was changed. Do not say it worked; offer to try again in a minute or to have the team call.' };
 }
 
@@ -214,7 +239,8 @@ function changed(ctx: Ctx, order: ChatOrder) {
   ctx.emit('order', publicOrder(order));
 }
 
-const teamNote = (s: Row, line: string) => notifyText(s.workspace_id, `${line}\nرقم الطلب: ${esc(s.order_number)}`);
+// Test chats never reach the team or the audit log.
+const teamNote = (s: Row, line: string) => { if (!s.sandbox) notifyText(s.workspace_id, `${line}\nرقم الطلب: ${esc(s.order_number)}`); };
 
 async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut> {
   const schema = SCHEMAS[name as keyof typeof SCHEMAS];
@@ -223,13 +249,14 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
   if (!p.success) return { error: `invalid input: ${p.error.issues.map((i) => `${i.path.join('.')} ${i.message}`).join('; ')}` };
   const v = p.data as Record<string, string | undefined>;
   const { s, addon } = ctx;
+  const door = doorFor(s, addon);
   const order = (): ChatOrder => JSON.parse(current(s.id).order_json);
-  const log = (action: string, detail?: unknown) => audit(s.workspace_id, 'سارة', action, s.order_number, detail);
+  const log = (action: string, detail?: unknown) => { if (!s.sandbox) audit(s.workspace_id, 'المساعد الذكي', action, s.order_number, detail); };
 
   switch (name) {
     case 'get_order_details': {
       let o: ChatOrder;
-      try { o = await oms.chatOrder(s.order_number, addon); } catch (e) { return omsFail(e); }
+      try { o = await door.order(); } catch (e) { return omsFail(e); }
       saveOrder(s.id, o);
       run('UPDATE chat_sessions SET details_at=? WHERE id=?', Date.now(), s.id);
       const product = o.items[0] ? await oms.product(o.items[0].productId).catch(() => null) : null;
@@ -244,14 +271,14 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
     }
     case 'update_delivery_address': {
       try {
-        const r = await oms.chatAction(s.order_number, 'address', { token: addon, city: v.city, address: v.address }, `chat-address:${s.id}:${ctx.userMsgId}:${sha256(`${v.city}|${v.address}`).slice(0, 16)}`);
+        const r = await door.action('address', { city: v.city, address: v.address }, `chat-address:${s.id}:${ctx.userMsgId}:${sha256(`${v.city}|${v.address}`).slice(0, 16)}`);
         changed(ctx, r.order); log('chat.address', { city: v.city });
         return { data: { ok: true, order: r.order } };
       } catch (e) { return omsFail(e); }
     }
     case 'update_order_quantity': {
       try {
-        const r = await oms.chatAction(s.order_number, 'offer', { token: addon, offerId: v.offer_id }, `chat-offer:${s.id}:${v.offer_id}:${ctx.userMsgId}`);
+        const r = await door.action('offer', { offerId: v.offer_id }, `chat-offer:${s.id}:${v.offer_id}:${ctx.userMsgId}`);
         changed(ctx, r.order); log('chat.offer', { offerId: v.offer_id });
         return { data: { ok: true, order: r.order } };
       } catch (e) { return omsFail(e); }
@@ -277,7 +304,7 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
       }
       setState(s.id, 'CONFIRMATION_PENDING'); ctx.emit('state', { state: 'CONFIRMATION_PENDING' });
       let r: { order: ChatOrder; already?: boolean };
-      try { r = await oms.chatAction(s.order_number, 'confirm', { token: addon }, `chat-confirm:${s.id}`); } catch (e) { log('chat.confirm_failed'); return omsFail(e); }
+      try { r = await door.action('confirm', {}, `chat-confirm:${s.id}`); } catch (e) { log('chat.confirm_failed'); return omsFail(e); }
       if (r.order?.confirmationStatus !== 'CONFIRMED') { log('chat.confirm_failed', { status: r.order?.confirmationStatus }); return { error: 'The order system did not confirm the order. Do not say it is confirmed; offer to have the team call.' }; }
       saveOrder(s.id, r.order);
       setState(s.id, 'CONFIRMED', `, outcome='confirmed', confirmed_at=${Date.now()}`);
@@ -289,7 +316,7 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
     case 'request_order_cancellation': {
       if (!said(ctx.userText, v.customer_words!) || !explicitCancel(ctx.userText)) return { error: 'Not cancelled: the customer\'s latest message is not a clear wish to cancel. Ask them.' };
       try {
-        const r = await oms.chatAction(s.order_number, 'cancel', { token: addon, reason: v.reason }, `chat-cancel:${s.id}`);
+        const r = await door.action('cancel', { reason: v.reason }, `chat-cancel:${s.id}`);
         saveOrder(s.id, r.order);
         setState(s.id, 'REJECTED', `, outcome='cancelled'`);
         log('chat.cancelled', { reason: v.reason });
@@ -301,7 +328,7 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
     case 'schedule_callback': {
       const note = [v.when && `الوقت المناسب: ${v.when}`, v.note].filter(Boolean).join(' — ') || 'الزبون طلب اتصال';
       try {
-        await oms.chatAction(s.order_number, 'follow-up', { token: addon, kind: 'callback', note, ...(v.when ? { when: v.when } : {}) }, `chat-callback:${s.id}:${ctx.userMsgId}`);
+        await door.action('follow-up', { kind: 'callback', note, ...(v.when ? { when: v.when } : {}) }, `chat-callback:${s.id}:${ctx.userMsgId}`);
         if (OPEN.has(current(s.id).state)) setState(s.id, 'CALLBACK_REQUESTED', `, outcome='callback'`);
         log('chat.callback', { when: v.when });
         teamNote(s, `📞 زبون طلب اتصال من محادثة سارة\n${esc(note)}`);
@@ -310,7 +337,7 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
     }
     case 'transfer_to_human': {
       try {
-        await oms.chatAction(s.order_number, 'follow-up', { token: addon, kind: 'human', note: v.reason }, `chat-human:${s.id}:${ctx.userMsgId}`);
+        await door.action('follow-up', { kind: 'human', note: v.reason }, `chat-human:${s.id}:${ctx.userMsgId}`);
         if (OPEN.has(current(s.id).state)) setState(s.id, 'HUMAN_HANDOFF', `, outcome='human'`);
         log('chat.human', { reason: v.reason });
         teamNote(s, `🙋 زبون بدو موظف (محادثة سارة)\nالسبب: ${esc(v.reason)}`);

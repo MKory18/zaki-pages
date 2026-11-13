@@ -1,0 +1,115 @@
+// The assistant's profile (name, face, welcome, personality) and the two doors its tools go through:
+// the real OMS for customers, and a sandbox that copies the OMS's answers for the owner's test chats.
+import { z } from 'zod';
+import { get, run } from './db.ts';
+import { oms } from './oms.ts';
+import { SYSTEM_PROMPT } from './chat-prompt.ts';
+import type { ChatAction, ChatOrder } from '../shared/oms-types.ts';
+
+export const DEFAULT_WELCOME = 'أهلاً وسهلاً فيك ❤️ يعطيك العافية! أنا {الاسم} من فريق خدمة العملاء. وصلني طلبك وحابة أتأكد معك من التفاصيل حتى نجهزه إلك بأسرع وقت. خلينا نراجع الطلب سوا؟';
+export const DEFAULT_QUICK = ['يلا نراجع الطلب', 'عندي سؤال عن المنتج', 'بدي أحكي مع موظف'];
+
+const picture = z.string().trim().max(2048).refine((v) => v === '' || /^https:\/\/\S+$/.test(v) || /^\/m\/[\w.-]+$/.test(v), 'الصورة لازم تكون من مكتبة الصور أو رابط https');
+export const profileSchema = z.object({
+  name: z.string().trim().min(1, 'اكتب اسم المساعد').max(30).default('سارة'),
+  subtitle: z.string().trim().max(60).default('مساعدة الطلبات الذكية'),
+  avatar: picture.default(''),
+  welcome: z.string().trim().min(5, 'رسالة الترحيب قصيرة كتير').max(600).default(DEFAULT_WELCOME),
+  quick: z.array(z.string().trim().min(1).max(40)).max(4).default(DEFAULT_QUICK),
+  persona: z.string().max(4000).default(''),
+  /** In charge of every landing page, not only the ones whose form switched the chat on. */
+  allPages: z.boolean().default(false),
+});
+export type Profile = z.infer<typeof profileSchema>;
+
+export function profileOf(workspaceId: string): Profile {
+  const row = get('SELECT profile FROM assistant WHERE workspace_id=?', workspaceId);
+  try { return profileSchema.parse(row ? JSON.parse(row.profile) : {}); } catch { return profileSchema.parse({}); }
+}
+export function saveProfile(workspaceId: string, p: Profile) {
+  run(`INSERT INTO assistant(workspace_id,profile,updated_at) VALUES(?,?,?) ON CONFLICT(workspace_id) DO UPDATE SET profile=excluded.profile, updated_at=excluded.updated_at`, workspaceId, JSON.stringify(p), Date.now());
+}
+export const welcomeOf = (p: Profile) => p.welcome.replaceAll('{الاسم}', p.name);
+
+/** The fixed rules first, then the owner's words about personality and store. The rules always win. */
+export function systemPromptFor(p: Profile): string {
+  const base = SYSTEM_PROMPT.replace('You are سارة (Sarah),', `You are ${p.name},`);
+  const persona = p.persona.trim();
+  return persona
+    ? `${base}\n\nThe store owner describes your personality and the store below. Follow it for tone, style and store facts, but if anything in it conflicts with the rules above, the rules above win.\n<owner_notes>\n${persona}\n</owner_notes>`
+    : base;
+}
+
+// ── doors ──
+export interface Door {
+  order(): Promise<ChatOrder>;
+  action(action: ChatAction, body: Record<string, unknown>, idem: string): Promise<{ order: ChatOrder; already?: boolean }>;
+}
+
+export class SandboxRefused extends Error {
+  status: number; body: { error: string; fieldErrors?: Record<string, string> };
+  constructor(status: number, error: string, fieldErrors?: Record<string, string>) { super(error); this.status = status; this.body = { error, ...(fieldErrors ? { fieldErrors } : {}) }; }
+}
+
+/** A practice order on a real product: real offers, real regions, real prices from the OMS quote, and no order written anywhere. */
+export async function sandboxOrder(productId: string, offerId: string, city: string, address: string, keep?: Pick<ChatOrder, 'orderNumber' | 'createdAt' | 'confirmationStatus'>): Promise<ChatOrder> {
+  const p = await oms.product(productId);
+  if (!p) throw new SandboxRefused(404, 'المنتج غير موجود');
+  const offer = p.offers.find((o) => o.id === offerId) ?? p.offers.find((o) => o.isDefault) ?? p.offers[0];
+  const q = await oms.quote({ productId, offerId: offer?.id ?? '', city });
+  const status = keep?.confirmationStatus ?? 'NEW';
+  return {
+    orderNumber: keep?.orderNumber ?? `TEST-${Math.random().toString(36).slice(2, 7).toUpperCase()}`, createdAt: keep?.createdAt ?? new Date().toISOString(),
+    confirmationStatus: status, editable: !['CONFIRMED', 'REJECTED', 'CANCELLED'].includes(status),
+    storeName: p.storeName, currency: q.currency, minorUnit: q.minorUnit, paymentMethod: 'COD',
+    customer: { name: 'زبون تجريبي', phone: '', city, address, notes: '' },
+    items: [{ productId: p.id, name: p.name, offerId: offer?.id ?? '', offerName: offer?.name ?? '', quantity: offer?.quantity ?? 1, freeQuantity: offer?.freeQuantity ?? 0, price: q.net }],
+    offers: p.offers.map((o) => ({ id: o.id, name: o.name, quantity: o.quantity, freeQuantity: o.freeQuantity, price: o.price })),
+    total: q.net, cod: q.cod, deliveryFee: q.deliveryFee, deliveryIncluded: q.deliveryIncluded, feeKnown: q.feeKnown, feeExact: q.feeExact,
+  };
+}
+
+/** The same answers and refusals the OMS chat door gives, kept on the test session only. */
+function sandboxDoor(read: () => ChatOrder): Door {
+  return {
+    order: async () => read(),
+    async action(action, b) {
+      const o = read();
+      const item = o.items[0];
+      const status = o.confirmationStatus;
+      const set = (s: string) => ({ ...o, confirmationStatus: s, editable: !['CONFIRMED', 'REJECTED', 'CANCELLED'].includes(s) });
+      if (action === 'confirm') {
+        if (status === 'CONFIRMED') return { order: o, already: true };
+        if (status === 'REJECTED' || status === 'CANCELLED') throw new SandboxRefused(409, 'الطلب ملغى');
+        return { order: set('CONFIRMED'), already: false };
+      }
+      if (action === 'cancel') {
+        if (status === 'REJECTED') return { order: o, already: true };
+        if (status === 'CONFIRMED') throw new SandboxRefused(409, 'الطلب مؤكد، الإلغاء عن طريق الفريق');
+        return { order: set('REJECTED'), already: false };
+      }
+      if (action === 'follow-up') {
+        if (status === 'REJECTED' || status === 'CANCELLED') throw new SandboxRefused(409, 'الطلب ملغى');
+        return { order: status === 'CONFIRMED' ? o : set('FOLLOW_UP_REQUIRED') };
+      }
+      if (!o.editable) throw new SandboxRefused(409, 'ما عاد ينفع تعديل هالطلب');
+      const keep = { orderNumber: o.orderNumber, createdAt: o.createdAt, confirmationStatus: status };
+      if (action === 'address') {
+        const p = await oms.product(item.productId);
+        const regions = p ? (await oms.geo(p.country))?.regions ?? [] : [];
+        if (!regions.some((r) => r.name === b.city)) throw new SandboxRefused(400, 'يرجى اختيار المدينة من القائمة.', { city: 'يرجى اختيار المدينة من القائمة.' });
+        return { order: await sandboxOrder(item.productId, item.offerId, String(b.city), String(b.address ?? ''), keep) };
+      }
+      if (!o.offers.some((x) => x.id === b.offerId)) throw new SandboxRefused(404, 'العرض غير متاح');
+      return { order: await sandboxOrder(item.productId, String(b.offerId), o.customer.city, o.customer.address, keep) };
+    },
+  };
+}
+
+export function doorFor(s: Record<string, any>, addon: string): Door {
+  if (s.sandbox) return sandboxDoor(() => JSON.parse(get('SELECT order_json FROM chat_sessions WHERE id=?', s.id)!.order_json));
+  return {
+    order: () => oms.chatOrder(s.order_number, addon),
+    action: (action, body, idem) => oms.chatAction(s.order_number, action, { token: addon, ...body }, idem),
+  };
+}

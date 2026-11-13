@@ -101,7 +101,10 @@ CREATE INDEX IF NOT EXISTS chat_ws ON chat_sessions(workspace_id, created_at DES
 CREATE TABLE IF NOT EXISTS chat_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
   role TEXT NOT NULL CHECK(role IN ('user','assistant','system','tool')), api TEXT NOT NULL, shown TEXT, quick TEXT, cid TEXT, at INTEGER NOT NULL, UNIQUE(session_id, cid));
 CREATE INDEX IF NOT EXISTS chat_msgs ON chat_messages(session_id, id);
+CREATE TABLE IF NOT EXISTS assistant (workspace_id TEXT PRIMARY KEY, profile TEXT NOT NULL, updated_at INTEGER NOT NULL);
 `);
+// A test chat from the owner's screen: same engine, a practice order, nothing sent anywhere.
+addColumn('chat_sessions', 'sandbox', 'INTEGER NOT NULL DEFAULT 0');
 
 export function tx<T>(fn: () => T): T {
   db.exec('BEGIN IMMEDIATE');

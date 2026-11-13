@@ -1,7 +1,7 @@
 import './zod-config.ts';
 import { StrictMode, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BarChart3, Bell, Moon, Sun, Wand2, Code2, Files, Globe, Image as ImageIcon, LayoutDashboard, LogOut, Palette, PhoneMissed, Radar, ReceiptText, Settings as Cog, Sparkles, UserRound, Users } from 'lucide-react';
+import { BarChart3, Bell, Bot, Moon, Sun, Wand2, Code2, Files, Globe, Image as ImageIcon, LayoutDashboard, LogOut, Palette, PhoneMissed, Radar, ReceiptText, Settings as Cog, Sparkles, UserRound, Users } from 'lucide-react';
 import { api, fmt, navigate } from './api.ts';
 import { Editor } from './Editor.tsx';
 import { Domains, Pages, Pixels, Settings } from './Screens.tsx';
@@ -13,6 +13,7 @@ import { Orders } from './OrdersView.tsx';
 import { Home, Notifications, type HomeData } from './Home.tsx';
 import { ComingSoon } from './ComingSoon.tsx';
 import { TopPages } from './TopPages.tsx';
+import { Assistant } from './Assistant.tsx';
 import './styles.css';
 import logo from './brand/logo.webp';
 
@@ -40,6 +41,7 @@ const NAV: [string, string, typeof Files, Badge, boolean][] = [
   ['/pages', 'الصفحات', Files, 'pages', false],
   ['/generate', 'توليد اللاندينج', Wand2, 'soon', false],
   ['/orders', 'الطلبات', ReceiptText, 'orders', false],
+  ['/assistant', 'المساعد الذكي', Bot, '', false],
   ['/leads', 'السلات المهجورة', PhoneMissed, 'leads', false],
   ['/analytics', 'التحليلات', BarChart3, '', false],
   ['/media', 'مكتبة الصور', ImageIcon, '', false],
@@ -99,7 +101,7 @@ function App() {
         })}
         <div className="promo"><Sparkles size={18} /><b>نظام تصميم جديد</b><p>24 خط عربي، و38 تصميم، وصفحات خفيفة حتى على النت الضعيف.</p><button type="button" onClick={() => navigate('/pages')}>جرّبه بصفحة</button></div>
       </nav>
-      <main className="content">{route === '/' ? <Home data={home} reload={loadHome} /> : route === '/pages' ? <Pages /> : route === '/orders' ? <Orders /> : route === '/leads' ? <Leads /> : route === '/media' ? <MediaLibrary /> : route === '/code' ? <CustomCode /> : route === '/analytics' ? <Analytics /> : route === '/pixels' ? <Pixels /> : route === '/domains' ? <Domains /> : route === '/settings' ? <Settings owner={user.role === 'owner'} /> : route === '/generate' ? <ComingSoon /> : route === '/team' && user.role === 'owner' ? <Team me={user} /> : route === '/account' ? <Account me={user} look={look} onMe={(m) => setUser({ ...user, ...m })} onLook={setLook} /> : <Home data={home} reload={loadHome} />}</main>
+      <main className="content">{route === '/' ? <Home data={home} reload={loadHome} /> : route === '/pages' ? <Pages /> : route === '/orders' ? <Orders /> : route === '/assistant' ? <Assistant canEdit={user.role === 'owner' || user.role === 'publisher'} /> : route === '/leads' ? <Leads /> : route === '/media' ? <MediaLibrary /> : route === '/code' ? <CustomCode /> : route === '/analytics' ? <Analytics /> : route === '/pixels' ? <Pixels /> : route === '/domains' ? <Domains /> : route === '/settings' ? <Settings owner={user.role === 'owner'} /> : route === '/generate' ? <ComingSoon /> : route === '/team' && user.role === 'owner' ? <Team me={user} /> : route === '/account' ? <Account me={user} look={look} onMe={(m) => setUser({ ...user, ...m })} onLook={setLook} /> : <Home data={home} reload={loadHome} />}</main>
     </div>
     {drawer && <Notifications onClose={() => setDrawer(false)} onRead={loadHome} />}
   </div>;

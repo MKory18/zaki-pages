@@ -336,14 +336,13 @@ test('confirmation needs a clear yes; hedges, buts and maybes never confirm', as
   assert.equal(splitQuick('نص مقطوع [[أزرار: إي').text, 'نص مقطوع', 'a half-written button line never shows');
 });
 
-test('the chat window styles ship only on pages that switched the chat on', () => {
+test('the chat window styles travel with the script, not in every page', async () => {
   const c = buildContent('offer-first', 'cod-clean', product);
-  assert.ok(!renderPage(input(c)).includes('.zc{'));
-  assert.match(renderPage(input(c)), /"ai":false/);
   const on = { ...c, sections: c.sections.map((s) => (s.type === 'form' ? { ...s, aiChat: true } : s)) };
-  const html = renderPage(input(on));
-  assert.ok(html.includes('.zc{'));
-  assert.match(html, /"ai":true/);
-  assert.ok(!renderPage(input(on, 'preview')).includes('.zc{'), 'the editor preview has no chat');
+  assert.ok(!renderPage(input(on)).includes('.zc{'), 'a page carries no chat styles of its own');
+  const { CHAT_CSS } = await import('../src/shared/chat-css.ts');
+  assert.ok(CHAT_CSS.includes('.zc{') && CHAT_CSS.includes('.zc-a img'));
+  const { readFileSync } = await import('node:fs');
+  assert.match(readFileSync('src/island/chat.ts', 'utf8'), /zc-css/, 'the chat injects them once when it opens');
   assert.equal((landingSectionSchema.parse({ id: 'f', type: 'form' }) as { aiChat?: boolean }).aiChat, false, 'off unless a page asks for it');
 });

@@ -13,6 +13,7 @@ import './admin-analytics.ts';
 import './admin-telegram.ts';
 import './import-youcan.ts';
 import './chat-routes.ts';
+import './admin-assistant.ts';
 import { startJobs } from './services.ts';
 
 function bootstrap() {

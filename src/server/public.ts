@@ -287,7 +287,7 @@ publicApp.post('/lp-api/order/:slug', async (c) => {
   if (result.kind === 'sent') {
     // The confirmation chat opens only on a real order number, and only where this page switched it on.
     const content = v.variant === 'b' ? parseStored(get(`SELECT content FROM experiments WHERE page_id=? AND status='running'`, page.id)?.content ?? page.live) : parseStored(page.live);
-    const chat = chatEnabled(content) ? await openChat(page, `lp:${page.id}:${idem}`).catch(() => null) : null;
+    const chat = chatEnabled(content, page.workspace_id) ? await openChat(page, `lp:${page.id}:${idem}`).catch(() => null) : null;
     return c.json(chat ? { ...result.receipt, chat } : result.receipt);
   }
   if (result.kind === 'held') return c.json(result.receipt);

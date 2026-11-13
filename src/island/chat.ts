@@ -1,5 +1,7 @@
 // The order-confirmation chat window. The server streams سارة's words and owns every decision;
 // this file only shows them. All text goes in through textContent.
+import { CHAT_CSS } from '../shared/chat-css.ts';
+
 export interface ChatHandle { id: string; token: string }
 interface Order { orderNumber: string; currency: string; cod: number; total: number; feeKnown: boolean; feeExact: boolean; city: string; address: string }
 type Money = (v: number, cur: string) => string;
@@ -54,11 +56,12 @@ async function readSSE(body: ReadableStream<Uint8Array>, on: (ev: string, data: 
 /** Opens (or reopens) the conversation for one order. */
 export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean) {
   if (document.querySelector('.zc')) return;
+  if (!document.getElementById('zc-css')) { const st = el('style'); st.id = 'zc-css'; st.textContent = CHAT_CSS; document.head.appendChild(st); }
   const root = el('div', 'zc'); root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true'); root.setAttribute('aria-labelledby', 'zc-n'); root.hidden = true;
   const panel = el('div', 'zc-p');
   const head = el('header', 'zc-h');
   const av = el('div', 'zc-a', 'س'); av.appendChild(el('i')); av.setAttribute('aria-hidden', 'true');
-  const who = el('div', 'zc-w'); const nm = el('b', '', 'سارة'); nm.id = 'zc-n'; who.append(nm, el('small', '', 'مساعدة الطلبات الذكية'));
+  const who = el('div', 'zc-w'); const nm = el('b', '', 'سارة'); nm.id = 'zc-n'; const sub = el('small', '', 'مساعدة الطلبات الذكية'); who.append(nm, sub);
   const x = el('button', 'zc-x', '×'); x.type = 'button'; x.setAttribute('aria-label', 'إغلاق المحادثة');
   head.append(av, who, x);
   const ai = el('p', 'zc-ai', 'مساعدة آلية · بتقدر تطلب موظف بأي وقت');
@@ -182,6 +185,13 @@ export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean) {
     if (!r.ok) { root.remove(); pill.remove(); return; }
     const v = await r.json();
     state = v.state; order = v.order;
+    // The face the owner gave the assistant.
+    if (v.agent) {
+      nm.textContent = v.agent.name; sub.textContent = v.agent.subtitle; sub.hidden = !v.agent.subtitle;
+      if (v.agent.avatar) { const img = el('img'); img.alt = ''; img.src = v.agent.avatar; av.replaceChildren(img, el('i')); }
+      else av.firstChild!.textContent = [...v.agent.name][0] ?? 'س';
+      pill.querySelector('span')!.textContent = `كمّل المحادثة مع ${v.agent.name}`;
+    }
     for (const m of v.messages) bubble(m.role, m.text, m.at);
     if (state === 'CONFIRMED' && v.order) confirmed(v.order);
     if (ENDED.has(state)) ended(); else quick(v.quick ?? []);

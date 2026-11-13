@@ -5,7 +5,7 @@ import { stripEmoji } from '../../shared/pixel-events.ts';
 import { PHONE_RULES, phoneError } from '../../shared/phone-rules.ts';
 import type { OmsGeo, OmsProduct } from '../../shared/oms-types.ts';
 import { renderSections, type BlockCtx } from './blocks.ts';
-import { CHAT_CSS, pageCss } from './css.ts';
+import { pageCss } from './css.ts';
 import { fontFaces, fontsUsed, themeVars } from './theme.ts';
 
 export interface PublicPixel {
@@ -51,7 +51,7 @@ export function renderFragment(i: RenderInput): { html: string; css: string; var
   const faces = fontFaces(fontsUsed(i.content.theme, html));
   return {
     html,
-    css: faces.css + pageCss(types, i.content.theme.treatment) + (i.mode === 'public' && sections.some((s) => s.type === 'form' && s.enabled && (s as SectionOf<'form'>).aiChat) ? CHAT_CSS : ''),
+    css: faces.css + pageCss(types, i.content.theme.treatment),
     vars: themeVars(i.content.theme),
   };
 }
@@ -81,7 +81,6 @@ export function renderPage(i: RenderInput): string {
     ty: { t: thanksOn?.title ?? 'تم تسجيل طلبك بنجاح', m: thanksOn?.message ?? 'سنتواصل معك قريبًا لتأكيد الطلب.' },
     up: { t: thanks?.upsellTitle ?? 'لحظة! عرض خاص قبل ما نجهّز طلبك', x: thanks?.upsellText ?? '', i: thanks?.upsellImage || p?.images?.[0] || '', y: thanks?.upsellYes ?? 'أيوه، بدي العرض', n: thanks?.upsellNo ?? 'لا شكرًا' },
     cc: !!i.brand.consentRequired,
-    ai: !!(form?.enabled && form.aiChat),
   } : null;
   const faces = fontFaces(fontsUsed(i.content.theme, f.html));
   const code = i.mode === 'public' ? i.customCode : undefined;

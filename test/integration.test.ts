@@ -737,8 +737,6 @@ test('chat: off unless the page switches it on; a refused order opens nothing', 
   const bad = await post(await chatPage(), form({ city: 'بيروت' }));
   assert.equal(bad.status, 400);
   assert.ok(!(await j(bad)).chat);
-  const html = await (await fetch(`${BASE}/lp/${chatSlug}`)).text();
-  assert.ok(html.includes('.zc{') && html.includes('"ai":true'));
 });
 
 test('chat: opens on the real order with the welcome; only its token reaches it; a repeat press finds the same one', async () => {
@@ -886,10 +884,91 @@ test('chat: an order cancelled by the team is noticed; an old chat is closed; li
   const old = await newChat();
   const { DatabaseSync } = await import('node:sqlite');
   const db = new DatabaseSync(join(dir, 'zaki-pages.db'));
+  db.exec('PRAGMA busy_timeout=5000'); // the server may be mid-write
   db.prepare('UPDATE chat_sessions SET expires_at=? WHERE id=?').run(Date.now() - 1000, old.id);
   db.close();
   assert.equal((await j(await chatGet(old, old.token))).state, 'EXPIRED');
   const late = await say(old, 'مرحبا');
   assert.equal(late.status, 410);
   assert.match(late.body.error, /انتهت مدة/);
+});
+
+// ── the assistant screen ──
+async function adminSay(id: string, text: string, ...script: Reply[]) {
+  claudeScript.length = 0;
+  claudeScript.push(...script);
+  const r = await admin(`/assistant/test/${id}/messages`, { method: 'POST', body: JSON.stringify({ text }) });
+  const raw = await r.text();
+  const events = raw.split('\n\n').filter((x) => x.trim()).map((chunk) => {
+    let ev = '', data = '';
+    for (const l of chunk.split('\n')) { if (l.startsWith('event:')) ev = l.slice(6).trim(); if (l.startsWith('data:')) data += l.slice(5).trim(); }
+    return { ev, data: data ? JSON.parse(data) : null };
+  });
+  return { status: r.status, events };
+}
+const putProfile = (p: object) => admin('/assistant', { method: 'PUT', body: JSON.stringify(p) });
+
+test('assistant: the owner gives it a name, a face, a welcome and a personality, and the chat uses them', async () => {
+  const start = await j(await admin('/assistant'));
+  assert.equal(start.status.configured, true);
+  assert.equal(start.profile.name, 'سارة');
+  assert.equal((await putProfile({ name: 'ليلى', avatar: 'javascript:alert(1)' })).status, 400, 'a picture must be a real picture');
+  const saved = await putProfile({ name: 'ليلى', subtitle: 'خدمة الزبائن', avatar: 'https://cdn.example.com/layla.png', welcome: 'هلا فيك! أنا {الاسم}، خلينا نراجع طلبك؟', quick: ['يلا', 'عندي سؤال'], persona: 'متجرنا اسمه «بيت العسل» والتوصيل خلال يومين.', allPages: false });
+  assert.equal(saved.status, 200);
+  try {
+    const ch = await newChat();
+    const v = await j(await chatGet(ch, ch.token));
+    assert.deepEqual(v.agent, { name: 'ليلى', subtitle: 'خدمة الزبائن', avatar: 'https://cdn.example.com/layla.png' });
+    assert.equal(v.messages[0].text, 'هلا فيك! أنا ليلى، خلينا نراجع طلبك؟');
+    assert.deepEqual(v.quick, ['يلا', 'عندي سؤال']);
+    await say(ch, 'مرحبا', { text: 'أهلين' });
+    const sys = claudeCalls.at(-1).messages[0].content as string;
+    assert.match(sys, /^You are ليلى,/);
+    assert.ok(sys.includes('<owner_notes>') && sys.includes('بيت العسل'), 'the personality reaches the model');
+    assert.ok(sys.indexOf('request_order_confirmation') < sys.indexOf('<owner_notes>'), 'the fixed rules come first and win');
+  } finally { await putProfile({}); }
+});
+
+test('assistant: put in charge of all pages, it opens on a page whose form never asked', async () => {
+  const before = await j(await post(slug, form()));
+  assert.ok(!before.chat);
+  await putProfile({ allPages: true });
+  try {
+    const r = await j(await post(slug, form()));
+    assert.ok(r.chat?.id, 'the chat opened on a page without the switch');
+  } finally { await putProfile({}); }
+});
+
+test('assistant: a test chat runs on real prices, writes no order and reaches nobody', async () => {
+  const ordersBefore = (await mockOrders()).length;
+  const t = await j(await admin('/assistant/test', { method: 'POST', body: JSON.stringify({ productId: 'prod-honey' }) }));
+  const v = await j(await admin(`/assistant/test/${t.id}`));
+  assert.match(v.sandboxOrder.orderNumber, /^TEST-/);
+  assert.equal(v.sandboxOrder.cod, 22, 'the OMS quote for the default offer');
+  assert.equal(v.messages.length, 1);
+  const changed = await adminSay(t.id, 'بدي عبوة وحدة', { tools: [{ name: 'update_order_quantity', input: { offer_id: 'of-h1' } }] }, { text: 'صارت عبوة وحدة بـ 17.5 دينار مع التوصيل. منأكد؟' });
+  const done = changed.events.find((e) => e.ev === 'tool_done')!.data;
+  assert.deepEqual([done.name, done.ok], ['update_order_quantity', true]);
+  const after = await j(await admin(`/assistant/test/${t.id}`));
+  assert.equal(after.sandboxOrder.items[0].offerName, 'عبوة واحدة');
+  assert.equal(after.sandboxOrder.cod, 17.5, '15 + 2.5 delivery to Amman, priced by the OMS');
+  await adminSay(t.id, 'وين بتوصلوا؟', { tools: [{ name: 'get_order_details', input: {} }] }, { text: 'لعمّان، والإجمالي 17.5 دينار.' });
+  const yes = await adminSay(t.id, 'إي أكدولي الطلب', { tools: [{ name: 'request_order_confirmation', input: { customer_words: 'إي أكدولي الطلب' } }] }, { text: 'تم ❤️' });
+  assert.ok(yes.events.some((e) => e.ev === 'confirmed'), 'the same gates as a real chat, and it passes them');
+  assert.equal((await mockOrders()).length, ordersBefore, 'no order was written in the OMS');
+  const list = await j(await admin('/chats'));
+  assert.ok(!list.chats.some((c: any) => c.id === t.id), 'test chats stay out of the conversation log');
+  assert.equal((await fetch(`${BASE}/lp-api/chat/${t.id}`, { headers: { 'x-chat-token': 'x' } })).status, 404, 'a test chat is not reachable from a page');
+});
+
+test('assistant: the conversation log shows each real chat with its tools', async () => {
+  const list = await j(await admin('/chats'));
+  assert.ok(list.chats.length > 0);
+  assert.ok((list.counts.CONFIRMED ?? 0) >= 1);
+  const confirmed = await j(await admin('/chats?state=CONFIRMED'));
+  assert.ok(confirmed.chats.every((c: any) => c.state === 'CONFIRMED'));
+  const one = await j(await admin(`/chats/${confirmed.chats[0].id}`));
+  const kinds = new Set(one.messages.map((m: any) => m.kind));
+  assert.ok(kinds.has('user') && kinds.has('assistant') && kinds.has('tool') && kinds.has('result'));
+  assert.ok(one.messages.some((m: any) => m.kind === 'tool' && m.text.startsWith('request_order_confirmation(')));
 });

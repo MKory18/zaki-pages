@@ -14,7 +14,6 @@ interface Cfg {
   up: { t: string; x: string; i: string; y: string; n: string };
   ty: { t: string; m: string };
   cc: boolean;
-  ai?: boolean;
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = document) => r.querySelector<T>(s);
@@ -320,7 +319,7 @@ function upsell(j: any, then: () => void) {
 }
 
 // A conversation started on an earlier visit waits behind a small button.
-const earlier = c.ai ? storedChat(c.id) : null;
+const earlier = storedChat(c.id);
 if (earlier) mountChat(earlier, money, false);
 
 // ── sections rise in as they reach the screen ──

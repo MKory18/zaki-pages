@@ -1,0 +1,112 @@
+// The assistant screen: its profile and personality, a connection check, a test chat on a practice
+// order, and the log of real conversations with customers.
+import type { Context, Next } from 'hono';
+import { streamSSE } from 'hono/streaming';
+import { adminApp } from './admin.ts';
+import { all, audit, get, rateLimit, type Row } from './db.ts';
+import { config } from './config.ts';
+import { profileOf, profileSchema, saveProfile, SandboxRefused } from './assistant.ts';
+import { ChatBusy, chatView, ENDED, MAX_LEN, openSandbox, runTurn } from './chat.ts';
+import { complete, LlmError, modelId } from './chat-llm.ts';
+import { OmsDown, OmsRejected } from './oms.ts';
+
+const RANK: Record<string, number> = { viewer: 0, editor: 1, publisher: 2, owner: 3 };
+const atLeast = (role: string) => async (c: Context<any>, next: Next) => (RANK[c.get('user').role] >= RANK[role] ? next() : c.json({ error: 'ليس لديك صلاحية لهذا الإجراء' }, 403));
+const ws = (c: Context<any>): string => c.get('user').workspace_id;
+
+adminApp.get('/assistant', (c) => c.json({
+  profile: profileOf(ws(c)),
+  status: { configured: !!config.aiKey, base: config.aiBase, model: config.aiModel || null },
+}));
+
+adminApp.put('/assistant', atLeast('publisher'), async (c) => {
+  const parsed = profileSchema.safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) return c.json({ error: parsed.error.issues[0].message }, 400);
+  saveProfile(ws(c), parsed.data);
+  audit(ws(c), c.get('user').email, 'assistant.profile', undefined, { name: parsed.data.name, allPages: parsed.data.allPages });
+  return c.json({ profile: parsed.data });
+});
+
+/** One tiny request, to see the key, the address and the model answer. */
+adminApp.post('/assistant/ping', atLeast('editor'), async (c) => {
+  if (!config.aiKey) return c.json({ ok: false, error: 'ما في مفتاح: ضيف AI_API_KEY بإعدادات التطبيق بـ Coolify' });
+  const t = Date.now();
+  try {
+    const model = await modelId();
+    const r = await complete([{ role: 'system', content: 'Reply with one short Arabic word.' }, { role: 'user', content: 'مرحبا' }], [], () => {});
+    return c.json({ ok: true, model, ms: Date.now() - t, reply: r.content.slice(0, 120) });
+  } catch (e) {
+    return c.json({ ok: false, error: e instanceof LlmError ? e.message : 'ما قدرنا نوصل للموديل' });
+  }
+});
+
+// ── test chat ──
+const sandboxOf = (c: Context<any>): Row | undefined => get('SELECT * FROM chat_sessions WHERE id=? AND workspace_id=? AND sandbox=1', c.req.param('id'), ws(c));
+
+adminApp.post('/assistant/test', atLeast('editor'), async (c) => {
+  if (!config.aiKey) return c.json({ error: 'ما في مفتاح للموديل: ضيف AI_API_KEY بإعدادات التطبيق بـ Coolify' }, 409);
+  const b = await c.req.json().catch(() => ({})) as { productId?: unknown };
+  if (typeof b.productId !== 'string' || !b.productId) return c.json({ error: 'اختار منتج' }, 400);
+  try { return c.json(await openSandbox(ws(c), b.productId)); } catch (e) {
+    if (e instanceof SandboxRefused || e instanceof OmsRejected) return c.json({ error: e instanceof SandboxRefused ? e.body.error : e.body.error }, e.status as 400);
+    if (e instanceof OmsDown) return c.json({ error: 'تعذر الوصول إلى نظام الطلبات الآن' }, 503);
+    throw e;
+  }
+});
+
+adminApp.get('/assistant/test/:id', (c) => {
+  const s = sandboxOf(c);
+  return s ? c.json({ ...chatView(s), sandboxOrder: JSON.parse(s.order_json) }) : c.json({ error: 'المحادثة غير موجودة' }, 404);
+});
+
+adminApp.post('/assistant/test/:id/messages', atLeast('editor'), async (c) => {
+  if (!rateLimit(`assistant_test:${ws(c)}`, 120, 600_000).ok) return c.json({ error: 'رسائل كتير ورا بعض، استنى شوي' }, 429);
+  const s = sandboxOf(c);
+  if (!s) return c.json({ error: 'المحادثة غير موجودة' }, 404);
+  if (ENDED.has(s.state)) return c.json({ error: 'هالمحادثة انتهت، ابدأ وحدة جديدة', state: s.state }, 410);
+  const b = await c.req.json().catch(() => null) as { text?: unknown } | null;
+  const text = typeof b?.text === 'string' ? b.text.trim() : '';
+  if (!text || text.length > MAX_LEN) return c.json({ error: 'اكتب رسالة' }, 400);
+  c.header('Cache-Control', 'no-store');
+  return streamSSE(c, async (st) => {
+    let q: Promise<unknown> = Promise.resolve();
+    const emit = (event: string, data: unknown) => { q = q.then(() => st.writeSSE({ event, data: JSON.stringify(data) })).catch(() => {}); };
+    try { await runTurn(s, text, crypto.randomUUID(), emit); } catch (e) {
+      emit('error', { message: e instanceof ChatBusy ? 'لسا عم يرد على الرسالة اللي قبل' : e instanceof LlmError ? `الموديل ما ردّ: ${e.message}` : 'صار خطأ بالرد' });
+    }
+    await q;
+  });
+});
+
+// ── real conversations ──
+const STATES = ['ACTIVE', 'WAITING_FOR_CUSTOMER', 'CONFIRMED', 'REJECTED', 'CALLBACK_REQUESTED', 'HUMAN_HANDOFF', 'EXPIRED', 'CLOSED', 'FAILED'];
+adminApp.get('/chats', (c) => {
+  const state = c.req.query('state');
+  const rows = all(`SELECT s.id, s.order_number, s.state, s.outcome, s.user_msgs, s.created_at, s.updated_at, s.order_json, p.name page_name, p.slug
+    FROM chat_sessions s LEFT JOIN pages p ON p.id=s.page_id WHERE s.workspace_id=? AND s.sandbox=0 ${state && STATES.includes(state) ? 'AND s.state=?' : ''}
+    ORDER BY s.created_at DESC LIMIT 200`, ...[ws(c), ...(state && STATES.includes(state) ? [state] : [])]);
+  const counts = Object.fromEntries(all(`SELECT state, COUNT(*) n FROM chat_sessions WHERE workspace_id=? AND sandbox=0 AND created_at>? GROUP BY state`, ws(c), Date.now() - 30 * 864e5).map((r) => [r.state, r.n]));
+  return c.json({
+    counts,
+    chats: rows.map((r) => {
+      const o = JSON.parse(r.order_json);
+      return { id: r.id, orderNumber: r.order_number, state: r.state, outcome: r.outcome, messages: r.user_msgs, createdAt: r.created_at, updatedAt: r.updated_at, page: r.page_name ?? '', slug: r.slug ?? '', customer: o.customer?.name ?? '', cod: o.cod, currency: o.currency };
+    }),
+  });
+});
+
+/** The whole conversation as it happened, the tools the assistant used included. */
+adminApp.get('/chats/:id', (c) => {
+  const s = get('SELECT * FROM chat_sessions WHERE id=? AND workspace_id=?', c.req.param('id'), ws(c));
+  if (!s) return c.json({ error: 'المحادثة غير موجودة' }, 404);
+  const msgs = all('SELECT role, api, shown, at FROM chat_messages WHERE session_id=? ORDER BY id', s.id).flatMap((m) => {
+    const api = JSON.parse(m.api);
+    const out: { kind: string; text: string; at: number }[] = [];
+    if (m.shown) out.push({ kind: m.role === 'user' ? 'user' : 'assistant', text: m.shown, at: m.at });
+    for (const t of api.tool_calls ?? []) out.push({ kind: 'tool', text: `${t.function.name}(${t.function.arguments})`, at: m.at });
+    if (m.role === 'tool') out.push({ kind: 'result', text: String(api.content).slice(0, 600), at: m.at });
+    if (m.role === 'system') out.push({ kind: 'note', text: api.content, at: m.at });
+    return out;
+  });
+  return c.json({ id: s.id, orderNumber: s.order_number, state: s.state, outcome: s.outcome, sandbox: !!s.sandbox, order: JSON.parse(s.order_json), messages: msgs });
+});
