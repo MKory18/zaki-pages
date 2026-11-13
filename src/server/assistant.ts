@@ -14,6 +14,8 @@ export const profileSchema = z.object({
   name: z.string().trim().min(1, 'اكتب اسم المساعد').max(30).default('سارة'),
   subtitle: z.string().trim().max(60).default('مساعدة الطلبات الذكية'),
   avatar: picture.default(''),
+  /** Where the face sits in the picture, top to bottom (0–100): what the round crop centres on. */
+  avatarY: z.number().int().min(0).max(100).default(30),
   welcome: z.string().trim().min(5, 'رسالة الترحيب قصيرة كتير').max(600).default(DEFAULT_WELCOME),
   quick: z.array(z.string().trim().min(1).max(40)).max(4).default(DEFAULT_QUICK),
   persona: z.string().max(4000).default(''),

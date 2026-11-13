@@ -918,7 +918,7 @@ test('assistant: the owner gives it a name, a face, a welcome and a personality,
   try {
     const ch = await newChat();
     const v = await j(await chatGet(ch, ch.token));
-    assert.deepEqual(v.agent, { name: 'ليلى', subtitle: 'خدمة الزبائن', avatar: 'https://cdn.example.com/layla.png' });
+    assert.deepEqual(v.agent, { name: 'ليلى', subtitle: 'خدمة الزبائن', avatar: 'https://cdn.example.com/layla.png', avatarY: 30 });
     assert.equal(v.messages[0].text, 'هلا فيك! أنا ليلى، خلينا نراجع طلبك؟');
     assert.deepEqual(v.quick, ['يلا', 'عندي سؤال']);
     await say(ch, 'مرحبا', { text: 'أهلين' });

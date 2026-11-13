@@ -62,8 +62,8 @@ export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean) {
   const root = el('div', 'zc'); root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true'); root.setAttribute('aria-labelledby', 'zc-n'); root.hidden = true;
   const panel = el('div', 'zc-p');
   const head = el('header', 'zc-h');
-  const av = el('div', 'zc-a', 'س'); av.appendChild(el('i')); av.setAttribute('aria-hidden', 'true');
-  const who = el('div', 'zc-w'); const nm = el('b', '', 'سارة'); nm.id = 'zc-n'; const sub = el('small', '', 'مساعدة الطلبات الذكية'); who.append(nm, sub);
+  const av = el('div', 'zc-a', 'س'); av.setAttribute('aria-hidden', 'true');
+  const who = el('div', 'zc-w'); const nm = el('b', '', 'سارة'); nm.id = 'zc-n'; const sub = el('small', '', 'متصل الآن'); who.append(nm, sub);
   const x = el('button', 'zc-x'); x.type = 'button'; x.setAttribute('aria-label', 'إغلاق المحادثة'); x.innerHTML = BACK_ICON;
   head.append(x, av, who);
   const log = el('div', 'zc-m'); log.setAttribute('role', 'log'); log.setAttribute('aria-live', 'polite');
@@ -90,8 +90,8 @@ export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean) {
     log.appendChild(b); scroll();
     return b;
   };
-  let subtitle = 'مساعدة الطلبات الذكية';
-  const typingHead = (on: boolean) => { sub.textContent = on ? 'عم تكتب…' : subtitle; sub.hidden = !sub.textContent; };
+  // As in a messaging app: online, or typing while a reply is being written.
+  const typingHead = (on: boolean) => { sub.textContent = on ? 'يكتب…' : 'متصل الآن'; };
   const note = (text: string) => { log.appendChild(el('div', 'zc-n', text)); scroll(); };
   const showTyping = () => {
     typingHead(true);
@@ -197,8 +197,8 @@ export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean) {
     state = v.state; order = v.order;
     // The face the owner gave the assistant.
     if (v.agent) {
-      nm.textContent = v.agent.name; subtitle = v.agent.subtitle; typingHead(false);
-      if (v.agent.avatar) { const img = el('img'); img.alt = ''; img.src = v.agent.avatar; av.replaceChildren(img, el('i')); }
+      nm.textContent = v.agent.name; typingHead(false);
+      if (v.agent.avatar) { const img = el('img'); img.alt = ''; img.src = v.agent.avatar; img.style.objectPosition = `50% ${v.agent.avatarY ?? 30}%`; av.replaceChildren(img); }
       else av.firstChild!.textContent = [...v.agent.name][0] ?? 'س';
       pill.querySelector('span')!.textContent = `كمّل المحادثة مع ${v.agent.name}`;
     }

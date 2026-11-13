@@ -7,7 +7,7 @@ export const CHAT_CSS = `.zc{position:fixed;inset:0;z-index:70;background:#0b141
 .zc-x{flex:none;width:36px;height:36px;border:0;border-radius:50%;background:transparent;color:inherit;display:grid;place-items:center;cursor:pointer}
 .zc-x:hover{background:#ffffff1f}.zc-x:focus{outline:none}.zc-x:focus-visible{box-shadow:0 0 0 2px #ffffffb3}
 .zc-a{position:relative;flex:none;width:40px;height:40px;border-radius:50%;background:#dfe5e7;color:#54656f;display:grid;place-items:center;font-weight:700;font-size:18px}
-.zc-a img{width:100%;height:100%;border-radius:50%;object-fit:cover;display:block}
+.zc-a{overflow:hidden}.zc-a img{position:absolute;inset:0;width:100%;height:100%;max-width:none;border-radius:50%;object-fit:cover;display:block}
 .zc-a i{position:absolute;inset-block-end:0;inset-inline-end:0;width:11px;height:11px;border-radius:50%;background:#25d366;border:2px solid #008069}
 .zc-w{flex:1;min-width:0;display:grid;line-height:1.25}.zc-w b{font-size:16.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.zc-w small{font-size:13px;opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .zc-m{flex:1;overflow-y:auto;overflow-x:hidden;padding:10px 4% 12px;display:flex;flex-direction:column;gap:3px;overscroll-behavior:contain;background-color:#efeae2;background-image:radial-gradient(#d6cdbd 1.1px,transparent 1.3px),radial-gradient(#e2dace 1px,transparent 1.2px);background-size:22px 22px,22px 22px;background-position:0 0,11px 11px}

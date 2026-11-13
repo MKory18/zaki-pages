@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bot, CheckCircle2, CircleAlert, MessagesSquare, PlugZap, RotateCcw, Send, Sparkles, UserRoundCog, Wrench, X } from 'lucide-react';
+import { ArrowRight, Bot, CheckCircle2, CircleAlert, MessagesSquare, PlugZap, RotateCcw, Send, Sparkles, UserRoundCog, Wrench, X } from 'lucide-react';
 import { api, when } from './api.ts';
 import { Field, ImageInput, Toggle } from './Fields.tsx';
 
-interface Profile { name: string; subtitle: string; avatar: string; welcome: string; quick: string[]; persona: string; allPages: boolean }
+interface Profile { name: string; subtitle: string; avatar: string; avatarY: number; welcome: string; quick: string[]; persona: string; allPages: boolean }
 interface Status { configured: boolean; base: string; model: string | null }
 type Tab = 'profile' | 'test' | 'chats';
 
@@ -42,8 +42,8 @@ export function Assistant({ canEdit }: { canEdit: boolean }) {
   </div>;
 }
 
-function Avatar({ p, size = 44 }: { p: Pick<Profile, 'name' | 'avatar'>; size?: number }) {
-  return <span className="as-av" style={{ width: size, height: size, fontSize: size * 0.42 }}>{p.avatar ? <img src={p.avatar} alt="" /> : [...(p.name || 'س')][0]}<i /></span>;
+function Avatar({ p, size = 44 }: { p: Pick<Profile, 'name' | 'avatar' | 'avatarY'>; size?: number }) {
+  return <span className="as-av" style={{ width: size, height: size, fontSize: size * 0.42 }}>{p.avatar ? <img src={p.avatar} alt="" style={{ objectPosition: `50% ${p.avatarY ?? 30}%` }} /> : [...(p.name || 'س')][0]}</span>;
 }
 
 function ProfileTab({ status, profile, onSaved, canEdit }: { status: Status; profile: Profile; onSaved: (p: Profile) => void; canEdit: boolean }) {
@@ -78,11 +78,14 @@ function ProfileTab({ status, profile, onSaved, canEdit }: { status: Status; pro
 
       <section className="card">
         <div className="card-h"><div><h3><UserRoundCog size={17} /> الملف الشخصي</h3><small>هيك بيشوفه الزبون براس المحادثة.</small></div></div>
-        <div className="grid2">
-          <Field label="الاسم"><input value={p.name} maxLength={30} onChange={(e) => set('name', e.target.value)} disabled={!canEdit} /></Field>
-          <Field label="تحت الاسم"><input value={p.subtitle} maxLength={60} onChange={(e) => set('subtitle', e.target.value)} disabled={!canEdit} /></Field>
-        </div>
-        <Field label="الصورة" hint="إذا ما حطيت صورة، بيطلع أول حرف من الاسم"><ImageInput value={p.avatar} onChange={(v) => set('avatar', v)} /></Field>
+        <Field label="الاسم" hint="تحت الاسم بيطلع «متصل الآن»، و«يكتب…» وقت الرد، متل الواتساب"><input value={p.name} maxLength={30} onChange={(e) => set('name', e.target.value)} disabled={!canEdit} /></Field>
+        <Field label="صورة البروفايل" hint="إذا ما حطيت صورة، بيطلع أول حرف من الاسم"><ImageInput value={p.avatar} onChange={(v) => set('avatar', v)} /></Field>
+        {p.avatar && <div className="as-crop">
+          <Avatar p={p} size={96} />
+          <label className="field"><span className="lbl">مكان الوجه بالصورة</span>
+            <input type="range" min={0} max={100} value={p.avatarY} disabled={!canEdit} onChange={(e) => set('avatarY', Number(e.target.value))} aria-label="مكان الوجه بالصورة، من فوق لتحت" />
+            <small className="muted">حرّك لحد ما يصير الوجه بنص الدائرة</small></label>
+        </div>}
         <Field label="رسالة الترحيب" hint="أول رسالة بعد الطلب. {الاسم} بيتبدّل باسم المساعد."><textarea rows={3} maxLength={600} value={p.welcome} onChange={(e) => set('welcome', e.target.value)} disabled={!canEdit} /></Field>
         <Field label="أزرار الرد السريع مع الترحيب" hint="لحد 4، كل واحد لحد 40 حرف">
           <div className="as-quick">{quick.map((q, i) => <input key={i} value={q} maxLength={40} placeholder={`زر ${i + 1}`} disabled={!canEdit} onChange={(e) => { const n = [...quick]; n[i] = e.target.value; set('quick', n); }} />)}</div>
@@ -111,7 +114,7 @@ function ProfileTab({ status, profile, onSaved, canEdit }: { status: Status; pro
     <aside className="as-preview" aria-label="معاينة">
       <small className="muted">هيك بتطلع للزبون</small>
       <div className="as-phone">
-        <div className="as-ph-h"><Avatar p={p} size={38} /><div><b>{p.name || '—'}</b>{p.subtitle && <small>{p.subtitle}</small>}</div><X size={16} /></div>
+        <div className="as-ph-h"><ArrowRight size={20} /><Avatar p={p} size={38} /><div><b>{p.name || '—'}</b><small>متصل الآن</small></div></div>
         <p className="as-ph-ai">مساعدة آلية · بتقدر تطلب موظف بأي وقت</p>
         <div className="as-ph-m"><div className="as-b a"><p>{welcome}</p></div></div>
         {p.quick.some(Boolean) && <div className="as-ph-q">{p.quick.filter(Boolean).map((q) => <span key={q}>{q}</span>)}</div>}

@@ -129,7 +129,7 @@ export function chatView(s: Row) {
   const last = msgs.at(-1);
   const p = profileOf(s.workspace_id);
   return {
-    agent: { name: p.name, subtitle: p.subtitle, avatar: p.avatar },
+    agent: { name: p.name, subtitle: p.subtitle, avatar: p.avatar, avatarY: p.avatarY },
     state: s.state, expiresAt: s.expires_at, order: publicOrder(JSON.parse(s.order_json)),
     messages: msgs.map((m) => ({ role: m.role === 'user' ? 'user' : 'assistant', text: m.shown, at: m.at })),
     quick: last?.role === 'assistant' && !ENDED.has(s.state) && last.quick ? JSON.parse(last.quick) : [],
