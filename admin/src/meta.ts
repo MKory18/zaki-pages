@@ -18,6 +18,7 @@ export const HINT: Record<SectionType, string> = {
   text: 'الشرح المطوّل', offers: 'البطاقات تُقرأ من نظام الطلبات', reviews: 'آراء حقيقية تكتبها بنفسك', faq: 'أسئلة تمنع الشراء', comparison: 'منتجنا والبدائل',
   timeline: 'ما يحدث مع الوقت', quiz: 'أسئلة ثم توصية', objections: 'الشك وجوابه', mechanism: 'خطوات ومكوّنات', urgency: 'عدّاد ومخزون حقيقيان',
   form: 'لا يُحذف: هنا يصل الطلب', trust: 'طمأنات قبل الطلب', footer: 'روابط وحقوق', sticky: 'لا يُحذف: يلاحق الزائر', thankyou: 'تظهر بعد الطلب', catalog: 'روابط لصفحاتك المنشورة',
+  video: 'يوتيوب أو فيميو أو mp4، يشتغل لما الزائر يكبس', compare: 'صورتين بينهم خط بيتحرّك', marquee: 'جمل قصيرة بتمشي على عرض الشاشة', imagetext: 'صورة بجنبها كلام', button: 'زر لحاله بين الصور', spacer: 'مسافة أو خط بين قسمين', social: 'روابط حساباتك',
 };
 
 export const FIELDS: Record<SectionType, F[]> = {
@@ -35,9 +36,10 @@ export const FIELDS: Record<SectionType, F[]> = {
   gallery: [title, { k: 'images', l: 'الصور', t: 'images' }, { k: 'layout', l: 'الشكل', t: 'select', opts: [['grid', 'شبكة مربعة'], ['stack', 'ملصق طويل']] }],
   text: [title, { k: 'body', l: 'النص', t: 'area', max: 4000, hint: 'سطر فارغ يبدأ فقرة جديدة' }],
   offers: [title],
-  reviews: [title, { k: 'items', l: 'الآراء', t: 'list', limit: 12, itemLabel: 'رأي', empty: { name: '', text: '', stars: 5, source: 'other' }, fields: [
+  reviews: [title, { k: 'items', l: 'الآراء', t: 'list', limit: 12, itemLabel: 'رأي', empty: { name: '', text: '', stars: 5, source: 'other', photo: '' }, fields: [
     { k: 'name', l: 'الاسم', t: 'rich', max: 60 }, { k: 'text', l: 'الرأي', t: 'rich', max: 400 }, { k: 'stars', l: 'النجوم', t: 'num', min: 1, max: 5 },
     { k: 'source', l: 'المصدر', t: 'select', opts: [['whatsapp', 'واتساب'], ['facebook', 'فيسبوك'], ['call', 'مكالمة'], ['other', 'آخر']] },
+    { k: 'photo', l: 'صورة (اختياري)', t: 'image' },
   ] }],
   faq: [title, { k: 'items', l: 'الأسئلة', t: 'list', limit: 12, itemLabel: 'سؤال', empty: { q: '', a: '' }, fields: [{ k: 'q', l: 'السؤال', t: 'text', max: 200 }, { k: 'a', l: 'الجواب', t: 'area', max: 800 }] }],
   comparison: [title, { k: 'oursLabel', l: 'عنوان عمودنا', t: 'text', max: 40 }, { k: 'theirsLabel', l: 'عنوان البدائل', t: 'text', max: 40 },
@@ -80,4 +82,11 @@ export const FIELDS: Record<SectionType, F[]> = {
     { k: 'upsellImage', l: 'صورة الأب سيل', t: 'image', hint: 'بدون صورة تُستعمل صورة المنتج' },
     { k: 'upsellYes', l: 'زر القبول', t: 'text', max: 40 }, { k: 'upsellNo', l: 'زر الرفض', t: 'text', max: 40 }],
   catalog: [title, { k: 'columns', l: 'الأعمدة', t: 'num', min: 2, max: 4 }, { k: 'limit', l: 'الحد (0 = الكل)', t: 'num', min: 0, max: 60 }],
+  video: [title, { k: 'url', l: 'رابط الفيديو', t: 'text', max: 2048, hint: 'رابط يوتيوب أو فيميو، أو رابط ملف mp4' }, { k: 'poster', l: 'صورة الغلاف (اختياري)', t: 'image', hint: 'ليوتيوب منجيب صورته لحالها' }, { k: 'caption', l: 'سطر تحت الفيديو', t: 'rich', max: 200 }],
+  compare: [title, { k: 'before', l: 'صورة قبل', t: 'image' }, { k: 'after', l: 'صورة بعد', t: 'image' }, { k: 'beforeLabel', l: 'كلمة قبل', t: 'text', max: 30 }, { k: 'afterLabel', l: 'كلمة بعد', t: 'text', max: 30 }],
+  marquee: [{ k: 'items', l: 'الجمل', t: 'strings', max: 80, limit: 10 }, { k: 'speed', l: 'السرعة', t: 'select', opts: [['slow', 'بطيئة'], ['normal', 'عادية'], ['fast', 'سريعة']] }],
+  imagetext: [title, { k: 'text', l: 'النص', t: 'rich', max: 600 }, { k: 'image', l: 'الصورة', t: 'image' }, { k: 'side', l: 'مكان الصورة', t: 'select', opts: [['start', 'يمين'], ['end', 'يسار']] }, { k: 'ctaText', l: 'زر (اختياري)', t: 'text', max: 40, hint: 'إذا كتبت نص بيطلع زر بينزل للطلب' }],
+  button: [{ k: 'text', l: 'نص الزر', t: 'text', max: 40 }, { k: 'target', l: 'لوين بيودّي', t: 'select', opts: [['form', 'لفورم الطلب'], ['url', 'لرابط']] }, { k: 'url', l: 'الرابط', t: 'text', max: 2048, hint: 'بس إذا اخترت رابط' }, { k: 'note', l: 'سطر تحت الزر', t: 'rich', max: 140 }],
+  spacer: [{ k: 'size', l: 'المسافة', t: 'select', opts: [['s', 'صغيرة'], ['m', 'وسط'], ['l', 'كبيرة']] }, { k: 'line', l: 'خط بالنص', t: 'bool' }],
+  social: [title, ...(['whatsapp', 'facebook', 'instagram', 'tiktok', 'telegram', 'youtube'] as const).map((k) => ({ k, l: { whatsapp: 'واتساب', facebook: 'فيسبوك', instagram: 'إنستغرام', tiktok: 'تيك توك', telegram: 'تيليجرام', youtube: 'يوتيوب' }[k], t: 'text' as const, max: 2048 }))],
 };

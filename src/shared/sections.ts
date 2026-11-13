@@ -73,7 +73,7 @@ const sectionVariants = [
     items: z.array(z.object({
       name: rich(60), text: rich(400), stars: z.number().int().min(1).max(5).default(5),
       source: z.enum(['whatsapp', 'facebook', 'call', 'other']).default('other'),
-      addedBy: text(80), addedAt: text(40),
+      addedBy: text(80), addedAt: text(40), photo: imageUrl,
     })).max(12).default([]) }),
   z.object({ ...base, type: z.literal('faq'), title: rich(120, 'أسئلة شائعة'),
     items: z.array(z.object({ q: text(200), a: text(800) })).max(12).default([]) }),
@@ -134,6 +134,19 @@ const sectionVariants = [
   z.object({ ...base, type: z.literal('catalog'), title: rich(120, 'عروض أخرى'),
     columns: z.number().int().min(2).max(4).default(3),
     limit: z.number().int().min(0).max(60).default(0) }),
+  // YouTube, Vimeo or an mp4 address. Nothing loads from the video site until the visitor presses play.
+  z.object({ ...base, type: z.literal('video'), title: rich(120), url: externalUrl, poster: imageUrl, caption: rich(200) }),
+  z.object({ ...base, type: z.literal('compare'), title: rich(120), before: imageUrl, after: imageUrl,
+    beforeLabel: text(30, 'قبل'), afterLabel: text(30, 'بعد') }),
+  z.object({ ...base, type: z.literal('marquee'), items: z.array(text(80)).max(10).default([]),
+    speed: z.enum(['slow', 'normal', 'fast']).default('normal') }),
+  z.object({ ...base, type: z.literal('imagetext'), title: rich(120), text: rich(600), image: imageUrl,
+    side: z.enum(['start', 'end']).default('start'), ctaText: text(40) }),
+  z.object({ ...base, type: z.literal('button'), text: text(40, 'اطلب الآن'),
+    target: z.enum(['form', 'url']).default('form'), url: externalUrl, note: rich(140) }),
+  z.object({ ...base, type: z.literal('spacer'), size: z.enum(['s', 'm', 'l']).default('m'), line: z.boolean().default(false) }),
+  z.object({ ...base, type: z.literal('social'), title: rich(120, 'تابعنا'),
+    whatsapp: externalUrl, facebook: externalUrl, instagram: externalUrl, tiktok: externalUrl, telegram: externalUrl, youtube: externalUrl }),
 ] as const;
 
 export const landingSectionSchema = z.discriminatedUnion('type', sectionVariants);
@@ -197,6 +210,7 @@ export const SECTION_LABEL: Record<SectionType, string> = {
   timeline: 'خط زمني', quiz: 'اختبار قصير', objections: 'الاعتراضات وجوابها', mechanism: 'كيف يشتغل',
   urgency: 'تحفيز', form: 'نموذج الطلب', trust: 'ضمانات', footer: 'التذييل', sticky: 'زر عائم',
   thankyou: 'صفحة الشكر', catalog: 'صفحات أخرى',
+  video: 'فيديو', compare: 'قبل وبعد', marquee: 'شريط متحرك', imagetext: 'صورة مع نص', button: 'زر طلب', spacer: 'فاصل', social: 'وسائل التواصل',
 };
 
 /** One Arabic sentence naming the section, position, field and limit. */
@@ -243,6 +257,7 @@ const SEEDS: Partial<Record<SectionType, Record<string, unknown>>> = {
   objections: { items: [{ doubt: '', answer: '' }] },
   mechanism: { steps: [{ title: '', text: '' }] },
   trust: { items: [] },
+  marquee: { items: ['توصيل مجاني لكل المحافظات', 'الدفع عند الاستلام', 'عرض لفترة محدودة'] },
 };
 
 export function newSection<T extends SectionType>(type: T, over: Record<string, unknown> = {}): SectionOf<T> {

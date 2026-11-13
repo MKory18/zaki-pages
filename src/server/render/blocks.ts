@@ -96,6 +96,7 @@ function bestValueId(offers: OmsOffer[]): string | null {
 const pieces = (o: OmsOffer) => `${o.quantity} قطعة${o.freeQuantity ? ` + ${o.freeQuantity} هدية` : ''}`;
 
 type R<T extends Section['type']> = (s: SectionOf<T>, c: BlockCtx) => string;
+const lookStyleOf = (s: Section) => lookStyle(s.look);
 function wrap(s: Section, cls: string, inner: string): string {
   return `<section class="s ${cls}" data-sid="${e(s.id)}"${lookStyle(s.look)}><div class="w">${inner}</div></section>`;
 }
@@ -165,7 +166,7 @@ const SOURCE_AR = { whatsapp: 'عبر واتساب', facebook: 'عبر فيسب�
 const reviews: R<'reviews'> = (s, c) => {
   const items = s.items.filter((it) => it.text);
   if (!items.length) return isPreview(c) ? wrap(s, '', ph(c, 'آراء العملاء — تضيف آراءً حقيقية من زبائنك')) : '';
-  return wrap(s, '', `${h2(c, s.title)}<div class="rv">${items.map((it) => `<article><div class="stars" aria-label="${it.stars} من 5">${'★'.repeat(it.stars)}</div><p>${rich(it.text)}</p><cite>${rich(it.name)}${SOURCE_AR[it.source] ? ` <small>· ${SOURCE_AR[it.source]}</small>` : ''}</cite></article>`).join('')}</div>`);
+  return wrap(s, '', `${h2(c, s.title)}<div class="rv">${items.map((it) => `<article>${it.photo ? img(it.photo, 'rv-ph') : ''}<div class="stars" aria-label="${it.stars} من 5">${'★'.repeat(it.stars)}</div><p>${rich(it.text)}</p><cite>${rich(it.name)}${SOURCE_AR[it.source] ? ` <small>· ${SOURCE_AR[it.source]}</small>` : ''}</cite></article>`).join('')}</div>`);
 };
 
 const faq: R<'faq'> = (s, c) => {
@@ -304,9 +305,70 @@ const catalog: R<'catalog'> = (s, c) => {
   return wrap(s, '', `${h2(c, s.title)}<div class="cat" style="--cols:${s.columns}">${list.map((p) => `<a href="/lp/${e(p.slug)}">${p.image ? img(p.image) : ''}<span>${e(p.name)}</span></a>`).join('')}</div>`);
 };
 
+// ── sections added after the YouCan survey ──
+/** YouTube id from any of its link shapes. */
+export function youtubeId(url: string): string {
+  const m = url.match(/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/)|youtu\.be\/)([\w-]{11})/);
+  return m ? m[1] : '';
+}
+const vimeoId = (url: string) => url.match(/vimeo\.com\/(?:video\/)?(\d{6,12})/)?.[1] ?? '';
+const PLAY = '<svg width="64" height="64" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="31" fill="rgba(0,0,0,.55)"/><path d="M26 20v24l20-12z" fill="#fff"/></svg>';
+
+const video: R<'video'> = (s, c) => {
+  const yt = youtubeId(s.url), vm = vimeoId(s.url), mp4 = /^https:\/\/[^\s"'<>]+\.(mp4|webm)(\?|$)/i.test(s.url);
+  if (!yt && !vm && !mp4) return isPreview(c) ? wrap(s, '', ph(c, 'فيديو — حط رابط يوتيوب أو فيميو أو mp4')) : '';
+  const poster = s.poster || (yt ? `https://i.ytimg.com/vi/${yt}/hqdefault.jpg` : '');
+  // Nothing from the video site loads until the visitor asks: the page stays light and private.
+  const box = mp4
+    ? `<video class="vid-v" controls playsinline preload="none"${poster ? ` poster="${e(poster)}"` : ''} src="${e(s.url)}"></video>`
+    : `<button type="button" class="vid-p" data-video="${yt ? `https://www.youtube-nocookie.com/embed/${yt}?autoplay=1&rel=0&playsinline=1` : `https://player.vimeo.com/video/${vm}?autoplay=1`}" aria-label="تشغيل الفيديو">${poster ? img(poster, 'vid-i') : ''}${PLAY}</button>`;
+  return wrap(s, '', `${h2(c, s.title)}<div class="vid">${box}</div>${s.caption ? `<p class="vid-c">${rich(s.caption)}</p>` : ''}`);
+};
+
+const compare: R<'compare'> = (s, c) => {
+  if (!s.before || !s.after) return isPreview(c) ? wrap(s, '', ph(c, 'قبل وبعد — ارفع الصورتين')) : '';
+  return wrap(s, '', `${h2(c, s.title)}<div class="ba" data-ba style="--p:50%">${img(s.after, 'ba-a')}<div class="ba-b">${img(s.before, '')}</div><span class="ba-l ba-lb">${e(s.beforeLabel)}</span><span class="ba-l ba-la">${e(s.afterLabel)}</span><span class="ba-h" aria-hidden="true"></span><input type="range" min="0" max="100" value="50" aria-label="حرّك لتقارن ${e(s.beforeLabel)} و${e(s.afterLabel)}"></div>`);
+};
+
+const marquee: R<'marquee'> = (s, c) => {
+  const items = s.items.filter(Boolean);
+  if (!items.length) return isPreview(c) ? `<div data-sid="${e(s.id)}">${ph(c, 'شريط متحرك — اكتب جمل قصيرة')}</div>` : '';
+  const row = items.map((t) => `<span>${e(t)}</span><i aria-hidden="true">✦</i>`).join('');
+  return `<div class="mq" data-sid="${e(s.id)}" data-sp="${s.speed}"${lookStyleOf(s)} role="marquee" aria-label="${e(items.join('، '))}"><div class="mq-t" aria-hidden="true">${row}${row}${row}${row}</div></div>`;
+};
+
+const imagetext: R<'imagetext'> = (s, c) => {
+  if (!s.image && !s.text && !s.title) return isPreview(c) ? wrap(s, '', ph(c, 'صورة مع نص — ارفع صورة واكتب جملتين')) : '';
+  const cta = s.ctaText ? `<a class="btn" href="#lp-form" data-go>${e(s.ctaText)}</a>` : '';
+  return wrap(s, '', `<div class="it" data-side="${s.side}">${s.image ? img(s.image, 'it-i') : ph(c, 'الصورة')}<div class="it-t">${s.title ? `<h2 class="h2"${ed(c, 'title')}>${rich(s.title)}</h2>` : ''}${s.text ? `<p${ed(c, 'text')}>${rich(s.text)}</p>` : ''}${cta}</div></div>`);
+};
+
+const button: R<'button'> = (s, c) => {
+  const toUrl = s.target === 'url' && s.url;
+  const a = toUrl ? `<a class="btn" href="${e(s.url)}" target="_blank" rel="noopener noreferrer">${e(s.text)}</a>` : `<a class="btn" href="#lp-form" data-go>${e(s.text)}</a>`;
+  return wrap(s, 'cta', `${a}${s.note ? `<p class="cta-n">${rich(s.note)}</p>` : ''}`);
+};
+
+const spacer: R<'spacer'> = (s) => `<div class="spx" data-sid="${e(s.id)}" data-size="${s.size}">${s.line ? '<hr>' : ''}</div>`;
+
+const SOCIAL: Record<string, [string, string]> = {
+  whatsapp: ['واتساب', 'M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2Z'],
+  facebook: ['فيسبوك', 'M14 8h3V4h-3a4 4 0 0 0-4 4v2H8v4h2v8h4v-8h3l1-4h-4V8Z'],
+  instagram: ['إنستغرام', 'M7 3h10a4 4 0 0 1 4 4v10a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4Zm5 5a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z'],
+  tiktok: ['تيك توك', 'M14 3h3a4 4 0 0 0 4 4v3a7 7 0 0 1-4-1.3V15a6 6 0 1 1-6-6v3a3 3 0 1 0 3 3V3Z'],
+  telegram: ['تيليجرام', 'M21 4 3 11l5 2 2 6 3-4 5 4 3-15Z'],
+  youtube: ['يوتيوب', 'M22 8s0-3-3-3H5C2 5 2 8 2 8v8s0 3 3 3h14c3 0 3-3 3-3V8ZM10 9l5 3-5 3V9Z'],
+};
+const social: R<'social'> = (s, c) => {
+  const links = (Object.keys(SOCIAL) as (keyof typeof SOCIAL)[]).filter((k) => (s as any)[k]);
+  if (!links.length) return isPreview(c) ? wrap(s, '', ph(c, 'وسائل التواصل — حط روابط حساباتك')) : '';
+  return wrap(s, '', `${h2(c, s.title)}<div class="soc">${links.map((k) => `<a href="${e((s as any)[k])}" target="_blank" rel="noopener noreferrer" aria-label="${SOCIAL[k][0]}"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="${SOCIAL[k][1]}"/></svg></a>`).join('')}</div>`);
+};
+
 const RENDER: { [K in Section['type']]: R<K> } = {
   announcement, hero, slider, benefits, gallery, text: textBlock, offers: offersBlock, reviews, faq, comparison,
   timeline, quiz, objections, mechanism, urgency, form, trust, footer, sticky, thankyou, catalog,
+  video, compare, marquee, imagetext, button, spacer, social,
 };
 
 export function renderSections(sections: Section[], ctx: BlockCtx): string {

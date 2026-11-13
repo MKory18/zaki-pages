@@ -127,8 +127,8 @@ test('design ids are unique and accent stays legible as ink', () => {
   }
 });
 
-test('all 21 section types render in public and preview without throwing', () => {
-  assert.equal(SECTION_TYPES.length, 21);
+test('all 28 section types render in public and preview without throwing', () => {
+  assert.equal(SECTION_TYPES.length, 28);
   const c = buildContent('offer-first', DESIGNS[0].id, product);
   c.sections = SECTION_TYPES.map((t) => newSection(t));
   renderPage(input(c)); renderPage(input(c, 'preview'));
@@ -284,4 +284,33 @@ test('a YouCan builder page becomes the same strip of pictures, its form and its
   assert.equal((s[2] as any).look.background.image, 'https://cdn.example.com/bg.png');
   assert.equal((s[4] as any).text, 'اطلب الان');
   assert.equal((s[1] as any).layout, 'stack');
+});
+
+test('the sections YouCan had and we lacked render, and the video waits for a press', async () => {
+  const { youtubeId } = await import('../src/server/render/blocks.ts');
+  for (const u of ['https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'https://youtu.be/dQw4w9WgXcQ?t=3', 'https://youtube.com/shorts/dQw4w9WgXcQ']) assert.equal(youtubeId(u), 'dQw4w9WgXcQ', u);
+  const c = buildContent('offer-first', 'cod-clean', product);
+  const at = c.sections.findIndex((s) => s.type === 'form');
+  c.sections.splice(at, 0,
+    newSection('video', { url: 'https://youtu.be/dQw4w9WgXcQ', title: 'شوف بعينك' }),
+    newSection('compare', { before: 'https://cdn.example.com/b.jpg', after: 'https://cdn.example.com/a.jpg' }),
+    newSection('marquee'),
+    newSection('imagetext', { image: 'https://cdn.example.com/i.jpg', title: 'مصنوع بعناية', text: 'كلام', ctaText: 'اطلب' }),
+    newSection('button', { text: 'اطلب هلأ' }),
+    newSection('spacer', { line: true }),
+    newSection('social', { whatsapp: 'https://wa.me/962790000000', instagram: 'https://instagram.com/x' }),
+  );
+  const html = renderPage(input(c));
+  assert.match(html, /data-video="https:\/\/www\.youtube-nocookie\.com\/embed\/dQw4w9WgXcQ\?autoplay=1/);
+  assert.ok(!/<iframe[^>]*youtube/.test(html), 'no video player until the visitor presses play');
+  assert.match(html, /i\.ytimg\.com\/vi\/dQw4w9WgXcQ\/hqdefault\.jpg/);
+  assert.match(html, /class="ba" data-ba/);
+  assert.match(html, /class="mq"[^>]*><div class="mq-t"/);
+  assert.ok(html.includes('توصيل مجاني لكل المحافظات'));
+  assert.match(html, /class="it" data-side="start"/);
+  assert.match(html, /class="s cta"[\s\S]*?href="#lp-form" data-go>اطلب هلأ</);
+  assert.match(html, /class="spx"[^>]*><hr>/);
+  assert.match(html, /class="soc"><a href="https:\/\/wa\.me\/962790000000"/);
+  const bad = renderPage(input({ ...c, sections: [newSection('video', { url: 'https://evil.example.com/x' }), ...c.sections.filter((s) => s.type === 'form')] }));
+  assert.ok(!bad.includes('evil.example.com'), 'an unknown video address is not embedded');
 });

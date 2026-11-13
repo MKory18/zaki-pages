@@ -24,7 +24,7 @@ const PIXEL_CONNECT = 'https://www.facebook.com https://connect.facebook.net htt
 export const SELLING_CSP = [
   `default-src 'self'`, `script-src 'self' ${PIXEL_SCRIPT}`, `connect-src 'self' ${PIXEL_CONNECT}`,
   `img-src 'self' data: https:${config.production ? '' : ' http:'}`, `style-src 'self' 'unsafe-inline'`, `font-src 'self'`,
-  `frame-src https://www.facebook.com https://td.doubleclick.net https://www.googletagmanager.com`,
+  `frame-src https://www.facebook.com https://td.doubleclick.net https://www.googletagmanager.com https://www.youtube-nocookie.com https://player.vimeo.com`, `media-src 'self' https:`,
   `object-src 'none'`, `base-uri 'self'`, `form-action 'self'`, `frame-ancestors 'self'`,
 ].join('; ');
 

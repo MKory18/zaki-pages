@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { AlignCenter, AlignLeft, AlignRight, BadgeCheck, CalendarClock, CircleHelp, ClipboardList, Columns3, Flag, FlaskConical, Gift, Image, Images, LayoutPanelTop, ListChecks, Megaphone, MessageSquareQuote, MousePointerClick, Paintbrush, PanelBottom, RotateCcw, ShieldCheck, ShoppingBag, Sparkles, Store, Table, Timer, Type, Wrench } from 'lucide-react';
+import { Clapperboard, Columns2, MoveHorizontal, PanelRight, MousePointer2, SeparatorHorizontal, Share2, AlignCenter, AlignLeft, AlignRight, BadgeCheck, CalendarClock, CircleHelp, ClipboardList, Columns3, Flag, FlaskConical, Gift, Image, Images, LayoutPanelTop, ListChecks, Megaphone, MessageSquareQuote, MousePointerClick, Paintbrush, PanelBottom, RotateCcw, ShieldCheck, ShoppingBag, Sparkles, Store, Table, Timer, Type, Wrench } from 'lucide-react';
 import { Field, ImageInput, Toggle } from './Fields.tsx';
 import { FontPicker } from './FontPicker.tsx';
 import { lookSchema, type Look, type SectionType } from '../../src/shared/sections.ts';
@@ -8,6 +8,7 @@ export const SECTION_ICON: Record<SectionType, typeof Type> = {
   announcement: Megaphone, hero: LayoutPanelTop, slider: Images, benefits: ListChecks, gallery: Image, text: Type, offers: Gift,
   reviews: MessageSquareQuote, faq: CircleHelp, comparison: Table, timeline: CalendarClock, quiz: FlaskConical, objections: ShieldCheck,
   mechanism: Wrench, urgency: Timer, form: ClipboardList, trust: BadgeCheck, footer: PanelBottom, sticky: MousePointerClick, thankyou: Sparkles, catalog: Store,
+  video: Clapperboard, compare: Columns2, marquee: MoveHorizontal, imagetext: PanelRight, button: MousePointer2, spacer: SeparatorHorizontal, social: Share2,
 };
 
 function setPath(obj: any, path: string, value: unknown): any {

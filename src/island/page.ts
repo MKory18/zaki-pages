@@ -338,6 +338,21 @@ $$('[data-slider]').forEach((root) => {
   play();
 });
 
+// The video site loads only now, on the visitor's press.
+document.addEventListener('click', (ev) => {
+  const b = (ev.target as HTMLElement).closest<HTMLButtonElement>('[data-video]');
+  if (!b) return;
+  const f = document.createElement('iframe');
+  f.src = b.dataset.video!; f.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen'; f.allowFullscreen = true; f.title = 'فيديو';
+  b.replaceWith(f);
+});
+$$('[data-ba]').forEach((ba) => {
+  const r = $<HTMLInputElement>('input', ba)!;
+  // RTL: the range runs right to left, the cut runs from the start edge.
+  const set = () => ba.style.setProperty('--p', `${r.value}%`);
+  r.addEventListener('input', set); set();
+});
+
 $$('[data-quiz]').forEach((q) => {
   const res = $('.res', q);
   q.addEventListener('click', (e) => {
