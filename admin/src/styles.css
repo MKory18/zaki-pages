@@ -388,3 +388,15 @@ html[data-mode=dark] .stage.t-good{background:#0b2e1d;color:#75e0a7}html[data-mo
 .as-drawer-h{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
 .as-drawer-h div{display:grid;gap:4px}
 .as-drawer .as-log{flex:1;max-height:none}
+
+/* the page's AI assistant switch in the editor top bar */
+.ai-chip{display:inline-flex;align-items:center;gap:7px;height:36px;padding:0 10px 0 8px;border:1px solid var(--line);border-radius:999px;background:var(--panel);color:var(--ink2);font-weight:700;font-size:calc(13px*var(--fs));cursor:pointer;white-space:nowrap}
+.ai-chip:hover{background:var(--hover)}
+.ai-chip.on{border-color:var(--brand);color:var(--brand);background:color-mix(in srgb,var(--brand) 9%,var(--panel))}
+.ai-chip.warn.on{border-color:#f59e0b;color:#b45309}
+.ai-chip:disabled{cursor:default;opacity:.85}
+.ai-knob{position:relative;width:30px;height:17px;border-radius:99px;background:var(--line2);flex:none;transition:background .15s}
+.ai-knob::after{content:"";position:absolute;top:2px;inset-inline-start:2px;width:13px;height:13px;border-radius:50%;background:#fff;box-shadow:0 1px 2px #0003;transition:inset-inline-start .15s}
+.ai-chip.on .ai-knob{background:var(--brand)}.ai-chip.warn.on .ai-knob{background:#f59e0b}
+.ai-chip.on .ai-knob::after{inset-inline-start:15px}
+@media(max-width:640px){.ai-chip span{display:none}}
