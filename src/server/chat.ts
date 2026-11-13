@@ -5,7 +5,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { config } from './config.ts';
 import { all, audit, get, run, uid, type Row } from './db.ts';
-import { hmac, safeEqual } from './secrets.ts';
+import { hmac, safeEqual, sha256 } from './secrets.ts';
 import { oms, OmsRejected } from './oms.ts';
 import { esc, notifyText } from './telegram.ts';
 import { SYSTEM_PROMPT, TOOLS } from './chat-prompt.ts';
@@ -268,7 +268,7 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
     }
     case 'update_delivery_address': {
       try {
-        const r = await oms.chatAction(s.order_number, 'address', { token: addon, city: v.city, address: v.address });
+        const r = await oms.chatAction(s.order_number, 'address', { token: addon, city: v.city, address: v.address }, `chat-address:${s.id}:${ctx.userMsgId}:${sha256(`${v.city}|${v.address}`).slice(0, 16)}`);
         changed(ctx, r.order); log('chat.address', { city: v.city });
         return { data: { ok: true, order: r.order } };
       } catch (e) { return omsFail(e); }
@@ -325,7 +325,7 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
     case 'schedule_callback': {
       const note = [v.when && `الوقت المناسب: ${v.when}`, v.note].filter(Boolean).join(' — ') || 'الزبون طلب اتصال';
       try {
-        await oms.chatAction(s.order_number, 'follow-up', { token: addon, kind: 'callback', note, ...(v.when ? { when: v.when } : {}) });
+        await oms.chatAction(s.order_number, 'follow-up', { token: addon, kind: 'callback', note, ...(v.when ? { when: v.when } : {}) }, `chat-callback:${s.id}:${ctx.userMsgId}`);
         if (OPEN.has(current(s.id).state)) setState(s.id, 'CALLBACK_REQUESTED', `, outcome='callback'`);
         log('chat.callback', { when: v.when });
         teamNote(s, `📞 زبون طلب اتصال من محادثة سارة\n${esc(note)}`);
@@ -334,7 +334,7 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
     }
     case 'transfer_to_human': {
       try {
-        await oms.chatAction(s.order_number, 'follow-up', { token: addon, kind: 'human', note: v.reason });
+        await oms.chatAction(s.order_number, 'follow-up', { token: addon, kind: 'human', note: v.reason }, `chat-human:${s.id}:${ctx.userMsgId}`);
         if (OPEN.has(current(s.id).state)) setState(s.id, 'HUMAN_HANDOFF', `, outcome='human'`);
         log('chat.human', { reason: v.reason });
         teamNote(s, `🙋 زبون بدو موظف (محادثة سارة)\nالسبب: ${esc(v.reason)}`);

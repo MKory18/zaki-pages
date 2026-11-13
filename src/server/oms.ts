@@ -64,8 +64,8 @@ export const oms = {
   chatOrder: (orderNumber: string, token: string, timeoutMs = 6000) =>
     call<ChatOrder>('GET', `/orders/${encodeURIComponent(orderNumber)}?${new URLSearchParams({ token })}`, undefined, {}, timeoutMs),
   /** A decision the customer made in the chat. Idempotent per key; the OMS writes the status, never this system. */
-  chatAction: (orderNumber: string, action: ChatAction, body: Record<string, unknown>, idem?: string) =>
-    call<{ order: ChatOrder; already?: boolean }>('POST', `/orders/${encodeURIComponent(orderNumber)}/${action}`, body, idem ? { 'idempotency-key': idem } : {}, 9000),
+  chatAction: (orderNumber: string, action: ChatAction, body: Record<string, unknown>, idem: string) =>
+    call<{ order: ChatOrder; already?: boolean }>('POST', `/orders/${encodeURIComponent(orderNumber)}/${action}`, body, { 'idempotency-key': idem }, 9000),
   invalidate(productId?: string) {
     if (productId) mem.delete(`p:${productId}`);
     else for (const k of mem.keys()) if (k.startsWith('p:')) mem.delete(k);

@@ -182,12 +182,14 @@ api.get('/orders/:n', (c) => {
 api.post('/orders/:n/:action{confirm|cancel|address|offer|follow-up}', async (c) => {
   const action = c.req.param('action');
   const key = c.req.header('idempotency-key');
+  // The real door requires a key on every write.
+  if (!key) return c.json(envelope('IDEMPOTENCY_KEY_REQUIRED'), 400);
   const b = await c.req.json().catch(() => ({}));
   const o = owned(c.req.param('n'), b.token);
   if (o === 404) return c.json(envelope('NOT_FOUND'), 404);
   if (o === 401) return c.json({ error: 'الرمز غير صالح' }, 401);
   const ord = o as Stored;
-  const slot = key ? `${ord.orderNumber}:${action}:${key}` : '';
+  const slot = `${ord.orderNumber}:${action}:${key}`;
   if (slot && chatIdem.has(slot)) { const r = chatIdem.get(slot)!; return c.json(r.body as object, r.status as 200); }
   const done = (status: number, body: unknown) => { if (slot) chatIdem.set(slot, { status, body }); return c.json(body as object, status as 200); };
   const status = ord.status ?? 'NEW';
@@ -218,7 +220,7 @@ api.post('/orders/:n/:action{confirm|cancel|address|offer|follow-up}', async (c)
     ord.payload = { ...ord.payload, city: b.city, address: b.address.trim() }; log('تعديل العنوان');
   } else {
     const offer = p.offers.find((x) => x.id === b.offerId && !x.postOrder);
-    if (!offer) return done(404, { error: 'العرض غير متاح' });
+    if (!offer) return done(404, envelope('OFFER_NOT_FOUND'));
     ord.payload = { ...ord.payload, offerId: offer.id }; log(`تبديل العرض إلى ${offer.name}`);
   }
   const q = price(p, ord.payload.offerId, ord.payload.city);
