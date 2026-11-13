@@ -105,6 +105,8 @@ CREATE TABLE IF NOT EXISTS assistant (workspace_id TEXT PRIMARY KEY, profile TEX
 `);
 // A test chat from the owner's screen: same engine, a practice order, nothing sent anywhere.
 addColumn('chat_sessions', 'sandbox', 'INTEGER NOT NULL DEFAULT 0');
+// What the customer chose that the order has no field for (size, colour, model), as the assistant recorded it.
+addColumn('chat_sessions', 'details', 'TEXT');
 
 export function tx<T>(fn: () => T): T {
   db.exec('BEGIN IMMEDIATE');

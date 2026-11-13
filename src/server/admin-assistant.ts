@@ -45,9 +45,10 @@ const sandboxOf = (c: Context<any>): Row | undefined => get('SELECT * FROM chat_
 
 adminApp.post('/assistant/test', atLeast('editor'), async (c) => {
   if (!config.aiKey) return c.json({ error: 'ما في مفتاح للموديل: ضيف AI_API_KEY بإعدادات التطبيق بـ Coolify' }, 409);
-  const b = await c.req.json().catch(() => ({})) as { productId?: unknown };
-  if (typeof b.productId !== 'string' || !b.productId) return c.json({ error: 'اختار منتج' }, 400);
-  try { return c.json(await openSandbox(ws(c), b.productId)); } catch (e) {
+  const b = await c.req.json().catch(() => ({})) as { productId?: unknown; pageId?: unknown };
+  const pageId = typeof b.pageId === 'string' ? b.pageId : '';
+  if (!pageId && (typeof b.productId !== 'string' || !b.productId)) return c.json({ error: 'اختار منتج أو صفحة' }, 400);
+  try { return c.json(await openSandbox(ws(c), String(b.productId ?? ''), pageId)); } catch (e) {
     if (e instanceof SandboxRefused || e instanceof OmsRejected) return c.json({ error: e instanceof SandboxRefused ? e.body.error : e.body.error }, e.status as 400);
     if (e instanceof OmsDown) return c.json({ error: 'تعذر الوصول إلى نظام الطلبات الآن' }, 503);
     throw e;
@@ -82,7 +83,7 @@ adminApp.post('/assistant/test/:id/messages', atLeast('editor'), async (c) => {
 const STATES = ['ACTIVE', 'WAITING_FOR_CUSTOMER', 'CONFIRMED', 'REJECTED', 'CALLBACK_REQUESTED', 'HUMAN_HANDOFF', 'EXPIRED', 'CLOSED', 'FAILED'];
 adminApp.get('/chats', (c) => {
   const state = c.req.query('state');
-  const rows = all(`SELECT s.id, s.order_number, s.state, s.outcome, s.user_msgs, s.created_at, s.updated_at, s.order_json, p.name page_name, p.slug
+  const rows = all(`SELECT s.id, s.order_number, s.state, s.outcome, s.details, s.user_msgs, s.created_at, s.updated_at, s.order_json, p.name page_name, p.slug
     FROM chat_sessions s LEFT JOIN pages p ON p.id=s.page_id WHERE s.workspace_id=? AND s.sandbox=0 ${state && STATES.includes(state) ? 'AND s.state=?' : ''}
     ORDER BY s.created_at DESC LIMIT 200`, ...[ws(c), ...(state && STATES.includes(state) ? [state] : [])]);
   const counts = Object.fromEntries(all(`SELECT state, COUNT(*) n FROM chat_sessions WHERE workspace_id=? AND sandbox=0 AND created_at>? GROUP BY state`, ws(c), Date.now() - 30 * 864e5).map((r) => [r.state, r.n]));
@@ -90,7 +91,7 @@ adminApp.get('/chats', (c) => {
     counts,
     chats: rows.map((r) => {
       const o = JSON.parse(r.order_json);
-      return { id: r.id, orderNumber: r.order_number, state: r.state, outcome: r.outcome, messages: r.user_msgs, createdAt: r.created_at, updatedAt: r.updated_at, page: r.page_name ?? '', slug: r.slug ?? '', customer: o.customer?.name ?? '', cod: o.cod, currency: o.currency };
+      return { id: r.id, orderNumber: r.order_number, state: r.state, outcome: r.outcome, details: r.details ?? '', messages: r.user_msgs, createdAt: r.created_at, updatedAt: r.updated_at, page: r.page_name ?? '', slug: r.slug ?? '', customer: o.customer?.name ?? '', cod: o.cod, currency: o.currency };
     }),
   });
 });
@@ -108,5 +109,5 @@ adminApp.get('/chats/:id', (c) => {
     if (m.role === 'system') out.push({ kind: 'note', text: api.content, at: m.at });
     return out;
   });
-  return c.json({ id: s.id, orderNumber: s.order_number, state: s.state, outcome: s.outcome, sandbox: !!s.sandbox, order: JSON.parse(s.order_json), messages: msgs });
+  return c.json({ id: s.id, orderNumber: s.order_number, state: s.state, outcome: s.outcome, details: s.details ?? '', sandbox: !!s.sandbox, order: JSON.parse(s.order_json), messages: msgs });
 });

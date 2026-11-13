@@ -110,7 +110,14 @@ const sectionVariants = [
     messengerAfter: z.boolean().default(true),
     messengerLabel: text(40, 'راسلنا على ماسنجر'),
     messengerMessage: text(300, 'مرحبًا، طلبي رقم {رقم_الطلب}'),
-    aiChat: z.boolean().default(false) }),
+    aiChat: z.boolean().default(false),
+    // This page's own assistant; anything left empty falls back to the general profile.
+    aiName: text(30),
+    aiAvatar: imageUrl,
+    aiAvatarY: z.number().int().min(0).max(100).default(30),
+    aiWelcome: text(600),
+    /** This page's own instructions for the assistant (sizes and colours for clothes, usage for a cream…). */
+    aiPrompt: text(3000) }),
   z.object({ ...base, type: z.literal('trust'),
     items: z.array(z.object({ title: rich(40), text: rich(80) })).max(4).default([]) }),
   z.object({ ...base, type: z.literal('footer'), text: rich(200),

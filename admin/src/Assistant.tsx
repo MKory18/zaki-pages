@@ -15,7 +15,7 @@ const STATE_TONE: Record<string, string> = { CONFIRMED: 'ok', REJECTED: 'bad', H
 const TOOL_AR: Record<string, string> = {
   get_order_details: 'قرأ الطلب', get_product_information: 'قرأ معلومات المنتج', update_delivery_address: 'عدّل العنوان', update_order_quantity: 'بدّل العرض',
   calculate_order_total: 'حسب سعر', request_order_confirmation: 'طلب تأكيد الطلب', request_order_cancellation: 'طلب إلغاء الطلب', schedule_callback: 'طلب اتصال',
-  transfer_to_human: 'حوّل لموظف', end_chat_session: 'سكّر المحادثة',
+  transfer_to_human: 'حوّل لموظف', end_chat_session: 'سكّر المحادثة', record_order_details: 'حفظ تفاصيل الطلب (مقاس، لون…)',
 };
 const EXAMPLE = `مثال:
 - اسمك سارة، بنت شامية لطيفة، بتحكي متل صاحبة محل بتعرف زباينها.
@@ -25,7 +25,9 @@ const EXAMPLE = `مثال:
 
 /** The assistant: who it is, how it talks, a test chat, and its conversations with customers. */
 export function Assistant({ canEdit }: { canEdit: boolean }) {
-  const [tab, setTab] = useState<Tab>('profile');
+  // Arriving from a page's editor ("save and test"): straight to a test chat as that page.
+  const [testPage] = useState(() => new URLSearchParams(location.search).get('test') ?? '');
+  const [tab, setTab] = useState<Tab>(testPage ? 'test' : 'profile');
   const [status, setStatus] = useState<Status | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [err, setErr] = useState('');
@@ -38,7 +40,7 @@ export function Assistant({ canEdit }: { canEdit: boolean }) {
     </div>
     {err && <p className="err-text">{err}</p>}
     {!profile || !status ? !err && <div className="spinner" /> : tab === 'profile' ? <ProfileTab status={status} profile={profile} onSaved={setProfile} canEdit={canEdit} />
-      : tab === 'test' ? <TestTab status={status} profile={profile} /> : <ChatsTab />}
+      : tab === 'test' ? <TestTab status={status} profile={profile} initialPage={testPage} /> : <ChatsTab />}
   </div>;
 }
 
@@ -143,9 +145,15 @@ async function readSSE(body: ReadableStream<Uint8Array>, on: (ev: string, data: 
 
 type Line = { kind: 'user' | 'assistant' | 'tool' | 'note' | 'card'; text: string; ok?: boolean; detail?: string };
 
-function TestTab({ status, profile }: { status: Status; profile: Profile }) {
+function TestTab({ status, profile, initialPage }: { status: Status; profile: Profile; initialPage: string }) {
   const [products, setProducts] = useState<{ id: string; name: string; status: string }[] | null>(null);
   const [productId, setProductId] = useState('');
+  // A landing page brings its own product and its own assistant (name, photo, welcome, instructions).
+  const [pages, setPages] = useState<{ id: string; name: string; productId: string | null }[]>([]);
+  const [pageId, setPageId] = useState(initialPage);
+  const [agent, setAgent] = useState<{ name: string; avatar: string; avatarY: number } | null>(null);
+  const autoStarted = useRef(false);
+  useEffect(() => { api<any>('/pages').then((r) => setPages((r.pages ?? r).filter((p: any) => p.productId))).catch(() => {}); }, []);
   const [id, setId] = useState('');
   const [lines, setLines] = useState<Line[]>([]);
   const [quick, setQuick] = useState<string[]>([]);
@@ -160,11 +168,13 @@ function TestTab({ status, profile }: { status: Status; profile: Profile }) {
   const start = async () => {
     setErr(''); setBusy(true);
     try {
-      const r = await api<{ id: string }>('/assistant/test', 'POST', { productId });
+      const r = await api<{ id: string }>('/assistant/test', 'POST', pageId ? { pageId } : { productId });
       const v = await api<any>(`/assistant/test/${r.id}`);
-      setId(r.id); setLines(v.messages.map((m: any) => ({ kind: m.role, text: m.text }))); setQuick(v.quick); setOrder(v.sandboxOrder); setState(v.state);
+      setId(r.id); setLines(v.messages.map((m: any) => ({ kind: m.role, text: m.text }))); setQuick(v.quick); setOrder(v.sandboxOrder); setState(v.state); setAgent(v.agent); setDetails('');
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   };
+  useEffect(() => { if (initialPage && status.configured && !autoStarted.current) { autoStarted.current = true; void start(); } }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const [details, setDetails] = useState('');
   const send = async (t: string) => {
     t = t.trim(); if (!t || busy || !id) return;
     setBusy(true); setQuick([]); setText(''); setErr('');
@@ -187,6 +197,7 @@ function TestTab({ status, profile }: { status: Status; profile: Profile }) {
         else if (ev === 'tool_done') add({ kind: 'tool', text: TOOL_AR[d.name] ?? d.name, ok: d.ok, detail: d.ok ? d.args : `${d.args}\n${d.error}` });
         else if (ev === 'order') setOrder((o: any) => ({ ...o, ...d, customer: { ...(o?.customer ?? {}), city: d.city, address: d.address } }));
         else if (ev === 'confirmed') { add({ kind: 'card', text: `تأكد الطلب التجريبي ${d.orderNumber}` }); setOrder((o: any) => ({ ...o, ...d, confirmationStatus: 'CONFIRMED' })); }
+        else if (ev === 'details') setDetails(d.details);
         else if (ev === 'error') add({ kind: 'note', text: d.message });
         else if (ev === 'done') setState(d.state);
       });
@@ -199,9 +210,12 @@ function TestTab({ status, profile }: { status: Status; profile: Profile }) {
     <div className="as-col">
       <section className="card as-test">
         <div className="row wrap as-test-bar">
-          <select value={productId} onChange={(e) => setProductId(e.target.value)} aria-label="المنتج" disabled={!products}>
-            {(products ?? []).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>
-          <button type="button" className="btn primary" disabled={!productId || busy} onClick={start}>{id ? <><RotateCcw size={15} /> محادثة جديدة</> : <><Sparkles size={15} /> ابدأ تجربة</>}</button>
+          <select value={pageId} onChange={(e) => setPageId(e.target.value)} aria-label="جرّب كصفحة هبوط">
+            <option value="">بدون صفحة (الشخصية العامة)</option>
+            {pages.map((x) => <option key={x.id} value={x.id}>صفحة: {x.name}</option>)}</select>
+          {!pageId && <select value={productId} onChange={(e) => setProductId(e.target.value)} aria-label="المنتج" disabled={!products}>
+            {(products ?? []).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>}
+          <button type="button" className="btn primary" disabled={(!pageId && !productId) || busy} onClick={start}>{id ? <><RotateCcw size={15} /> محادثة جديدة</> : <><Sparkles size={15} /> ابدأ تجربة</>}</button>
           {state && <span className={`as-state ${STATE_TONE[state] ?? ''}`}>{STATE_AR[state] ?? state}</span>}
         </div>
         <p className="hint">تجربة على طلب تمريني بمنتج حقيقي وأسعار حقيقية من نظام الطلبات. ما بينكتب أي طلب، وما بيوصل شي للتلجرام.</p>
@@ -233,10 +247,11 @@ function TestTab({ status, profile }: { status: Status; profile: Profile }) {
           <dt>عند الاستلام</dt><dd>{order.cod} {order.currency}</dd>
           <dt>التوصيل</dt><dd>{order.deliveryIncluded ? 'مشمول' : order.feeKnown === false ? 'غير معروف' : order.deliveryFee}</dd>
           <dt>العنوان</dt><dd>{order.customer?.city} - {order.customer?.address}</dd>
+          {details && <><dt>تفاصيل محفوظة</dt><dd>{details}</dd></>}
         </dl> : <p className="muted">ابدأ تجربة ليطلع الطلب هون.</p>}
         <p className="hint">جرّب: غيّر العنوان، اطلب كمية تانية، قول «يمكن» بدل «إي»، اطلب موظف. تحت كل رد بتشوف شو عمل المساعد.</p>
       </section>
-      <section className="card"><h3><Avatar p={profile} size={28} /> {profile.name}</h3><small className="muted">بيستعمل الملف والشخصية المحفوظين. عدّلهم من «الملف والشخصية» واحفظ، وبعدين ابدأ محادثة جديدة.</small></section>
+      <section className="card"><h3><Avatar p={agent ? { ...profile, ...agent } : profile} size={28} /> {agent?.name ?? profile.name}</h3><small className="muted">{pageId ? 'بشخصية هالصفحة وتعليماتها (من المسودة، حتى قبل النشر). عدّلها من زر «شخصية الصفحة» بالمحرر.' : 'بيستعمل الملف والشخصية العامة. عدّلهم من «الملف والشخصية» واحفظ، وبعدين ابدأ محادثة جديدة.'}</small></section>
     </aside>
   </div>;
 }
@@ -265,13 +280,14 @@ function ChatsTab() {
     {!data ? <div className="spinner" /> : !data.chats.length ? <div className="empty"><MessagesSquare size={28} /><b>ما في محادثات لسا</b><p>بتطلع هون أول ما زبون يحكي مع المساعد بعد طلبه.</p></div>
       : <table className="tbl as-tbl"><thead><tr><th>الوقت</th><th>الطلب</th><th>الزبون</th><th>الصفحة</th><th>رسائل</th><th>الحالة</th></tr></thead><tbody>
         {data.chats.map((c) => <tr key={c.id} onClick={() => show(c.id)} tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && show(c.id)}>
-          <td>{when(c.createdAt)}</td><td dir="ltr">{c.orderNumber}</td><td>{c.customer}</td><td>{c.page}</td><td>{c.messages}</td>
+          <td>{when(c.createdAt)}</td><td dir="ltr">{c.orderNumber}</td><td>{c.customer}{c.details && <small className="as-details">📝 {c.details}</small>}</td><td>{c.page}</td><td>{c.messages}</td>
           <td><span className={`as-state ${STATE_TONE[c.state] ?? ''}`}>{STATE_AR[c.state] ?? c.state}</span></td></tr>)}
       </tbody></table>}
     {open && <div className="as-drawer" role="dialog" aria-modal="true" aria-label={`محادثة الطلب ${open.orderNumber}`} onClick={(e) => e.target === e.currentTarget && setOpen(null)}>
       <div className="as-drawer-p">
         <div className="as-drawer-h"><div><b dir="ltr">{open.orderNumber}</b> <span className={`as-state ${STATE_TONE[open.state] ?? ''}`}>{STATE_AR[open.state] ?? open.state}</span>
-          <small className="muted">{open.order?.customer?.name} · {open.order?.customer?.city} · {open.order?.cod} {open.order?.currency}</small></div>
+          <small className="muted">{open.order?.customer?.name} · {open.order?.customer?.city} · {open.order?.cod} {open.order?.currency}</small>
+          {open.details && <small className="as-details">📝 {open.details}</small>}</div>
           <button type="button" className="tb-btn" aria-label="إغلاق" onClick={() => setOpen(null)}><X size={18} /></button></div>
         <div className="as-log">
           {open.messages.map((m: any, i: number) => m.kind === 'tool' ? <div key={i} className="as-tool flat"><Wrench size={13} /> <span dir="ltr">{m.text}</span></div>

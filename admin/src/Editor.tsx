@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { DndContext, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
 import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { ArrowRight, Bot, Check, CheckCircle2, Clock, Copy, Eye, EyeOff, FlaskConical, GripVertical, History, Lock, Monitor, Paintbrush, PencilLine, Plus, Redo2, Smartphone, Tablet, Trash2, TriangleAlert, Undo2, X } from 'lucide-react';
+import { ArrowRight, Check, CheckCircle2, Clock, Copy, Eye, EyeOff, FlaskConical, GripVertical, History, Lock, Monitor, Paintbrush, PencilLine, Plus, Redo2, Smartphone, Tablet, Trash2, TriangleAlert, Undo2, X } from 'lucide-react';
 import { ApiError, api, fmt, navigate, when } from './api.ts';
 import { FIELDS, HINT } from './meta.ts';
 import { Field, FieldControl, ImageInput, Toggle } from './Fields.tsx';
@@ -11,6 +11,7 @@ import { DESIGNS } from '../../src/shared/designs.ts';
 import { themeSchema } from '../../src/shared/sections.ts';
 import { ThemePanel, WeightChip } from './ThemePanel.tsx';
 import { SECTION_ICON, StylePanel } from './StylePanel.tsx';
+import { PageAssistant, type PageAi } from './PageAssistant.tsx';
 import type { OmsProduct } from '../../src/shared/oms-types.ts';
 
 type Save = 'saved' | 'dirty' | 'saving' | 'error' | 'conflict';
@@ -53,20 +54,6 @@ function DesignGrid({ current, onPick }: { current: string; onPick: (id: string)
       <span className="design-name">{d.name}{current === d.id && <Check size={13} />}</span>
     </button>))}</div>
   </>;
-}
-
-/** The page's AI assistant, one press from the top bar: after the order, a chat opens and confirms it with the customer. */
-function AiSwitch({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }) {
-  const [info, setInfo] = useState<{ allPages: boolean; configured: boolean; name: string } | null>(null);
-  useEffect(() => { api('/assistant').then((r) => setInfo({ allPages: r.profile.allPages, configured: r.status.configured, name: r.profile.name })).catch(() => {}); }, []);
-  const forced = !!info?.allPages;
-  const active = on || forced;
-  const title = forced ? 'مشغّل لكل الصفحات من صفحة «المساعد الذكي»'
-    : info && !info.configured ? 'مفتاح الموديل ناقص (AI_API_KEY)، فالمحادثة ما رح تفتح لحد ما ينضاف'
-    : active ? `بعد ما الزبون يضغط على زر الطلب، بتفتح محادثة مع ${info?.name ?? 'المساعد'} لتأكيد الطلب` : 'شغّل محادثة تأكيد الطلب بالذكاء الاصطناعي بهالصفحة';
-  return <button type="button" role="switch" aria-checked={active} className={`ai-chip ${active ? 'on' : ''} ${info && !info.configured ? 'warn' : ''}`} disabled={forced} title={title} onClick={() => onChange(!on)}>
-    <Bot size={15} /><span>المساعد الذكي</span><i className="ai-knob" aria-hidden="true" />
-  </button>;
 }
 
 export function Editor({ id, canPublish }: { id: string; canPublish: boolean }) {
@@ -238,10 +225,9 @@ export function Editor({ id, canPublish }: { id: string; canPublish: boolean }) 
           {page.experiment && <><span className="sep" /><div className="seg"><button type="button" className={variant === 'a' ? 'on' : ''} onClick={() => switchVariant('a')}>النسخة A</button><button type="button" className={variant === 'b' ? 'on' : ''} onClick={() => switchVariant('b')}>النسخة B</button></div></>}
         </div>
         <div className="ed-act">
-          {formSec && <AiSwitch on={!!(formSec as { aiChat?: boolean }).aiChat} onChange={(v) => {
-            patchSection(formSec.id, (s) => ({ ...s, aiChat: v }) as Section);
-            flash(v ? 'تشغّل المساعد الذكي. اضغط «نشر» ليشتغل على الصفحة' : 'انطفى المساعد الذكي. اضغط «نشر» ليطبّق على الصفحة');
-          }} />}
+          {formSec && <PageAssistant value={formSec as PageAi}
+            onPatch={(patch, note) => { patchSection(formSec.id, (s) => ({ ...s, ...patch }) as Section); if (note) flash(note); }}
+            onTest={() => setTimeout(async () => { await persist(); navigate(`/assistant?test=${id}`); }, 50)} />}
           <button type="button" className="btn ghost" onClick={() => setModal('history')}><History size={15} /> السجل</button>
           <button type="button" className="btn ghost" onClick={async () => { await persist(); const r = await api(`/pages/${id}/preview-token`, 'POST'); open(r.url, '_blank', 'noopener'); }}><Eye size={15} /> معاينة</button>
           <button type="button" className="btn primary" disabled={variant === 'b' || !canPublish} title={!canPublish ? 'النشر للناشر أو المالك' : variant === 'b' ? 'النسخة B تتحدث مباشرة أثناء التجربة' : ''} onClick={() => setModal('publish')}>نشر</button>

@@ -45,6 +45,7 @@ const DEFS: { name: string; description: string; input_schema: object }[] = [
   { name: 'request_order_cancellation', description: 'Cancel the order because the customer asked to. Only after they clearly said they want to cancel.', input_schema: obj({ reason: { type: 'string', description: 'Why, in a few words' }, customer_words: { type: 'string', description: "The customer's exact words asking to cancel, from their latest message" } }, ['reason', 'customer_words']) },
   { name: 'schedule_callback', description: 'Ask the team to call the customer by phone, at the time they prefer.', input_schema: obj({ when: { type: 'string', description: 'When they prefer, in their words' }, note: { type: 'string', description: 'What the call is about' } }) },
   { name: 'transfer_to_human', description: 'Hand the conversation to a person from the team, who will contact the customer. Use when they ask for a person, are upset, or ask what you cannot answer.', input_schema: obj({ reason: { type: 'string', description: 'Why, in a few words' } }, ['reason']) },
+  { name: 'record_order_details', description: 'Save details the order has no field for, such as size, colour or model, once the customer chose them (e.g. "المقاس: L، اللون: أسود"). The team adds them to the order. Call again if they change.', input_schema: obj({ details: { type: 'string', description: 'The chosen details, short and clear, in Arabic' } }, ['details']) },
   { name: 'end_chat_session', description: 'Close this chat once the conversation is clearly over.', input_schema: obj({}) },
 ];
 

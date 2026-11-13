@@ -71,7 +71,7 @@ test('honesty: reviews have no field for an order id or verified badge', () => {
 });
 
 test('honesty: seeds carry no invented numbers', () => {
-  for (const t of SECTION_TYPES) assert.ok(!/\d/.test(JSON.stringify({ ...newSection(t), id: '', look: {} }).replace(/"(angle|overlay|stars|seconds|minutes|limit|columns|v)":\d+(\.\d+)?/g, '')), t);
+  for (const t of SECTION_TYPES) assert.ok(!/\d/.test(JSON.stringify({ ...newSection(t), id: '', look: {} }).replace(/"(angle|overlay|stars|seconds|minutes|limit|columns|v|aiAvatarY)":\d+(\.\d+)?/g, '')), t);
 });
 
 test('selling core: form and sticky always come back', () => {

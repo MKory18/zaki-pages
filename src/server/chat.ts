@@ -9,7 +9,7 @@ import { hmac, safeEqual, sha256 } from './secrets.ts';
 import { oms, OmsRejected } from './oms.ts';
 import { esc, notifyText } from './telegram.ts';
 import { TOOLS } from './chat-prompt.ts';
-import { doorFor, profileOf, SandboxRefused, sandboxOrder, systemPromptFor, welcomeOf } from './assistant.ts';
+import { doorFor, pageNotesOf, profileFor, profileOf, SandboxRefused, sandboxOrder, systemPromptFor, welcomeOf } from './assistant.ts';
 import { explicitCancel, explicitYes, mentionsAmount, said, splitQuick } from './chat-words.ts';
 import type { ChatOrder } from '../shared/oms-types.ts';
 import type { PageContent } from '../shared/sections.ts';
@@ -45,7 +45,7 @@ function addMsg(sessionId: string, api: LlmMessage, shown: string | null, quick:
 }
 /** The conversation for the model. Notes from the system go in as marked user text: not every server takes a late system message. */
 function history(s: Row): LlmMessage[] {
-  const out: LlmMessage[] = [{ role: 'system', content: systemPromptFor(profileOf(s.workspace_id)) }];
+  const out: LlmMessage[] = [{ role: 'system', content: systemPromptFor(profileFor(s.workspace_id, s.page_id, !!s.sandbox), pageNotesOf(s.page_id, !!s.sandbox)) }];
   for (const r of all('SELECT api FROM chat_messages WHERE session_id=? ORDER BY id', s.id)) {
     let m = JSON.parse(r.api) as LlmMessage;
     if (m.role === 'system') m = { role: 'user', content: `${SYSTEM_NOTE} ${m.content}` };
@@ -88,30 +88,34 @@ export async function openChat(page: Row, orderIdem: string): Promise<{ id: stri
     const again = get('SELECT id FROM chat_sessions WHERE order_number=?', o.order_number); // two presses at once
     return again ? { id: again.id, token: chatToken(again.id) } : null;
   }
-  greet(id, page.workspace_id, order.orderNumber, page.name);
+  greet(id, page.workspace_id, page.id, false, order.orderNumber, page.name);
   audit(page.workspace_id, 'المساعد الذكي', 'chat.open', o.order_number);
   return { id, token: chatToken(id) };
 }
 
-function greet(id: string, workspaceId: string, orderNumber: string, pageName: string) {
-  const p = profileOf(workspaceId), welcome = welcomeOf(p);
+function greet(id: string, workspaceId: string, pageId: string, draft: boolean, orderNumber: string, pageName: string) {
+  const p = profileFor(workspaceId, pageId, draft), welcome = welcomeOf(p);
   addMsg(id, { role: 'user', content: `${SYSTEM_NOTE} الزبون أرسل الطلب رقم ${orderNumber} من صفحة «${pageName}» قبل لحظات، وانفتحت محادثة التأكيد تلقائيًا. انبعتت رسالة الترحيب.` }, null);
   addMsg(id, { role: 'assistant', content: welcome }, welcome, p.quick);
   setState(id, 'ACTIVE');
 }
 
-/** A practice conversation for the owner: a real product and real prices, and no order anywhere. */
-export async function openSandbox(workspaceId: string, productId: string): Promise<{ id: string }> {
-  const p = await oms.product(productId);
+/** A practice conversation for the owner: a real product and real prices, and no order anywhere.
+ *  Given a landing page, it runs as that page: its product, and its own assistant from the draft being edited. */
+export async function openSandbox(workspaceId: string, productId: string, pageId = ''): Promise<{ id: string }> {
+  const page = pageId ? get('SELECT id, name, product_id FROM pages WHERE id=? AND workspace_id=?', pageId, workspaceId) : undefined;
+  if (pageId && !page) throw new SandboxRefused(404, 'الصفحة غير موجودة');
+  if (page && !page.product_id) throw new SandboxRefused(409, 'هالصفحة مش مربوطة بمنتج');
+  const p = await oms.product(page?.product_id ?? productId);
   if (!p) throw new SandboxRefused(404, 'المنتج غير موجود بنظام الطلبات');
   const regions = (await oms.geo(p.country))?.regions ?? [];
   if (!regions.length) throw new SandboxRefused(409, 'ما في مناطق لبلد هالمنتج بنظام الطلبات');
   const order = await sandboxOrder(p.id, '', regions[0].name, 'عنوان تجريبي، شارع رئيسي 1');
   const id = uid(), now = Date.now();
   run(`DELETE FROM chat_sessions WHERE sandbox=1 AND created_at<?`, now - CHAT_TTL);
-  run(`INSERT INTO chat_sessions(id,workspace_id,page_id,order_id,order_number,state,order_json,created_at,updated_at,expires_at,sandbox) VALUES(?,?,'','',?,'INITIALIZING',?,?,?,?,1)`,
-    id, workspaceId, `${order.orderNumber}-${id.slice(0, 8)}`, JSON.stringify(order), now, now, now + CHAT_TTL);
-  greet(id, workspaceId, order.orderNumber, 'صفحة تجريبية');
+  run(`INSERT INTO chat_sessions(id,workspace_id,page_id,order_id,order_number,state,order_json,created_at,updated_at,expires_at,sandbox) VALUES(?,?,?,'',?,'INITIALIZING',?,?,?,?,1)`,
+    id, workspaceId, page?.id ?? '', `${order.orderNumber}-${id.slice(0, 8)}`, JSON.stringify(order), now, now, now + CHAT_TTL);
+  greet(id, workspaceId, page?.id ?? '', true, order.orderNumber, page?.name ?? 'صفحة تجريبية');
   return { id };
 }
 
@@ -127,7 +131,7 @@ export function sessionFor(id: string, token: string | undefined): Row | null {
 export function chatView(s: Row) {
   const msgs = all('SELECT role, shown, quick, at FROM chat_messages WHERE session_id=? AND shown IS NOT NULL ORDER BY id', s.id);
   const last = msgs.at(-1);
-  const p = profileOf(s.workspace_id);
+  const p = profileFor(s.workspace_id, s.page_id, !!s.sandbox);
   return {
     agent: { name: p.name, subtitle: p.subtitle, avatar: p.avatar, avatarY: p.avatarY },
     state: s.state, expiresAt: s.expires_at, order: publicOrder(JSON.parse(s.order_json)),
@@ -224,6 +228,7 @@ const SCHEMAS = {
   request_order_cancellation: z.object({ reason: z.string().trim().min(1).max(300), customer_words: z.string().trim().min(1).max(MAX_LEN) }),
   schedule_callback: z.object({ when: z.string().max(120).optional(), note: z.string().max(300).optional() }),
   transfer_to_human: z.object({ reason: z.string().trim().min(1).max(300) }),
+  record_order_details: z.object({ details: z.string().trim().min(1).max(500) }),
   end_chat_session: none,
 } as const;
 
@@ -343,6 +348,14 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
         teamNote(s, `🙋 زبون بدو موظف (محادثة سارة)\nالسبب: ${esc(v.reason)}`);
         return { data: { ok: true, note: 'A team member will contact the customer by phone soon.' } };
       } catch (e) { return omsFail(e); }
+    }
+    case 'record_order_details': {
+      // Size, colour, model…: kept on the conversation and sent to the team, who put it on the order.
+      run('UPDATE chat_sessions SET details=?, updated_at=? WHERE id=?', v.details, Date.now(), s.id);
+      log('chat.details', { details: v.details });
+      teamNote(s, `📝 تفاصيل الطلب من الزبون: ${esc(v.details)}`);
+      ctx.emit('details', { details: v.details });
+      return { data: { ok: true, saved: v.details, note: 'Saved and sent to the team. Repeat the details in your summary before confirming.' } };
     }
     case 'end_chat_session':
       ctx.close = true;

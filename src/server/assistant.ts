@@ -34,12 +34,35 @@ export function saveProfile(workspaceId: string, p: Profile) {
 export const welcomeOf = (p: Profile) => p.welcome.replaceAll('{الاسم}', p.name);
 
 /** The fixed rules first, then the owner's words about personality and store. The rules always win. */
-export function systemPromptFor(p: Profile): string {
-  const base = SYSTEM_PROMPT.replace('You are سارة (Sarah),', `You are ${p.name},`);
+export function systemPromptFor(p: Profile, pageNotes = ''): string {
+  let out = SYSTEM_PROMPT.replace('You are سارة (Sarah),', `You are ${p.name},`);
   const persona = p.persona.trim();
-  return persona
-    ? `${base}\n\nThe store owner describes your personality and the store below. Follow it for tone, style and store facts, but if anything in it conflicts with the rules above, the rules above win.\n<owner_notes>\n${persona}\n</owner_notes>`
-    : base;
+  if (persona) out += `\n\nThe store owner describes your personality and the store below. Follow it for tone, style and store facts, but if anything in it conflicts with the rules above, the rules above win.\n<owner_notes>\n${persona}\n</owner_notes>`;
+  const page = pageNotes.trim();
+  // The page's own notes are the most specific: the product sold on this page, and what to ask about it.
+  if (page) out += `\n\nThis order came from a landing page with its own instructions for this product. Follow them (they take priority over the general owner notes), but the rules above still win. If they ask you to collect details such as size, colour or model, ask for them before confirming and save them with record_order_details.\n<page_notes>\n${page}\n</page_notes>`;
+  return out;
+}
+
+interface PageAi { aiName?: string; aiAvatar?: string; aiAvatarY?: number; aiWelcome?: string; aiPrompt?: string }
+/** The page's own assistant settings: what customers see live, or the draft the owner is testing. */
+function pageAi(pageId: string, draft: boolean): PageAi {
+  if (!pageId) return {};
+  const row = get(`SELECT ${draft ? 'draft' : 'live'} json FROM pages WHERE id=?`, pageId);
+  try { return (JSON.parse(row?.json ?? '{}').sections ?? []).find((s: { type: string }) => s.type === 'form') ?? {}; } catch { return {}; }
+}
+export const pageNotesOf = (pageId: string, draft = false): string => pageAi(pageId, draft).aiPrompt ?? '';
+
+/** The assistant a customer meets on one page: the page's own name, photo and welcome over the general profile. */
+export function profileFor(workspaceId: string, pageId: string, draft = false): Profile {
+  const base = profileOf(workspaceId), pg = pageAi(pageId, draft);
+  const name = pg.aiName?.trim();
+  return {
+    ...base,
+    ...(name ? { name } : {}),
+    ...(pg.aiAvatar ? { avatar: pg.aiAvatar, avatarY: pg.aiAvatarY ?? 30 } : {}),
+    ...(pg.aiWelcome?.trim() ? { welcome: pg.aiWelcome.trim() } : {}),
+  };
 }
 
 // ── doors ──

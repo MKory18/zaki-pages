@@ -972,3 +972,41 @@ test('assistant: the conversation log shows each real chat with its tools', asyn
   assert.ok(kinds.has('user') && kinds.has('assistant') && kinds.has('tool') && kinds.has('result'));
   assert.ok(one.messages.some((m: any) => m.kind === 'tool' && m.text.startsWith('request_order_confirmation(')));
 });
+
+test('assistant: each landing page has its own persona and instructions; sizes and colours are recorded', async () => {
+  const pg = await chatPage();
+  const list = await j(await admin('/pages'));
+  const page = (list.pages ?? list).find((p: any) => p.slug === pg);
+  const d = await j(await admin(`/pages/${page.id}`));
+  d.content.sections = d.content.sections.map((s: any) => (s.type === 'form' ? { ...s, aiName: 'نور', aiWelcome: 'هلا! أنا {الاسم} من قسم الملابس، خلينا نختار المقاس؟', aiPrompt: 'هالصفحة لبيع ملابس. اسأل عن المقاس (S, M, L) واللون (أسود، أبيض).' } : s));
+  assert.equal((await admin(`/pages/${page.id}/draft`, { method: 'PUT', body: JSON.stringify({ content: d.content, baseRev: d.rev }) })).status, 200);
+  assert.equal((await admin(`/pages/${page.id}/publish`, { method: 'POST' })).status, 200);
+
+  const ch = await newChat();
+  const v = await j(await chatGet(ch, ch.token));
+  assert.equal(v.agent.name, 'نور', "the page's own name");
+  assert.equal(v.messages[0].text, 'هلا! أنا نور من قسم الملابس، خلينا نختار المقاس؟');
+  const res = await say(ch, 'بدي L أسود', { tools: [{ name: 'record_order_details', input: { details: 'المقاس: L، اللون: أسود' } }] }, { text: 'تمام، L أسود.' });
+  assert.deepEqual(res.events.find((e) => e.ev === 'details')?.data, { details: 'المقاس: L، اللون: أسود' });
+  const sys = claudeCalls.at(-1).messages[0].content as string;
+  assert.match(sys, /^You are نور,/);
+  assert.ok(sys.includes('<page_notes>') && sys.includes('المقاس (S, M, L)'), "the page's instructions reach the model");
+  const log = await j(await admin('/chats'));
+  assert.equal(log.chats.find((c: any) => c.orderNumber === ch.orderNumber).details, 'المقاس: L، اللون: أسود');
+
+  // A test chat as this page reads the draft: a change shows before it is published.
+  const d2 = await j(await admin(`/pages/${page.id}`));
+  d2.content.sections = d2.content.sections.map((s: any) => (s.type === 'form' ? { ...s, aiName: 'ريم' } : s));
+  await admin(`/pages/${page.id}/draft`, { method: 'PUT', body: JSON.stringify({ content: d2.content, baseRev: d2.rev }) });
+  const t = await j(await admin('/assistant/test', { method: 'POST', body: JSON.stringify({ pageId: page.id }) }));
+  const tv = await j(await admin(`/assistant/test/${t.id}`));
+  assert.equal(tv.agent.name, 'ريم');
+  assert.equal(tv.sandboxOrder.items[0].productId, 'prod-honey', "the page's own product");
+  const live = await newChat();
+  assert.equal((await j(await chatGet(live, live.token))).agent.name, 'نور', 'customers keep the published persona until it is published again');
+  // Back to the general assistant for the tests after this one.
+  const d3 = await j(await admin(`/pages/${page.id}`));
+  d3.content.sections = d3.content.sections.map((s: any) => (s.type === 'form' ? { ...s, aiName: '', aiWelcome: '', aiPrompt: '' } : s));
+  await admin(`/pages/${page.id}/draft`, { method: 'PUT', body: JSON.stringify({ content: d3.content, baseRev: d3.rev }) });
+  await admin(`/pages/${page.id}/publish`, { method: 'POST' });
+});
