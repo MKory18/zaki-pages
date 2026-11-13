@@ -57,9 +57,14 @@ async function readSSE(body: ReadableStream<Uint8Array>, on: (ev: string, data: 
 
 /** Opens (or reopens) the conversation for one order. */
 export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean) {
-  if (document.querySelector('.zc')) return;
+  // One window per order: the same order reopens it, a new order replaces whatever was on the page.
+  const old = document.querySelector<HTMLElement>('.zc');
+  if (old) {
+    if (old.dataset.chat === h.id) { if (autoOpen) old.dispatchEvent(new Event('zc-open')); return; }
+    old.dispatchEvent(new Event('zc-drop'));
+  }
   if (!document.getElementById('zc-css')) { const st = el('style'); st.id = 'zc-css'; st.textContent = CHAT_CSS; document.head.appendChild(st); }
-  const root = el('div', 'zc'); root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true'); root.setAttribute('aria-labelledby', 'zc-n'); root.hidden = true;
+  const root = el('div', 'zc'); root.dataset.chat = h.id; root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true'); root.setAttribute('aria-labelledby', 'zc-n'); root.hidden = true;
   const panel = el('div', 'zc-p');
   const head = el('header', 'zc-h');
   const av = el('div', 'zc-a', 'س'); av.setAttribute('aria-hidden', 'true');
@@ -186,6 +191,12 @@ export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean) {
     removeEventListener('keydown', onKey); pill.focus({ preventScroll: true });
   }
   x.onclick = close; pill.onclick = open;
+  root.addEventListener('zc-open', open);
+  // Replaced by a newer order's chat: leave nothing behind.
+  root.addEventListener('zc-drop', () => {
+    removeEventListener('keydown', onKey); vv?.removeEventListener('resize', fit); vv?.removeEventListener('scroll', fit);
+    root.remove(); pill.remove(); document.documentElement.style.overflow = '';
+  });
   root.addEventListener('click', (e) => { if (e.target === root) close(); });
 
   // ── the conversation so far, from the server: a reload or a return lands where it was ──
