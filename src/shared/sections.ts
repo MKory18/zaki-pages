@@ -27,6 +27,7 @@ const backgroundSchema = z.object({
 }).prefault({});
 const textLook = z.object({
   font: z.string().max(40).default(''),
+  headingFont: z.string().max(40).default(''),
   scale: z.enum(['xs', 's', 'm', 'l', 'xl']).default('m'),
   weight: z.enum(['', 'medium', 'bold', 'black']).default(''),
   italic: z.boolean().default(false),
@@ -117,6 +118,8 @@ const sectionVariants = [
       links: z.array(z.object({ label: text(60), url: externalUrl })).max(8).default([]),
     })).max(4).default([]) }),
   z.object({ ...base, type: z.literal('sticky'), text: text(40, 'اطلب الآن'),
+    // mini: a small card with the product, its price and the button; bar: one wide button.
+    style: z.enum(['mini', 'bar']).default('mini'),
     showPrice: z.boolean().default(true),
     motion: z.enum(['none', 'bounce', 'sway']).default('none'),
     motionSpeed: z.enum(['slow', 'normal', 'fast']).default('normal') }),

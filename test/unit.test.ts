@@ -226,3 +226,37 @@ test('visitor: country from the address, device, system and in-app browser from 
   assert.deepEqual(parseUa('Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1'), { device: 'tablet', os: 'ios', app: 'safari' });
   assert.equal(parseUa('Mozilla/5.0 (Linux; Android 13; SM-X200) AppleWebKit/537.36 Chrome/119 Safari/537.36').device, 'tablet');
 });
+
+test('a section can carry its own fonts and button size, and the page loads those fonts', () => {
+  const c = buildContent('offer-first', 'cod-clean', product);
+  c.sections = c.sections.map((s) => (s.type === 'hero'
+    ? { ...s, look: { ...s.look, text: { ...s.look.text, headingFont: 'lalezar', font: 'tajawal' }, button: { ...s.look.button, size: 'l' as const, wide: true } } }
+    : s.type === 'benefits' ? { ...s, look: { ...s.look, text: { ...s.look.text, headingFont: 'no-such-font' } } } : s));
+  const html = renderPage(input(c));
+  assert.match(html, /class="s hero"[^>]*data-hf="lalezar"/);
+  assert.match(html, /class="s hero"[^>]*data-f="tajawal"/);
+  assert.match(html, /class="s hero"[^>]*data-bs="l"[^>]*data-bw/);
+  assert.ok(!html.includes('no-such-font'), 'an unknown font is dropped');
+  assert.match(html, /@font-face\{font-family:'Lalezar'/);
+  assert.match(html, /@font-face\{font-family:'Tajawal'/);
+  assert.match(html, /\[data-hf=lalezar\]\{--hfont:'Lalezar'/);
+});
+
+test('the floating order bar is a small card with the product and its price, or the wide button if chosen', () => {
+  const c = buildContent('offer-first', 'cod-clean', product);
+  const mini = renderPage(input(c));
+  assert.match(mini, /id="lp-sticky" data-k="mini"/);
+  assert.match(mini, /class="stm" href="#lp-form" data-go/);
+  assert.ok(mini.includes(`<b>${product.name}</b>`), 'the product name is on the card');
+  assert.match(mini, /id="lp-sp"/);
+  c.sections = c.sections.map((s) => (s.type === 'sticky' ? { ...s, style: 'bar' as const } : s));
+  const bar = renderPage(input(c));
+  assert.ok(!bar.includes('data-k="mini"'));
+  assert.match(bar, /id="lp-sticky"[^>]*><a class="btn"/);
+});
+
+test('a section the reveal animation brings in becomes visible', () => {
+  const html = renderPage(input(buildContent('offer-first', 'cod-clean', product)));
+  // The shown rule must outrank the hidden one, which carries :not(.hero):not(.fs).
+  assert.ok(html.includes('.js [data-anim] .s.in:not(.hero):not(.fs){opacity:1;transform:none}'));
+});

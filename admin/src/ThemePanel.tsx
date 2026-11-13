@@ -2,17 +2,10 @@ import { useEffect, useState } from 'react';
 import { Scale } from 'lucide-react';
 import { api } from './api.ts';
 import { Field, Toggle } from './Fields.tsx';
-import { FONTS, FONT_BUDGET_KB, FONT_KIND_LABEL, fontPairKb, type FontKind } from '../../src/shared/fonts.ts';
+import { FONT_BUDGET_KB, fontPairKb } from '../../src/shared/fonts.ts';
+import { FontPicker } from './FontPicker.tsx';
 import type { Theme } from '../../src/shared/sections.ts';
 
-const KINDS = Object.keys(FONT_KIND_LABEL) as FontKind[];
-
-function FontSelect({ value, onChange, heading }: { value: string; onChange: (v: string) => void; heading?: boolean }) {
-  return <select value={value} onChange={(e) => onChange(e.target.value)}>
-    {heading && <option value="">نفس الخط الأساسي</option>}
-    {KINDS.map((k) => <optgroup key={k} label={FONT_KIND_LABEL[k]}>{FONTS.filter((f) => f.kind === k).map((f) => <option key={f.key} value={f.key}>{f.label}{f.pkg ? ` · ${heading ? f.headKb : f.kb}KB` : ' · 0KB'}</option>)}</optgroup>)}
-  </select>;
-}
 
 function Seg<T extends string>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (v: T) => void }) {
   return <div className="seg wide">{options.map(([v, l]) => <button key={v} type="button" className={value === v ? 'on' : ''} onClick={() => onChange(v)}>{l}</button>)}</div>;
@@ -28,8 +21,8 @@ export function ThemePanel({ theme, onChange }: { theme: Theme; onChange: (t: Th
   const pair = fontPairKb(theme.font, theme.headingFont);
   return <>
     <Field label="لون الهوية"><div className="color-row"><input type="color" value={theme.accent} aria-label="لون الهوية" onChange={(e) => set('accent', e.target.value)} /><input dir="ltr" value={theme.accent} maxLength={7} onChange={(e) => /^#[0-9a-f]{6}$/i.test(e.target.value) && set('accent', e.target.value)} /></div></Field>
-    <Field label="الخط الأساسي" hint="الرقم جنب كل خط هو وزنه على الموبايل بعد ما يتقصّ على حروف صفحتك"><FontSelect value={theme.font} onChange={(v) => set('font', v)} /></Field>
-    <Field label="خط العناوين" hint={pair > FONT_BUDGET_KB ? `الخطين مع بعض ${pair}KB، أكتر من ${FONT_BUDGET_KB}KB المناسبة لأول شاشة` : `الخطين مع بعض ${pair}KB`}><FontSelect value={theme.headingFont} heading onChange={(v) => set('headingFont', v)} /></Field>
+    <Field label="الخط الأساسي" hint="الرقم جنب كل خط هو وزنه على الموبايل بعد ما يتقصّ على حروف صفحتك"><FontPicker value={theme.font} label="الخط الأساسي" onChange={(v) => set('font', v)} /></Field>
+    <Field label="خط العناوين" hint={pair > FONT_BUDGET_KB ? `الخطين مع بعض ${pair}KB، أكتر من ${FONT_BUDGET_KB}KB المناسبة لأول شاشة` : `الخطين مع بعض ${pair}KB`}><FontPicker value={theme.headingFont} heading inherit="نفس الخط الأساسي" label="خط العناوين" onChange={(v) => set('headingFont', v)} /></Field>
     <Field label="حجم العناوين"><Seg value={theme.headingScale} options={[['s', 'صغير'], ['m', 'عادي'], ['l', 'كبير'], ['xl', 'ضخم']]} onChange={(v) => set('headingScale', v)} /></Field>
     <Field label="شكل الأزرار"><Seg value={theme.buttonStyle} options={[['solid', 'عادي'], ['gradient', 'متدرّج'], ['raised', 'بارز'], ['glow', 'متوهّج'], ['outline', 'محدّد']]} onChange={(v) => set('buttonStyle', v)} /></Field>
     <Field label="الزوايا"><Seg value={theme.corners} options={[['sharp', 'حادة'], ['soft', 'ناعمة'], ['round', 'دائرية']]} onChange={(v) => set('corners', v)} /></Field>

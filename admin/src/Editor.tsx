@@ -2,14 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { DndContext, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
 import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { ArrowRight, Check, CheckCircle2, Clock, Copy, Eye, EyeOff, FlaskConical, GripVertical, History, Lock, Monitor, Plus, Redo2, Smartphone, Tablet, Trash2, TriangleAlert, Undo2 } from 'lucide-react';
+import { ArrowRight, Check, CheckCircle2, Clock, Copy, Eye, EyeOff, FlaskConical, GripVertical, History, Lock, Monitor, Paintbrush, PencilLine, Plus, Redo2, Smartphone, Tablet, Trash2, TriangleAlert, Undo2, X } from 'lucide-react';
 import { ApiError, api, fmt, navigate, when } from './api.ts';
 import { FIELDS, HINT } from './meta.ts';
 import { Field, FieldControl, ImageInput, Toggle } from './Fields.tsx';
-import { LOCKED_SECTIONS, SECTION_LABEL, SECTION_TYPES, SINGLETON, newSection, type Look, type PageContent, type Section, type SectionType } from '../../src/shared/sections.ts';
+import { LOCKED_SECTIONS, SECTION_LABEL, SECTION_TYPES, SINGLETON, newSection, type PageContent, type Section, type SectionType } from '../../src/shared/sections.ts';
 import { DESIGNS } from '../../src/shared/designs.ts';
 import { themeSchema } from '../../src/shared/sections.ts';
 import { ThemePanel, WeightChip } from './ThemePanel.tsx';
+import { SECTION_ICON, StylePanel } from './StylePanel.tsx';
 import type { OmsProduct } from '../../src/shared/oms-types.ts';
 
 type Save = 'saved' | 'dirty' | 'saving' | 'error' | 'conflict';
@@ -31,32 +32,12 @@ function Row({ s, active, onSelect, onToggle, onDelete }: { s: Section; active: 
   return (
     <div ref={setNodeRef} style={{ transform: CSS.Transform.toString(transform), transition, zIndex: isDragging ? 5 : undefined }} className={`sec-row ${active ? 'active' : ''} ${s.enabled ? '' : 'off'} ${isDragging ? 'drag' : ''}`}>
       <button type="button" className="grip" aria-label="اسحب لتغيير الترتيب" {...attributes} {...listeners}><GripVertical size={15} /></button>
-      <button type="button" className="sec-name" onClick={onSelect}><b>{SECTION_LABEL[s.type]}</b>{!s.enabled && <small>مخفي</small>}</button>
+      <button type="button" className="sec-name" onClick={onSelect}><span className="sec-ic">{(() => { const I = SECTION_ICON[s.type]; return <I size={15} />; })()}</span><b>{SECTION_LABEL[s.type]}</b>{!s.enabled && <small>مخفي</small>}</button>
       {locked ? <span className="sec-lock" title="قسم أساسي"><Lock size={13} /></span> : <>
         <button type="button" className="icon-btn" aria-label={s.enabled ? 'إخفاء' : 'إظهار'} onClick={onToggle}>{s.enabled ? <Eye size={14} /> : <EyeOff size={14} />}</button>
         <button type="button" className="icon-btn" aria-label="حذف" onClick={onDelete}><Trash2 size={14} /></button></>}
     </div>
   );
-}
-
-function LookPanel({ look, onChange }: { look: Look; onChange: (l: Look) => void }) {
-  const set = (p: string, v: unknown) => onChange(setPath(look, p, v));
-  const Color = ({ p, v, label }: { p: string; v: string; label: string }) => (
-    <Field label={label}><div className="color-row"><input type="color" value={/^#[0-9a-f]{6}$/i.test(v) ? v : '#ffffff'} onChange={(e) => set(p, e.target.value)} aria-label={label} /><input dir="ltr" value={v} maxLength={9} placeholder="تلقائي" onChange={(e) => set(p, e.target.value)} />{v && <button type="button" className="link-btn" onClick={() => set(p, '')}>مسح</button>}</div></Field>
-  );
-  return <details className="look"><summary>مظهر القسم</summary><div className="rep-body">
-    <Field label="العرض"><select value={look.width} onChange={(e) => set('width', e.target.value)}><option value="narrow">ضيّق</option><option value="normal">عادي</option><option value="wide">عريض</option><option value="full">كامل</option></select></Field>
-    <Field label="التباعد"><select value={look.space} onChange={(e) => set('space', e.target.value)}><option value="none">بلا</option><option value="tight">ضيّق</option><option value="normal">عادي</option><option value="roomy">واسع</option></select></Field>
-    <Field label="المحاذاة"><select value={look.align} onChange={(e) => set('align', e.target.value)}><option value="start">يمين</option><option value="center">وسط</option><option value="end">يسار</option></select></Field>
-    <Field label="الخلفية"><select value={look.background.kind} onChange={(e) => set('background.kind', e.target.value)}><option value="none">بلا</option><option value="solid">لون</option><option value="gradient">تدرّج</option><option value="image">صورة</option></select></Field>
-    {(look.background.kind === 'solid' || look.background.kind === 'gradient') && <Color p="background.from" v={look.background.from} label="اللون" />}
-    {look.background.kind === 'gradient' && <Color p="background.to" v={look.background.to} label="إلى" />}
-    {look.background.kind === 'image' && <><Field label="الصورة"><ImageInput value={look.background.image} onChange={(v) => set('background.image', v)} /></Field>
-      <Field label="تعتيم فوق الصورة"><input type="range" min={0} max={0.8} step={0.05} value={look.background.overlay} onChange={(e) => set('background.overlay', Number(e.target.value))} /></Field></>}
-    <Field label="حجم النص"><select value={look.text.scale} onChange={(e) => set('text.scale', e.target.value)}><option value="xs">صغير جدًا</option><option value="s">صغير</option><option value="m">عادي</option><option value="l">كبير</option><option value="xl">كبير جدًا</option></select></Field>
-    <Color p="text.color" v={look.text.color} label="لون النص" />
-    <Color p="text.headingColor" v={look.text.headingColor} label="لون العناوين" />
-  </div></details>;
 }
 
 const CATEGORIES = [...new Set(DESIGNS.map((d) => d.category))];
@@ -88,6 +69,7 @@ export function Editor({ id, canPublish }: { id: string; canPublish: boolean }) 
   const [modal, setModal] = useState<'' | 'history' | 'publish'>('');
   const [products, setProducts] = useState<OmsProduct[]>([]);
   const [toast, setToast] = useState('');
+  const [insp, setInsp] = useState<'content' | 'style'>('content');
 
   const frame = useRef<HTMLIFrameElement>(null);
   const frameReady = useRef(false);
@@ -273,19 +255,29 @@ export function Editor({ id, canPublish }: { id: string; canPublish: boolean }) 
         </aside>
 
         <main className="ed-stage">
-          <div className="device" style={{ width: Math.min(WIDTHS[device], 1200) }}>
+          <div className={`device d-${device}`} style={{ width: Math.min(WIDTHS[device], 1200) }}>
             <iframe ref={frame} title="معاينة الصفحة" src={`/admin-api/pages/${id}/frame`} />
           </div>
         </main>
 
         <aside className="ed-right">
-          {current ? <div className="pane" key={current.id}>
-            <h3>{SECTION_LABEL[current.type]}</h3>
-            <p className="hint top">{HINT[current.type]}</p>
-            {current.type === 'offers' && <p className="note">الأسعار والكميات تأتي من نظام الطلبات، وتتغير هناك فقط.</p>}
-            {FIELDS[current.type].map((f) => <FieldControl key={f.k} f={f} value={(current as any)[f.k]} images={images} onChange={(v) => patchSection(current.id, (s) => ({ ...s, [f.k]: v }) as Section)} />)}
-            {current.type !== 'thankyou' && <LookPanel look={current.look} onChange={(look) => patchSection(current.id, (s) => ({ ...s, look }))} />}
-          </div> : <div className="empty-side"><p>اختر قسمًا من القائمة أو اضغط عليه في المعاينة.</p><p className="hint">وتقدر تكتب مباشرة فوق النصوص داخل المعاينة.</p></div>}
+          {current ? <div className="insp" key={current.id}>
+            <div className="insp-h">
+              <span className="insp-ic">{(() => { const I = SECTION_ICON[current.type]; return <I size={18} />; })()}</span>
+              <div><h3>{SECTION_LABEL[current.type]}</h3><small>{HINT[current.type]}</small></div>
+              <button type="button" className="icon-btn" aria-label="إغلاق" onClick={() => setSel('')}><X size={16} /></button>
+            </div>
+            {current.type !== 'thankyou' && current.type !== 'sticky' && <div className="insp-tabs" role="tablist">
+              <button type="button" role="tab" aria-selected={insp === 'content'} className={insp === 'content' ? 'on' : ''} onClick={() => setInsp('content')}><PencilLine size={14} /> المحتوى</button>
+              <button type="button" role="tab" aria-selected={insp === 'style'} className={insp === 'style' ? 'on' : ''} onClick={() => setInsp('style')}><Paintbrush size={14} /> التنسيق</button>
+            </div>}
+            <div className="pane">
+              {(insp === 'content' || current.type === 'thankyou' || current.type === 'sticky') ? <>
+                {current.type === 'offers' && <p className="note">الأسعار والكميات تأتي من نظام الطلبات، وتتغير هناك فقط.</p>}
+                {FIELDS[current.type].map((f) => <FieldControl key={f.k} f={f} value={(current as any)[f.k]} images={images} onChange={(v) => patchSection(current.id, (s) => ({ ...s, [f.k]: v }) as Section)} />)}
+              </> : <StylePanel look={current.look} hasButton={['hero', 'form', 'offers', 'urgency', 'quiz'].includes(current.type)} onChange={(look) => patchSection(current.id, (s) => ({ ...s, look }))} />}
+            </div>
+          </div> : <div className="empty-side"><span className="es-ic"><PencilLine size={22} /></span><b>اختر قسم لتعدّله</b><p>من القائمة، أو اكبس عليه بالمعاينة.</p><p className="hint">النصوص فيك تكتبها مباشرة فوق المعاينة.</p></div>}
         </aside>
       </div>
 

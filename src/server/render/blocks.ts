@@ -3,6 +3,7 @@ import { COD_LINE, type Look, type Section, type SectionOf } from '../../shared/
 import { moneyText } from '../../shared/money.ts';
 import type { OmsGeo, OmsOffer, OmsProduct } from '../../shared/oms-types.ts';
 import { PHONE_RULES } from '../../shared/phone-rules.ts';
+import { fontByKey } from '../../shared/fonts.ts';
 
 export interface BlockCtx {
   mode: 'public' | 'preview';
@@ -48,7 +49,13 @@ function lookStyle(l: Look): string {
   if (HEX.test(l.button.label)) v.push(`--look-btn-fg:${l.button.label}`);
   if (l.text.weight) v.push(`font-weight:${{ medium: 500, bold: 700, black: 800 }[l.text.weight]}`);
   if (l.text.italic) v.push('font-style:italic');
-  return v.length ? ` style="${e(v.join(';'))}"` : '';
+  // Fonts and the button go as attributes: the page's font list is read from them, and the rules live in the stylesheet.
+  const attrs: string[] = [];
+  if (l.text.font && fontByKey(l.text.font)?.family) attrs.push(` data-f="${e(l.text.font)}"`);
+  if (l.text.headingFont && fontByKey(l.text.headingFont)?.family) attrs.push(` data-hf="${e(l.text.headingFont)}"`);
+  if (l.button.size !== 'm') attrs.push(` data-bs="${l.button.size}"`);
+  if (l.button.wide) attrs.push(' data-bw');
+  return (v.length ? ` style="${e(v.join(';'))}"` : '') + attrs.join('');
 }
 
 const ICON = {
@@ -108,7 +115,7 @@ const hero: R<'hero'> = (s, c) => {
   const style = world ? ` style="background-image:url('${e(s.image)}')"` : lookStyle(s.look);
   const picture = !world && s.image ? img(s.image, 'img', true, c.product?.name ?? '') : (!world ? ph(c, 'صورة المنتج') : '');
   const price = s.showPrice && shown > 0
-    ? `<div class="price" data-hp><b>${e(money(c, shown))}</b>${was ? `<s>${e(money(c, was))}</s>` : ''}${sel?.deliveryIncluded ? '<span class="ok-del">شامل التوصيل</span>' : ''}</div>` : '';
+    ? `<div class="price" data-hp><b>${e(money(c, shown))}</b>${was ? `<s>${e(money(c, was))}</s><span class="off">وفّر ${Math.round((1 - shown / was) * 100)}%</span>` : ''}${sel?.deliveryIncluded ? '<span class="ok-del">شامل التوصيل</span>' : ''}</div>` : '';
   const line = sel && s.variant !== 'offerStrip'
     ? `<a class="oline" href="#lp-form" data-go>${e(sel.name)}${sel.freeQuantity ? ` + ${sel.freeQuantity} مجانًا` : ''}${offers.length > 1 ? ` · ${offers.length} عروض — اختر عرضك` : ''}</a>` : '';
   const strip = s.variant === 'offerStrip' && offers.length
@@ -280,6 +287,12 @@ const sticky: R<'sticky'> = (s, c) => {
   const digits = c.whatsapp.replace(/\D/g, '');
   const wa = digits.length >= 8 ? `<a class="wab" href="https://wa.me/${digits}" target="_blank" rel="noopener" aria-label="واتساب">${ICON.wa}</a>` : '';
   const ms = { slow: 1.7, normal: 1, fast: 0.55 }[s.motionSpeed];
+  if (s.style === 'mini') {
+    const pic = c.product?.images?.[0];
+    const was = sel ? strike(sel) : null;
+    const price = s.showPrice && shown > 0 ? `<small><span id="lp-sp">${e(money(c, shown))}</span>${was ? ` <s>${e(money(c, was))}</s>` : ''}</small>` : '';
+    return `<div class="st" id="lp-sticky" data-k="mini" data-m="${s.motion}" style="--ms:${ms}"><a class="stm" href="#lp-form" data-go>${pic ? img(pic, 'sti') : ''}<span class="stx"><b>${e(c.product?.name ?? '')}</b>${price}</span><span class="btn">${e(s.text)}</span></a>${wa}</div>`;
+  }
   return `<div class="st" id="lp-sticky" data-m="${s.motion}" style="--ms:${ms}"><a class="btn" href="#lp-form" data-go>${e(s.text)}${s.showPrice && shown > 0 ? ` — <span id="lp-sp">${e(money(c, shown))}</span>` : ''}</a>${wa}</div>`;
 };
 

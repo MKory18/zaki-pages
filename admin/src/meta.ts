@@ -72,7 +72,7 @@ export const FIELDS: Record<SectionType, F[]> = {
     { k: 'title', l: 'العنوان', t: 'text', max: 60 },
     { k: 'links', l: 'الروابط', t: 'list', limit: 8, itemLabel: 'رابط', empty: { label: '', url: '' }, fields: [{ k: 'label', l: 'الاسم', t: 'text', max: 60 }, { k: 'url', l: 'الرابط', t: 'text', max: 2048 }] },
   ] }],
-  sticky: [{ k: 'text', l: 'النص', t: 'text', max: 40 }, { k: 'showPrice', l: 'إظهار السعر', t: 'bool' },
+  sticky: [{ k: 'style', l: 'الشكل', t: 'select', opts: [['mini', 'بطاقة صغيرة فيها المنتج والسعر'], ['bar', 'زر عريض']] }, { k: 'text', l: 'النص', t: 'text', max: 40 }, { k: 'showPrice', l: 'إظهار السعر', t: 'bool' },
     { k: 'motion', l: 'الحركة', t: 'select', opts: [['none', 'بلا'], ['bounce', 'قفز'], ['sway', 'اهتزاز']] }, { k: 'motionSpeed', l: 'السرعة', t: 'select', opts: [['slow', 'بطيئة'], ['normal', 'عادية'], ['fast', 'سريعة']] }],
   thankyou: [{ k: 'title', l: 'العنوان', t: 'text', max: 80 }, { k: 'message', l: 'الرسالة', t: 'area', max: 400 },
     { k: 'upsellTitle', l: 'عنوان صفحة الأب سيل', t: 'text', max: 80, hint: 'تظهر مرة وحدة بعد الطلب، وتبدّل عرض الطلب بالعرض الأكبر التالي من كتالوج المنتج' },

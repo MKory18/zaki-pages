@@ -60,6 +60,11 @@ function goForm() {
   if (!f) return;
   f.scrollIntoView({ behavior: 'smooth', block: 'center' });
   setTimeout(() => $<HTMLInputElement>('[data-first]', f)?.focus({ preventScroll: true }), 450);
+  // Light the card up once it has arrived, so the eye lands on it.
+  const card = f.closest('.card') ?? f;
+  card.removeAttribute('data-hl');
+  setTimeout(() => card.setAttribute('data-hl', ''), 450);
+  setTimeout(() => card.removeAttribute('data-hl'), 2000);
 }
 document.addEventListener('click', (ev) => {
   const t = ev.target as HTMLElement;
@@ -123,7 +128,13 @@ function syncSubmit() {
 // ── sticky bar ──
 const sticky = $('#lp-sticky');
 if (sticky && form && 'IntersectionObserver' in window) {
-  new IntersectionObserver((e) => { e[0].isIntersecting ? sticky.setAttribute('data-away', '') : sticky.removeAttribute('data-away'); }, { threshold: 0.01 }).observe(form);
+  // Hidden while its twin is on screen: the hero's own button at the top, the form further down.
+  const seen = new Set<Element>();
+  const heroBuy = $('.hero .buy');
+  const update = () => (seen.size ? sticky.setAttribute('data-away', '') : sticky.removeAttribute('data-away'));
+  const io = new IntersectionObserver((list) => { for (const x of list) x.isIntersecting ? seen.add(x.target) : seen.delete(x.target); update(); }, { threshold: 0.01 });
+  io.observe(form);
+  if (heroBuy) { sticky.setAttribute('data-away', ''); io.observe(heroBuy); }
 }
 
 // ── order form ──

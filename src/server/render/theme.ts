@@ -109,6 +109,6 @@ export function allFontFiles(): { pkg: string; file: string }[] {
 /** Fonts a page actually names: the theme's two and any chosen inside rich text. */
 export function fontsUsed(theme: Theme, html: string): string[] {
   const keys = new Set([theme.font, theme.headingFont || theme.font]);
-  for (const m of html.matchAll(/data-f="([a-z]+)"/g)) if (fontByKey(m[1])) keys.add(m[1]);
+  for (const m of html.matchAll(/data-h?f="([a-z]+)"/g)) if (fontByKey(m[1])) keys.add(m[1]);
   return [...keys];
 }
