@@ -13,7 +13,8 @@ const manifest: Record<string, string> = {};
 for (const [name, entry] of [['lp', 'src/island/page.ts'], ['preview', 'src/island/preview.ts']] as const) {
   const r = await build({ entryPoints: [entry], bundle: true, minify: true, format: 'iife', target: 'es2019', write: false, legalComments: 'none' });
   const code = r.outputFiles[0].contents;
-  const hash = createHash('sha256').update(code).digest('hex').slice(0, 10);
+  // The salt renames every file once: browsers that stored a 404 forever (before 404s stopped being cached) ask again.
+  const hash = createHash('sha256').update('names-2:').update(code).digest('hex').slice(0, 10);
   const file = `${name}.${hash}.js`;
   writeFileSync(join(out, file), code);
   manifest[name] = file;

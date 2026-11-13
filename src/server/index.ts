@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono, type Context, type Next } from 'hono';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { compress } from 'hono/compress';
@@ -31,17 +31,15 @@ app.use('*', compress());
 
 const adminHeaders = { 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin', 'X-Content-Type-Options': 'nosniff' };
 
-app.use('/a/*', async (c, next) => { await next(); c.header('Cache-Control', 'public, max-age=31536000, immutable'); });
+// Named by their content, so a found file never changes. A missing one must not be remembered:
+// during a deploy the old and new servers answer side by side for a few seconds.
+const forever = async (c: Context, next: Next) => { await next(); c.header('Cache-Control', c.res.status === 200 ? 'public, max-age=31536000, immutable' : 'no-store'); };
+app.use('/a/*', forever);
 app.use('/a/*', serveStatic({ root: 'dist/public', rewriteRequestPath: (p) => p.replace(/^\/a/, '') }));
-app.use('/m/*', async (c, next) => {
-  await next();
-  c.header('Cache-Control', 'public, max-age=31536000, immutable');
-  c.header('X-Content-Type-Options', 'nosniff');
-});
+app.use('/m/*', async (c, next) => { await forever(c, next); c.header('X-Content-Type-Options', 'nosniff'); });
 app.use('/m/*', serveStatic({ root: `${config.dataDir}/media`, rewriteRequestPath: (p) => p.replace(/^\/m/, '') }));
 
 // Fonts cut down to one page's letters: named by their content, so they never change.
-app.use('/a/fs/*', async (c, next) => { await next(); c.header('Cache-Control', 'public, max-age=31536000, immutable'); });
 app.use('/a/fs/*', serveStatic({ root: `${config.dataDir}/fonts`, rewriteRequestPath: (p) => p.replace(/^\/a\/fs/, '') }));
 
 app.route('/admin-api', adminApp);

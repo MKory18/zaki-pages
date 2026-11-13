@@ -651,3 +651,16 @@ test('telegram: a pasted message link picks the group and the topic', async () =
   assert.equal(discovered.privateOnly, false);
   await admin('/telegram', { method: 'DELETE' });
 });
+
+test('a missing script or picture is never cached; a found one is cached for good', async () => {
+  const missing = await fetch(`${BASE}/a/lp.0000000000.js`);
+  assert.equal(missing.status, 404);
+  assert.equal(missing.headers.get('cache-control'), 'no-store');
+  const m404 = await fetch(`${BASE}/m/00000000-0000-0000-0000-000000000000.webp`);
+  assert.equal(m404.headers.get('cache-control'), 'no-store');
+  const html = await (await fetch(`${BASE}/lp/${slug}`)).text();
+  const script = /src="(\/a\/lp\.[0-9a-f]{10}\.js)"/.exec(html)![1];
+  const ok = await fetch(BASE + script);
+  assert.equal(ok.status, 200);
+  assert.match(ok.headers.get('cache-control') ?? '', /immutable/);
+});
