@@ -67,7 +67,7 @@ const FINISH = `[data-btn=gradient] .btn{background:linear-gradient(135deg,var(-
 [data-pattern=glow]{background:radial-gradient(700px 380px at 85% -5%,var(--glow),transparent 70%),radial-gradient(600px 340px at 0% 40%,var(--tint),transparent 70%),var(--bg)}
 [data-pattern=waves]{background:radial-gradient(120% 60px at 50% 0,var(--tint) 98%,transparent 100%) 0 0/100% 140px,var(--bg)}
 [data-pulse] .hero .btn,[data-pulse] .st .btn{animation:pls 2.4s infinite}@keyframes pls{0%{box-shadow:0 0 0 0 var(--accent)}70%{box-shadow:0 0 0 14px transparent}100%{box-shadow:0 0 0 0 transparent}}
-.js [data-anim] .s:not(.hero):not(.fs){opacity:0;transform:translateY(18px);transition:opacity .55s ease,transform .55s ease}.js [data-anim] .s.in{opacity:1;transform:none}`;
+.js [data-anim] .s:not(.hero):not(.fs){opacity:0;transform:translateY(18px);transition:opacity .55s ease,transform .55s ease}.js [data-anim] .s.in:not(.hero):not(.fs){opacity:1;transform:none}`;
 
 export function pageCss(types: Set<SectionType>, treatment: Theme['treatment']): string {
   let css = BASE;
