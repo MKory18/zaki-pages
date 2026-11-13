@@ -314,3 +314,36 @@ test('the sections YouCan had and we lacked render, and the video waits for a pr
   const bad = renderPage(input({ ...c, sections: [newSection('video', { url: 'https://evil.example.com/x' }), ...c.sections.filter((s) => s.type === 'form')] }));
   assert.ok(!bad.includes('evil.example.com'), 'an unknown video address is not embedded');
 });
+
+test('confirmation needs a clear yes; hedges, buts and maybes never confirm', async () => {
+  const { explicitYes, explicitCancel, said, splitQuick, mentionsAmount } = await import('../src/server/chat-words.ts');
+  assert.ok(mentionsAmount('الإجمالي 24.5 دينار', 24.5));
+  assert.ok(mentionsAmount('بتدفع ٤٥ دينار', 45));
+  assert.ok(mentionsAmount('المجموع 185,000 ل.س', 185000));
+  assert.ok(!mentionsAmount('عندك 3 عبوات', 45), 'a quantity is not the amount');
+  for (const yes of ['إي، أكدولي الطلب.', 'تمام، ابعتوه', 'موافق، كل التفاصيل صحيحة', 'أكيد', 'ايوه ثبتوه', 'yes ok'])
+    assert.ok(explicitYes(yes), yes);
+  for (const no of ['يمكن.', 'خليني فكر', 'بعدين', 'إن شاء الله', 'تمام إن شاء الله', 'إي بس بدي غير العنوان', 'لا', 'مش متأكد', 'شو يعني؟', ''])
+    assert.ok(!explicitYes(no), no);
+  assert.ok(explicitCancel('بدي ألغي الطلب'));
+  assert.ok(explicitCancel('ما بدي ياه، إلغاء'));
+  assert.ok(!explicitCancel('يمكن ألغي بعدين'));
+  assert.ok(!explicitCancel('بالغرام قديش؟'));
+  assert.ok(said('إي، أكدولي الطلب!', 'إي أكدولي الطلب'), 'punctuation and hamza do not matter');
+  assert.ok(!said('يمكن', 'إي أكدولي الطلب'), 'the model cannot put words in the customer\'s mouth');
+  assert.deepEqual(splitQuick('هيك صحيح؟\n[[أزرار: إي صحيح | بدي غيّر العنوان]]'), { text: 'هيك صحيح؟', quick: ['إي صحيح', 'بدي غيّر العنوان'] });
+  assert.deepEqual(splitQuick('تمام'), { text: 'تمام', quick: [] });
+  assert.equal(splitQuick('نص مقطوع [[أزرار: إي').text, 'نص مقطوع', 'a half-written button line never shows');
+});
+
+test('the chat window styles ship only on pages that switched the chat on', () => {
+  const c = buildContent('offer-first', 'cod-clean', product);
+  assert.ok(!renderPage(input(c)).includes('.zc{'));
+  assert.match(renderPage(input(c)), /"ai":false/);
+  const on = { ...c, sections: c.sections.map((s) => (s.type === 'form' ? { ...s, aiChat: true } : s)) };
+  const html = renderPage(input(on));
+  assert.ok(html.includes('.zc{'));
+  assert.match(html, /"ai":true/);
+  assert.ok(!renderPage(input(on, 'preview')).includes('.zc{'), 'the editor preview has no chat');
+  assert.equal((landingSectionSchema.parse({ id: 'f', type: 'form' }) as { aiChat?: boolean }).aiChat, false, 'off unless a page asks for it');
+});

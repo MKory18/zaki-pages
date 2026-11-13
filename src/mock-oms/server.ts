@@ -41,7 +41,7 @@ const REGIONS: Record<string, { id: string; name: string; fee: number }[]> = {
 };
 export const BLACKLIST = new Set(['0790000000']);
 
-interface Stored { orderNumber: string; total: number; net: number; fee: number; included: boolean; token: string; productId: string; payload: any; at: number; addOns: string[]; swapTo: string | null; swapped: boolean }
+interface Stored { orderNumber: string; total: number; net: number; fee: number; included: boolean; token: string; productId: string; payload: any; at: number; addOns: string[]; swapTo: string | null; swapped: boolean; status?: string; log?: string[] }
 export const orders: Stored[] = [];
 const byIdem = new Map<string, unknown>();
 const phoneSlot = new Map<string, number>();
@@ -150,6 +150,81 @@ api.post('/orders/:n/post-order-offer', async (c) => {
   Object.assign(o, { swapped: true, total: q.net, net: q.net, fee: q.deliveryFee, included: q.deliveryIncluded, payload: { ...o.payload, offerId: offer.id } });
   return c.json({ total: q.net, added: roundMinor(q.net - before, p.minorUnit), currency: p.currency, offer: { id: offer.id, name: offer.name, quantity: offer.quantity, freeQuantity: offer.freeQuantity, price: q.net }, cod: q.cod, deliveryFee: q.deliveryFee, deliveryIncluded: q.deliveryIncluded, feeKnown: q.feeKnown, feeExact: q.feeExact }, 201);
 });
+// §8: the confirmation chat's door. Same rules as the real one: the order's addon token, 72 hours, OMS-owned money.
+const OPEN_STATUSES = new Set(['NEW', 'IN_PROGRESS', 'NO_ANSWER', 'FOLLOW_UP_REQUIRED', 'POSTPONED']);
+const chatIdem = new Map<string, { status: number; body: unknown }>();
+function chatView(o: Stored) {
+  const p = products.find((x) => x.id === o.productId)!;
+  const offer = p.offers.find((x) => x.id === o.payload.offerId);
+  const q = price(p, o.payload.offerId, o.payload.city);
+  const status = o.status ?? 'NEW';
+  return {
+    orderNumber: o.orderNumber, createdAt: new Date(o.at).toISOString(), confirmationStatus: status, editable: OPEN_STATUSES.has(status),
+    storeName: productView(p).storeName, currency: p.currency, minorUnit: p.minorUnit, paymentMethod: 'COD',
+    customer: { name: o.payload.full_name, phone: o.payload.phone, city: o.payload.city, address: o.payload.address, notes: o.payload.notes ?? '' },
+    items: [{ productId: p.id, name: p.name, offerId: offer?.id ?? '', offerName: offer?.name ?? '', quantity: offer?.quantity ?? 1, freeQuantity: offer?.freeQuantity ?? 0, price: q.net }],
+    offers: p.offers.filter((x) => !x.postOrder).map((x) => ({ id: x.id, name: x.name, quantity: x.quantity, freeQuantity: x.freeQuantity, price: netOf(x, p) })),
+    total: q.net, cod: q.cod, deliveryFee: q.deliveryFee, deliveryIncluded: q.deliveryIncluded, feeKnown: q.feeKnown, feeExact: q.feeExact,
+  };
+}
+function owned(n: string, token: unknown): Stored | number {
+  const o = orders.find((x) => x.orderNumber === n);
+  if (!o) return 404;
+  if (token !== o.token || Date.now() - o.at > 72 * 3600_000) return 401;
+  return o;
+}
+api.get('/orders/:n', (c) => {
+  const o = owned(c.req.param('n'), c.req.query('token'));
+  if (o === 404) return c.json(envelope('NOT_FOUND'), 404);
+  if (o === 401) return c.json({ error: 'الرمز غير صالح' }, 401);
+  return c.json(chatView(o as Stored));
+});
+api.post('/orders/:n/:action{confirm|cancel|address|offer|follow-up}', async (c) => {
+  const action = c.req.param('action');
+  const key = c.req.header('idempotency-key');
+  const b = await c.req.json().catch(() => ({}));
+  const o = owned(c.req.param('n'), b.token);
+  if (o === 404) return c.json(envelope('NOT_FOUND'), 404);
+  if (o === 401) return c.json({ error: 'الرمز غير صالح' }, 401);
+  const ord = o as Stored;
+  const slot = key ? `${ord.orderNumber}:${action}:${key}` : '';
+  if (slot && chatIdem.has(slot)) { const r = chatIdem.get(slot)!; return c.json(r.body as object, r.status as 200); }
+  const done = (status: number, body: unknown) => { if (slot) chatIdem.set(slot, { status, body }); return c.json(body as object, status as 200); };
+  const status = ord.status ?? 'NEW';
+  const log = (line: string) => { (ord.log ??= []).push(`مساعد الطلبات الآلي (صفحة الهبوط): ${line}`); };
+  const p = products.find((x) => x.id === ord.productId)!;
+  if (action === 'confirm') {
+    if (status === 'CONFIRMED') return done(200, { order: chatView(ord), already: true });
+    if (!OPEN_STATUSES.has(status)) return done(409, { error: 'الطلب ملغى', reason: 'NOT_ELIGIBLE' });
+    ord.status = 'CONFIRMED'; log('تأكيد');
+    return done(200, { order: chatView(ord), already: false });
+  }
+  if (action === 'cancel') {
+    if (status === 'REJECTED' || status === 'CANCELLED') return done(200, { order: chatView(ord), already: true });
+    if (status === 'CONFIRMED') return done(409, { error: 'الطلب مؤكد، الإلغاء عن طريق الفريق' });
+    ord.status = 'REJECTED'; log(`إلغاء: ${String(b.reason ?? '')}`);
+    return done(200, { order: chatView(ord), already: false });
+  }
+  if (action === 'follow-up') {
+    if (status === 'CANCELLED' || status === 'REJECTED') return done(409, { error: 'الطلب ملغى' });
+    if (status !== 'CONFIRMED') ord.status = 'FOLLOW_UP_REQUIRED';
+    log(`${b.kind === 'human' ? 'طلب موظف' : 'طلب اتصال'}: ${String(b.note ?? '')}`);
+    return done(200, { order: chatView(ord) });
+  }
+  if (!OPEN_STATUSES.has(status)) return done(409, { error: 'ما عاد ينفع تعديل هالطلب' });
+  if (action === 'address') {
+    if (!REGIONS[p.country]?.some((r) => r.name === b.city)) return done(400, { error: 'يرجى اختيار المدينة من القائمة.', fieldErrors: { city: 'يرجى اختيار المدينة من القائمة.' } });
+    if (typeof b.address !== 'string' || b.address.trim().length < 5) return done(400, { error: 'العنوان قصير', fieldErrors: { address: 'العنوان قصير' } });
+    ord.payload = { ...ord.payload, city: b.city, address: b.address.trim() }; log('تعديل العنوان');
+  } else {
+    const offer = p.offers.find((x) => x.id === b.offerId && !x.postOrder);
+    if (!offer) return done(404, { error: 'العرض غير متاح' });
+    ord.payload = { ...ord.payload, offerId: offer.id }; log(`تبديل العرض إلى ${offer.name}`);
+  }
+  const q = price(p, ord.payload.offerId, ord.payload.city);
+  Object.assign(ord, { total: q.net, net: q.net, fee: q.deliveryFee, included: q.deliveryIncluded });
+  return done(200, { order: chatView(ord) });
+});
 app.route('/api/v1/landing', api);
 
 async function emit(event: string, data: object) {
@@ -167,6 +242,13 @@ app.post('/__mock/emit', async (c) => {
   const { event, orderNumber, productId } = await c.req.json();
   const o = orders.find((x) => x.orderNumber === orderNumber);
   return c.json({ status: await emit(event, o ? { orderId: orderNumber, orderNumber, total: o.total, currency: 'JOD', quantity: 1, items: 1, pieces: 1, productId: o.productId, productName: '', source: 'Landing Page', storeId: 's', city: o.payload.city } : { productId }) });
+});
+app.post('/__mock/status', async (c) => {
+  const { orderNumber, status } = await c.req.json();
+  const o = orders.find((x) => x.orderNumber === orderNumber);
+  if (!o) return c.json({ error: 'nf' }, 404);
+  o.status = status;
+  return c.json({ ok: true });
 });
 app.post('/__mock/product', async (c) => {
   const { id, ...patch } = await c.req.json();

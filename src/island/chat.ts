@@ -1,0 +1,191 @@
+// The order-confirmation chat window. The server streams سارة's words and owns every decision;
+// this file only shows them. All text goes in through textContent.
+export interface ChatHandle { id: string; token: string }
+interface Order { orderNumber: string; currency: string; cod: number; total: number; feeKnown: boolean; feeExact: boolean; city: string; address: string }
+type Money = (v: number, cur: string) => string;
+
+const ENDED = new Set(['EXPIRED', 'FAILED', 'CLOSED']);
+const KEY = (page: string) => `lp_chat_${page}`;
+const TTL = 24 * 3600_000;
+
+export function rememberChat(page: string, h: ChatHandle) {
+  try { localStorage.setItem(KEY(page), JSON.stringify({ ...h, exp: Date.now() + TTL })); } catch { /* private mode */ }
+}
+export function storedChat(page: string): ChatHandle | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(KEY(page)) ?? 'null');
+    if (v && v.exp > Date.now() && typeof v.id === 'string' && typeof v.token === 'string') return { id: v.id, token: v.token };
+    localStorage.removeItem(KEY(page));
+  } catch { /* */ }
+  return null;
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+const hhmm = (t: number) => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+const newId = () => crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
+const SEND_ICON = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="m11 18-6-6 6-6"/></svg>';
+const CHAT_ICON = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>';
+
+async function readSSE(body: ReadableStream<Uint8Array>, on: (ev: string, data: any) => void) {
+  const rd = body.getReader(), dec = new TextDecoder();
+  let buf = '';
+  for (;;) {
+    const { done, value } = await rd.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true }).replace(/\r/g, '');
+    let i;
+    while ((i = buf.indexOf('\n\n')) >= 0) {
+      const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
+      let ev = 'message', data = '';
+      for (const line of chunk.split('\n')) {
+        if (line.startsWith('event:')) ev = line.slice(6).trim();
+        else if (line.startsWith('data:')) data += line.slice(5).trim();
+      }
+      if (data) { try { on(ev, JSON.parse(data)); } catch { /* a broken event is skipped */ } }
+    }
+  }
+}
+
+/** Opens (or reopens) the conversation for one order. */
+export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean) {
+  if (document.querySelector('.zc')) return;
+  const root = el('div', 'zc'); root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true'); root.setAttribute('aria-labelledby', 'zc-n'); root.hidden = true;
+  const panel = el('div', 'zc-p');
+  const head = el('header', 'zc-h');
+  const av = el('div', 'zc-a', 'س'); av.appendChild(el('i')); av.setAttribute('aria-hidden', 'true');
+  const who = el('div', 'zc-w'); const nm = el('b', '', 'سارة'); nm.id = 'zc-n'; who.append(nm, el('small', '', 'مساعدة الطلبات الذكية'));
+  const x = el('button', 'zc-x', '×'); x.type = 'button'; x.setAttribute('aria-label', 'إغلاق المحادثة');
+  head.append(av, who, x);
+  const ai = el('p', 'zc-ai', 'مساعدة آلية · بتقدر تطلب موظف بأي وقت');
+  const log = el('div', 'zc-m'); log.setAttribute('role', 'log'); log.setAttribute('aria-live', 'polite');
+  const quickBox = el('div', 'zc-q');
+  const f = el('form', 'zc-f');
+  const ta = el('textarea'); ta.rows = 1; ta.maxLength = 1000; ta.placeholder = 'اكتب رسالتك هنا...'; ta.setAttribute('aria-label', 'رسالتك'); ta.dir = 'rtl';
+  const sendBtn = el('button'); sendBtn.type = 'submit'; sendBtn.setAttribute('aria-label', 'إرسال'); sendBtn.innerHTML = SEND_ICON;
+  f.append(ta, sendBtn);
+  panel.append(head, ai, log, quickBox, f);
+  root.appendChild(panel);
+  const pill = el('button', 'zc-open'); pill.type = 'button'; pill.innerHTML = CHAT_ICON; pill.append(el('span', '', 'كمّل المحادثة مع سارة')); pill.hidden = true;
+  document.body.append(root, pill);
+
+  let busy = false, state = 'ACTIVE', typing: HTMLElement | null = null, order: Order | null = null;
+  const scroll = () => { log.scrollTop = log.scrollHeight; };
+  const bubble = (role: 'user' | 'assistant', text: string, at = Date.now()) => {
+    const b = el('div', `zc-b ${role === 'user' ? 'u' : 'a'}`);
+    b.append(el('p', '', text), el('time', '', hhmm(at)));
+    log.appendChild(b); scroll();
+    return b;
+  };
+  const note = (text: string) => { log.appendChild(el('div', 'zc-n', text)); scroll(); };
+  const showTyping = () => {
+    if (typing) { log.appendChild(typing); scroll(); return; }
+    typing = el('div', 'zc-b a zc-t'); typing.setAttribute('aria-label', 'سارة عم تكتب');
+    typing.append(el('span'), el('span'), el('span'));
+    log.appendChild(typing); scroll();
+  };
+  const hideTyping = () => { typing?.remove(); };
+  const quick = (opts: string[]) => {
+    quickBox.replaceChildren(...opts.map((o) => { const b = el('button', '', o); b.type = 'button'; b.onclick = () => void send(o); return b; }));
+    quickBox.hidden = !opts.length || ENDED.has(state);
+  };
+  const lock = (on: boolean) => { busy = on; sendBtn.disabled = on || ENDED.has(state); ta.disabled = ENDED.has(state); quickBox.querySelectorAll('button').forEach((b) => ((b as HTMLButtonElement).disabled = on)); };
+  const ended = () => { f.hidden = true; quick([]); note(state === 'EXPIRED' ? 'انتهت مدة المحادثة. فريقنا رح يتواصل معك.' : 'انتهت المحادثة. شكرًا إلك ❤️'); };
+
+  const confirmed = (o: Order) => {
+    if (log.querySelector('.zc-ok')) return;
+    const card = el('div', 'zc-ok');
+    card.append(el('div', 'zc-badge', '✅ تم تأكيد الطلب'), el('h4', '', 'تم تأكيد طلبك بنجاح! 🎉'), el('p', '', 'يسعد قلبك ❤️ شكراً لثقتك فينا. تم تأكيد طلبك ورح نجهزه للتوصيل.'));
+    const dl = el('dl');
+    const row = (k: string, v: string) => dl.append(el('dt', '', k), el('dd', '', v));
+    row('رقم الطلب', o.orderNumber);
+    row('الحالة', 'مؤكد');
+    row('المبلغ عند الاستلام', `${money(o.cod ?? o.total, o.currency)}${o.feeKnown === false ? ' + أجرة التوصيل' : o.feeExact === false ? ' كحد أقصى' : ''}`);
+    row('العنوان', [o.city, o.address].filter(Boolean).join(' - '));
+    card.appendChild(dl);
+    log.appendChild(card); scroll();
+  };
+
+  async function send(text: string) {
+    text = text.trim();
+    if (!text || busy || ENDED.has(state)) return;
+    lock(true); quick([]);
+    bubble('user', text);
+    ta.value = ''; grow();
+    showTyping();
+    let cur: HTMLElement | null = null, buf = '', next: string[] = [];
+    const setCur = (t: string) => { if (!cur) cur = bubble('assistant', ''); cur.querySelector('p')!.textContent = t; scroll(); };
+    try {
+      const r = await fetch(`/lp-api/chat/${h.id}/messages`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-chat-token': h.token }, body: JSON.stringify({ text, cid: newId() }) });
+      if (!r.ok || !r.body) {
+        const j = await r.json().catch(() => ({} as any));
+        if (j.state) state = j.state;
+        note(j.error || 'تعذر الإرسال، جرّب كمان مرة');
+        if (ENDED.has(state)) ended();
+        return;
+      }
+      await readSSE(r.body, (ev, d) => {
+        if (ev === 'start') { cur = null; buf = ''; }
+        else if (ev === 'delta') { hideTyping(); buf += d.t; setCur(buf.split('[[')[0].trimEnd()); }
+        else if (ev === 'bubble') { hideTyping(); setCur(d.text); next = d.quick ?? []; cur = null; buf = ''; }
+        else if (ev === 'tool') showTyping();
+        else if (ev === 'order') order = d;
+        else if (ev === 'confirmed') { order = d; hideTyping(); confirmed(d); }
+        else if (ev === 'state') state = d.state;
+        else if (ev === 'error') { hideTyping(); note(d.message); }
+        else if (ev === 'done') state = d.state;
+      });
+    } catch { note('انقطع الاتصال، جرّب كمان مرة'); }
+    finally {
+      hideTyping();
+      log.querySelectorAll('.zc-b.a').forEach((b) => { if (!b.classList.contains('zc-t') && !b.querySelector('p')?.textContent) b.remove(); });
+      lock(false);
+      if (ENDED.has(state)) ended(); else { quick(next); if (matchMedia('(pointer:fine)').matches) ta.focus(); }
+    }
+  }
+  void order;
+
+  // ── input ──
+  const grow = () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight, 120)}px`; };
+  ta.addEventListener('input', grow);
+  ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); void send(ta.value); } });
+  f.addEventListener('submit', (e) => { e.preventDefault(); void send(ta.value); });
+
+  // ── open / close; on a phone the panel follows the visible area above the keyboard ──
+  const vv = window.visualViewport;
+  const fit = () => {
+    if (!vv || innerWidth >= 640) { panel.style.height = ''; panel.style.top = ''; return; }
+    panel.style.height = `${vv.height}px`; panel.style.top = `${vv.offsetTop}px`; scroll();
+  };
+  vv?.addEventListener('resize', fit); vv?.addEventListener('scroll', fit);
+  const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
+  function open() {
+    root.hidden = false; pill.hidden = true; document.documentElement.style.overflow = 'hidden';
+    addEventListener('keydown', onKey); fit(); scroll();
+    if (matchMedia('(pointer:fine)').matches && !ENDED.has(state)) ta.focus(); else x.focus({ preventScroll: true });
+  }
+  function close() {
+    root.hidden = true; pill.hidden = false; document.documentElement.style.overflow = '';
+    removeEventListener('keydown', onKey); pill.focus({ preventScroll: true });
+  }
+  x.onclick = close; pill.onclick = open;
+  root.addEventListener('click', (e) => { if (e.target === root) close(); });
+
+  // ── the conversation so far, from the server: a reload or a return lands where it was ──
+  log.setAttribute('aria-busy', 'true');
+  fetch(`/lp-api/chat/${h.id}`, { headers: { 'x-chat-token': h.token } }).then(async (r) => {
+    log.removeAttribute('aria-busy');
+    if (!r.ok) { root.remove(); pill.remove(); return; }
+    const v = await r.json();
+    state = v.state; order = v.order;
+    for (const m of v.messages) bubble(m.role, m.text, m.at);
+    if (state === 'CONFIRMED' && v.order) confirmed(v.order);
+    if (ENDED.has(state)) ended(); else quick(v.quick ?? []);
+    lock(false);
+    if (autoOpen) open(); else pill.hidden = false;
+  }).catch(() => { root.remove(); pill.remove(); });
+}

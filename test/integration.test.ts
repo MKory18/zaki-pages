@@ -17,7 +17,32 @@ const env = {
   ...process.env, ZP_NO_DOTENV: '1', PORT: String(PORT), PUBLIC_BASE_URL: BASE, DATA_DIR: dir, APP_ENCRYPTION_KEY: randomBytes(32).toString('hex'),
   OMS_BASE_URL: MOCK, OMS_API_KEY: 'k'.repeat(32), OMS_API_SECRET: 's'.repeat(32), OMS_WEBHOOK_SECRET: WEBHOOK_SECRET, MOCK_OMS_PORT: String(OMS),
   MOCK_WEBHOOK_URL: `${BASE}/webhooks/oms`, ADMIN_EMAIL: 'o@x.co', ADMIN_PASSWORD: 'password-1234', META_GRAPH_BASE: `http://localhost:${GRAPH}`, TIKTOK_EVENTS_BASE: `http://localhost:${GRAPH}/tt`, SNAP_EVENTS_BASE: `http://localhost:${GRAPH}/snap`, GOOGLE_COLLECT_BASE: `http://localhost:${GRAPH}/ga`, ZP_LEAD_QUIET_MS: '0', ZP_JOB_MS: '300', TRUST_PROXY: 'true', TELEGRAM_API_BASE: `http://localhost:${GRAPH}/tg`,
+  ANTHROPIC_API_KEY: 'sk-ant-test-key-never-leaves-the-server', ANTHROPIC_BASE_URL: `http://localhost:${GRAPH}/anthropic`, ANTHROPIC_MODEL: '',
 };
+
+// A small Claude: answers each request with the next scripted reply, streamed the way the API streams.
+type Reply = { text?: string; tools?: { name: string; input: object }[] };
+const claudeScript: Reply[] = [];
+const claudeCalls: any[] = [];
+function claudeSse(r: Reply): string {
+  const ev = (type: string, data: object) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
+  let out = ev('message_start', { message: { id: `msg_${claudeCalls.length}`, type: 'message', role: 'assistant', model: 'claude-opus-5-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1 } } });
+  let i = 0;
+  if (r.text) {
+    const half = Math.ceil(r.text.length / 2);
+    out += ev('content_block_start', { index: i, content_block: { type: 'text', text: '' } });
+    out += ev('content_block_delta', { index: i, delta: { type: 'text_delta', text: r.text.slice(0, half) } });
+    out += ev('content_block_delta', { index: i, delta: { type: 'text_delta', text: r.text.slice(half) } });
+    out += ev('content_block_stop', { index: i++ });
+  }
+  for (const t of r.tools ?? []) {
+    out += ev('content_block_start', { index: i, content_block: { type: 'tool_use', id: `toolu_${claudeCalls.length}_${i}`, name: t.name, input: {} } });
+    out += ev('content_block_delta', { index: i, delta: { type: 'input_json_delta', partial_json: JSON.stringify(t.input) } });
+    out += ev('content_block_stop', { index: i++ });
+  }
+  out += ev('message_delta', { delta: { stop_reason: r.tools?.length ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 5 } });
+  return out + ev('message_stop', {});
+}
 const procs: ChildProcess[] = [];
 let graph: Server;
 const graphCalls: { url: string; body: any }[] = [];
@@ -37,6 +62,12 @@ async function waitFor(fn: () => Promise<boolean>, ms = 8000) {
 before(async () => {
   for (const f of ['src/mock-oms/server.ts', 'src/server/index.ts']) procs.push(spawn(process.execPath, ['--disable-warning=ExperimentalWarning', f], { env, stdio: 'inherit' }));
   graph = createServer((req, res) => { let b = ''; req.on('data', (d) => (b += d)); req.on('end', () => {
+    if (req.url!.startsWith('/anthropic/')) {
+      claudeCalls.push({ ...JSON.parse(b || '{}'), _key: String(req.headers['x-api-key'] ?? req.headers.authorization ?? '').replace(/^Bearer /, ''), _beta: req.headers['anthropic-beta'] });
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(claudeSse(claudeScript.shift() ?? { text: 'تمام' }));
+      return;
+    }
     graphCalls.push({ url: req.url!, body: JSON.parse(b || '{}') });
     // A small Telegram: one bot, one forum group with a topic someone wrote in.
     const tg = /^\/tg\/bot([^/]+)\/(\w+)$/.exec(req.url!);
@@ -663,4 +694,201 @@ test('a missing script or picture is never cached; a found one is cached for goo
   const ok = await fetch(BASE + script);
   assert.equal(ok.status, 200);
   assert.match(ok.headers.get('cache-control') ?? '', /immutable/);
+});
+
+// ── the order-confirmation chat (سارة) ──
+let chatSlug = '';
+async function chatPage(): Promise<string> {
+  if (chatSlug) return chatSlug;
+  const c = await j(await admin('/pages', { method: 'POST', body: JSON.stringify({ name: 'عسل مع سارة', slug: 'honey-chat', productId: 'prod-honey', structure: 'offer-first', design: 'cod-clean' }) }));
+  const d = await j(await admin(`/pages/${c.id}`));
+  d.content.sections = d.content.sections.map((s: any) => (s.type === 'form' ? { ...s, aiChat: true } : s));
+  assert.equal((await admin(`/pages/${c.id}/draft`, { method: 'PUT', body: JSON.stringify({ content: d.content, baseRev: d.rev }) })).status, 200);
+  assert.equal((await admin(`/pages/${c.id}/publish`, { method: 'POST' })).status, 200);
+  chatSlug = c.slug;
+  return chatSlug;
+}
+type Chat = { id: string; token: string; orderNumber: string };
+async function newChat(over: object = {}, key = randomUUID()): Promise<Chat> {
+  const r = await j(await post(await chatPage(), form(over), key));
+  assert.ok(r.chat, JSON.stringify(r));
+  return { ...r.chat, orderNumber: r.orderNumber };
+}
+const chatGet = (ch: { id: string }, token: string) => fetch(`${BASE}/lp-api/chat/${ch.id}`, { headers: { 'x-chat-token': token, ...ipHdr() } });
+async function say(ch: Chat, text: string, ...script: Reply[]) {
+  claudeScript.length = 0;
+  claudeScript.push(...script);
+  const r = await fetch(`${BASE}/lp-api/chat/${ch.id}/messages`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-chat-token': ch.token, ...ipHdr() }, body: JSON.stringify({ text, cid: randomUUID() }) });
+  if (!(r.headers.get('content-type') ?? '').includes('text/event-stream')) return { status: r.status, body: await j(r), events: [] as { ev: string; data: any }[], raw: '' };
+  const raw = await r.text();
+  const events = raw.split('\n\n').filter((x) => x.trim()).map((chunk) => {
+    let ev = '', data = '';
+    for (const l of chunk.split('\n')) { if (l.startsWith('event:')) ev = l.slice(6).trim(); if (l.startsWith('data:')) data += l.slice(5).trim(); }
+    return { ev, data: data ? JSON.parse(data) : null };
+  });
+  return { status: r.status, body: null, events, raw };
+}
+const evs = (res: { events: { ev: string; data: any }[] }, name: string) => res.events.filter((e) => e.ev === name).map((e) => e.data);
+const mockOrder = async (n: string) => (await mockOrders()).find((o) => o.orderNumber === n);
+const review: Reply[] = [{ tools: [{ name: 'get_order_details', input: {} }] }, { text: 'تمام، عندك عبوتان والإجمالي 22 دينار مع التوصيل لعمّان. هيك صحيح؟\n[[أزرار: إي صحيح | بدي غيّر العنوان]]' }];
+
+test('chat: off unless the page switches it on; a refused order opens nothing', async () => {
+  const plain = await j(await post(slug, form()));
+  assert.ok(plain.orderNumber && !plain.chat, 'a page without the chat behaves as before');
+  const bad = await post(await chatPage(), form({ city: 'بيروت' }));
+  assert.equal(bad.status, 400);
+  assert.ok(!(await j(bad)).chat);
+  const html = await (await fetch(`${BASE}/lp/${chatSlug}`)).text();
+  assert.ok(html.includes('.zc{') && html.includes('"ai":true'));
+});
+
+test('chat: opens on the real order with the welcome; only its token reaches it; a repeat press finds the same one', async () => {
+  const key = randomUUID();
+  const ch = await newChat({}, key);
+  const v = await j(await chatGet(ch, ch.token));
+  assert.equal(v.state, 'ACTIVE');
+  assert.equal(v.order.orderNumber, ch.orderNumber);
+  assert.equal(v.messages.length, 1, 'the system note that opens the talk is never shown');
+  assert.match(v.messages[0].text, /^أهلاً وسهلاً فيك ❤️ يعطيك العافية! أنا سارة/);
+  assert.deepEqual(v.quick, ['يلا نراجع الطلب', 'عندي سؤال عن المنتج', 'بدي أحكي مع موظف']);
+  assert.equal((await chatGet(ch, 'x'.repeat(64))).status, 404, 'a guessed token reaches nothing');
+  const other = await newChat();
+  assert.equal((await chatGet(other, ch.token)).status, 404, 'one order\'s token does not open another order');
+  const again = await j(await post(chatSlug, form(), key));
+  assert.equal(again.chat.id, ch.id, 'a second press or a reload resumes, it does not open a second chat');
+  assert.equal(again.orderNumber, ch.orderNumber);
+  assert.ok(!JSON.stringify(v).includes('sk-ant') && !JSON.stringify(again).includes('sk-ant'), 'the API key never reaches the browser');
+});
+
+test('chat: a turn streams, reads the real order, and offers buttons; the model is called from the server only', async () => {
+  const ch = await newChat();
+  const before = claudeCalls.length;
+  const res = await say(ch, 'يلا نراجع الطلب', ...review);
+  assert.equal(res.status, 200);
+  assert.ok(evs(res, 'delta').length >= 2, 'words arrive as they are written');
+  assert.deepEqual(evs(res, 'tool').map((t) => t.name), ['get_order_details']);
+  const b = evs(res, 'bubble').at(-1);
+  assert.equal(b.text, 'تمام، عندك عبوتان والإجمالي 22 دينار مع التوصيل لعمّان. هيك صحيح؟');
+  assert.deepEqual(b.quick, ['إي صحيح', 'بدي غيّر العنوان']);
+  assert.equal(evs(res, 'done')[0].state, 'WAITING_FOR_CUSTOMER');
+  const [first, second] = claudeCalls.slice(before);
+  assert.equal(first._key, 'sk-ant-test-key-never-leaves-the-server');
+  assert.equal(first.model, 'claude-opus-5-5');
+  assert.equal(first.stream, true);
+  assert.match(String(first._beta), /server-side-fallback-2026-07-01/);
+  assert.equal(first.fallbacks, 'default');
+  assert.ok(first.tools.some((t: any) => t.name === 'request_order_confirmation'));
+  const result = JSON.stringify(second.messages.at(-1));
+  assert.ok(result.includes('tool_result') && result.includes(ch.orderNumber) && result.includes('إربد'), 'the order and the city list come from the OMS');
+  const v = await j(await chatGet(ch, ch.token));
+  assert.equal(v.messages.length, 3);
+  assert.deepEqual(v.quick, ['إي صحيح', 'بدي غيّر العنوان'], 'a reload shows the same buttons');
+});
+
+test('chat: an ambiguous answer never confirms, even if the model tries', async () => {
+  const ch = await newChat();
+  await say(ch, 'يلا', ...review);
+  const res = await say(ch, 'يمكن، خليني فكر', { tools: [{ name: 'request_order_confirmation', input: { customer_words: 'يمكن' } }] }, { text: 'ولا يهمك، خود وقتك.' });
+  assert.equal(evs(res, 'confirmed').length, 0);
+  assert.equal((await mockOrder(ch.orderNumber)).status ?? 'NEW', 'NEW');
+  const last = claudeCalls.at(-1).messages.at(-1).content[0];
+  assert.equal(last.is_error, true);
+  assert.match(last.content, /not a clear, unconditional yes/);
+  assert.equal(evs(res, 'done')[0].state, 'WAITING_FOR_CUSTOMER');
+  const putWords = await say(ch, 'شو الإجمالي؟', { tools: [{ name: 'request_order_confirmation', input: { customer_words: 'إي أكدولي الطلب' } }] }, { text: '22 دينار' });
+  assert.equal(evs(putWords, 'confirmed').length, 0, 'words the customer never wrote do not count');
+});
+
+test('chat: address and quantity changes go through the OMS, re-priced there; a bad city changes nothing', async () => {
+  const ch = await newChat();
+  await say(ch, 'يلا', ...review);
+  const addr = await say(ch, 'إي صحيح، العنوان الجديد إربد شارع الجامعة 12', { tools: [{ name: 'update_delivery_address', input: { city: 'إربد', address: 'شارع الجامعة 12' } }] }, { text: 'تمام، حدثنا العنوان بنجاح ❤️' });
+  assert.equal(evs(addr, 'order')[0].city, 'إربد');
+  assert.equal((await mockOrder(ch.orderNumber)).payload.address, 'شارع الجامعة 12');
+  const qty = await say(ch, 'بدي عبوة وحدة بس', { tools: [{ name: 'update_order_quantity', input: { offer_id: 'of-h1' } }] }, { text: 'تمام، صارت عبوة وحدة.' });
+  const o = evs(qty, 'order').at(-1);
+  assert.equal(o.items[0].offerName, 'عبوة واحدة');
+  assert.equal(o.cod, 18, '15 for one jar + 3 delivery to Irbid, computed by the OMS');
+  const price = await say(ch, 'وقديش التلاتة؟', { tools: [{ name: 'calculate_order_total', input: { offer_id: 'of-h3' } }] }, { text: '45 دينار' });
+  assert.ok(evs(price, 'order').length === 0, 'pricing an alternative changes nothing');
+  assert.match(JSON.stringify(claudeCalls.at(-1).messages.at(-1)), /\\"cod\\":45/);
+  await say(ch, 'بيروت', { tools: [{ name: 'update_delivery_address', input: { city: 'بيروت', address: 'الحمرا شارع 1' } }] }, { text: 'هالمدينة مش موجودة.' });
+  assert.match(JSON.stringify(claudeCalls.at(-1).messages.at(-1)), /OMS refused \(400\)/);
+  assert.equal((await mockOrder(ch.orderNumber)).payload.city, 'إربد');
+});
+
+test('chat: a clear yes confirms once in the OMS, after the customer heard the latest order', async () => {
+  const ch = await newChat();
+  await say(ch, 'يلا', ...review);
+  // A change, then a yes with no summary in between: refused, the customer has not heard the new amount.
+  await say(ch, 'بدي تلات عبوات', { tools: [{ name: 'update_order_quantity', input: { offer_id: 'of-h3' } }] }, { text: 'تمام، غيّرتها.' });
+  const early = await say(ch, 'إي أكدولي الطلب', { tools: [{ name: 'request_order_confirmation', input: { customer_words: 'إي أكدولي الطلب' } }] }, { text: 'قبل ما أكد: صارت تلات عبوات وعبوة هدية بـ 45 دينار مع التوصيل. منأكد؟' });
+  assert.equal(evs(early, 'confirmed').length, 0);
+  assert.match(JSON.stringify(claudeCalls.at(-1).messages.at(-1)), /has not been told the current amount payable/);
+  const yes = await say(ch, 'إي أكدولي الطلب', { tools: [{ name: 'request_order_confirmation', input: { customer_words: 'إي أكدولي الطلب' } }] }, { text: 'تم تأكيد طلبك ❤️' });
+  const card = evs(yes, 'confirmed')[0];
+  assert.equal(card.orderNumber, ch.orderNumber);
+  assert.equal(card.confirmationStatus, 'CONFIRMED');
+  assert.equal(card.cod, 45);
+  assert.equal(evs(yes, 'done')[0].state, 'CONFIRMED');
+  assert.equal((await mockOrder(ch.orderNumber)).status, 'CONFIRMED');
+  const twice = await say(ch, 'أكدوه كمان مرة', { tools: [{ name: 'request_order_confirmation', input: { customer_words: 'أكدوه' } }] }, { text: 'طلبك مؤكد من قبل.' });
+  assert.equal(evs(twice, 'confirmed').length, 0, 'no second confirmation');
+  assert.equal((await mockOrder(ch.orderNumber)).log.filter((l: string) => l.endsWith('تأكيد')).length, 1);
+  assert.equal((await j(await chatGet(ch, ch.token))).state, 'CONFIRMED', 'a reload shows the confirmed order');
+});
+
+test('chat: when the OMS cannot confirm, the customer is never told it is confirmed', async () => {
+  const ch = await newChat();
+  await say(ch, 'يلا', ...review);
+  await fetch(`${MOCK}/__mock/down`, { method: 'POST', body: JSON.stringify({ down: true }) });
+  try {
+    const res = await say(ch, 'إي صحيح أكدولي', { tools: [{ name: 'request_order_confirmation', input: { customer_words: 'إي صحيح أكدولي' } }] }, { text: 'ما قدرت أكد هلأ.' });
+    assert.equal(evs(res, 'confirmed').length, 0);
+    assert.notEqual(evs(res, 'done')[0].state, 'CONFIRMED');
+    assert.match(JSON.stringify(claudeCalls.at(-1).messages.at(-1)), /not reachable/);
+  } finally { await fetch(`${MOCK}/__mock/down`, { method: 'POST', body: JSON.stringify({ down: false }) }); }
+  assert.equal((await mockOrder(ch.orderNumber)).status ?? 'NEW', 'NEW');
+});
+
+test('chat: cancel, a callback and a person each reach the OMS, and the team hears about it', async () => {
+  const cancel = await newChat();
+  const c1 = await say(cancel, 'بدي ألغي الطلب', { tools: [{ name: 'request_order_cancellation', input: { reason: 'غيّر رأيه', customer_words: 'بدي ألغي الطلب' } }] }, { text: 'تمام، لغينا الطلب.' });
+  assert.equal(evs(c1, 'done')[0].state, 'REJECTED');
+  assert.equal((await mockOrder(cancel.orderNumber)).status, 'REJECTED');
+  const call = await newChat();
+  const c2 = await say(call, 'اتصلوا فيني بكرا الصبح', { tools: [{ name: 'schedule_callback', input: { when: 'بكرا الصبح' } }] }, { text: 'أكيد، رح يتصلوا فيك بكرا الصبح.' });
+  assert.equal(evs(c2, 'done')[0].state, 'CALLBACK_REQUESTED');
+  assert.equal((await mockOrder(call.orderNumber)).status, 'FOLLOW_UP_REQUIRED');
+  const tg = (body: object) => admin('/telegram', { method: 'PUT', body: JSON.stringify(body) });
+  await tg({ token: TG_TOKEN });
+  await tg({ chatId: '-1009876543210', chatTitle: 'طلبات المتجر', threadId: 7, threadName: 'طلبات جديدة', enabled: true });
+  try {
+    const human = await newChat();
+    const c3 = await say(human, 'بدي أحكي مع موظف', { tools: [{ name: 'transfer_to_human', input: { reason: 'طلب موظف' } }] }, { text: 'أكيد، حدا من الفريق رح يتواصل معك.' });
+    assert.equal(evs(c3, 'done')[0].state, 'HUMAN_HANDOFF');
+    assert.match((await mockOrder(human.orderNumber)).log.at(-1), /طلب موظف/);
+    await waitFor(async () => graphCalls.some((g) => g.url.endsWith('/sendMessage') && String(g.body.text).includes('بدو موظف') && String(g.body.text).includes(human.orderNumber)));
+  } finally { await admin('/telegram', { method: 'DELETE' }); }
+});
+
+test('chat: an order cancelled by the team is noticed; an old chat is closed; limits hold', async () => {
+  const ch = await newChat();
+  await fetch(`${MOCK}/__mock/status`, { method: 'POST', body: JSON.stringify({ orderNumber: ch.orderNumber, status: 'CANCELLED' }) });
+  const res = await say(ch, 'وين صار طلبي؟', { text: 'طلبك انلغى من الفريق.' });
+  assert.equal(evs(res, 'done')[0].state, 'REJECTED');
+  assert.ok(claudeCalls.at(-1).messages.some((m: any) => m.role === 'system' && String(m.content).includes('CANCELLED')), 'the model is told by the system, not by the customer');
+
+  const long = await say(await newChat(), 'ا'.repeat(1001));
+  assert.equal(long.status, 400);
+
+  const old = await newChat();
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(join(dir, 'zaki-pages.db'));
+  db.prepare('UPDATE chat_sessions SET expires_at=? WHERE id=?').run(Date.now() - 1000, old.id);
+  db.close();
+  assert.equal((await j(await chatGet(old, old.token))).state, 'EXPIRED');
+  const late = await say(old, 'مرحبا');
+  assert.equal(late.status, 410);
+  assert.match(late.body.error, /انتهت مدة/);
 });

@@ -62,6 +62,7 @@ export const FIELDS: Record<SectionType, F[]> = {
     { k: 'offerStyle', l: 'عرض الكميات', t: 'select', opts: [['cards', 'أزرار فوق الحقول'], ['select', 'قائمة منسدلة']] },
     { k: 'altPhone', l: 'هاتف بديل', t: 'select', opts: [['hidden', 'مخفي'], ['optional', 'اختياري'], ['required', 'إلزامي']] },
     { k: 'notes', l: 'ملاحظات', t: 'select', opts: [['hidden', 'مخفي'], ['optional', 'اختياري'], ['required', 'إلزامي']] },
+    { k: 'aiChat', l: 'محادثة التأكيد الذكية (سارة)', t: 'bool', hint: 'بعد ما يوصل الطلب بتفتح محادثة بتراجع الطلب مع الزبون وبتأكده بنظام الطلبات' },
     { k: 'whatsappAfter', l: 'زر واتساب بعد الطلب', t: 'bool', hint: 'يستعمل رقم واتساب من الإعدادات' },
     { k: 'whatsappLabel', l: 'نص زر واتساب', t: 'text', max: 40 },
     { k: 'whatsappMessage', l: 'رسالة واتساب', t: 'area', max: 300, hint: '{رقم_الطلب} يُستبدل برقم الطلب' },

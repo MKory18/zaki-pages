@@ -98,6 +98,28 @@ export interface OmsOrderCreated {
   feeExact?: boolean;
 }
 
+/** contracts/oms-lp.v1.md §8: the order as the confirmation chat sees it. Every number is the OMS's. */
+export interface ChatOrder {
+  orderNumber: string;
+  createdAt: string;
+  confirmationStatus: string;
+  editable: boolean;
+  storeName: string;
+  currency: string;
+  minorUnit: number;
+  paymentMethod: string;
+  customer: { name: string; phone: string; city: string; address: string; notes: string };
+  items: { productId: string; name: string; offerId: string; offerName: string; quantity: number; freeQuantity: number; price: number }[];
+  offers: { id: string; name: string; quantity: number; freeQuantity: number; price: number }[];
+  total: number;
+  cod: number;
+  deliveryFee: number;
+  deliveryIncluded: boolean;
+  feeKnown: boolean;
+  feeExact: boolean;
+}
+export type ChatAction = 'confirm' | 'cancel' | 'address' | 'offer' | 'follow-up';
+
 export interface OmsError {
   error: string;
   fieldErrors?: Record<string, string>;

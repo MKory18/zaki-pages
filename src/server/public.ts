@@ -16,6 +16,7 @@ import { renderPage } from './render/page.ts';
 import { isValidPhone, phoneError, phoneForMatching } from '../shared/phone-rules.ts';
 import type { PageContent } from '../shared/sections.ts';
 import { escapeHtml } from '../shared/rich-text.ts';
+import { chatEnabled, openChat } from './chat.ts';
 
 export const manifest: Record<string, string> = existsSync('dist/public/manifest.json') ? JSON.parse(readFileSync('dist/public/manifest.json', 'utf8')) : { lp: 'missing.js', preview: 'missing.js' };
 
@@ -70,7 +71,7 @@ function deviceClass(ua: string): string | null {
   return /mobi|android|iphone/i.test(ua) ? 'mobile' : 'desktop';
 }
 
-function sameOrigin(c: Context): boolean {
+export function sameOrigin(c: Context): boolean {
   const origin = c.req.header('origin');
   if (!origin) return true;
   try { return new URL(origin).host === c.req.header('host'); } catch { return false; }
@@ -283,7 +284,13 @@ publicApp.post('/lp-api/order/:slug', async (c) => {
   }
   // It became an order, so nobody should chase it as abandoned.
   if (result.kind === 'sent' || result.kind === 'queued' || result.kind === 'held') run('DELETE FROM leads WHERE page_id=? AND (session_key=? OR phone_hash=?)', page.id, idem, sha256(matchPhone));
-  if (result.kind === 'sent' || result.kind === 'held') return c.json(result.receipt);
+  if (result.kind === 'sent') {
+    // The confirmation chat opens only on a real order number, and only where this page switched it on.
+    const content = v.variant === 'b' ? parseStored(get(`SELECT content FROM experiments WHERE page_id=? AND status='running'`, page.id)?.content ?? page.live) : parseStored(page.live);
+    const chat = chatEnabled(content) ? await openChat(page, `lp:${page.id}:${idem}`).catch(() => null) : null;
+    return c.json(chat ? { ...result.receipt, chat } : result.receipt);
+  }
+  if (result.kind === 'held') return c.json(result.receipt);
   if (result.kind === 'queued') return c.json({ success: true, queued: true, ref: result.ref }, 202);
   if (result.kind === 'in_flight') return c.json({ error: 'طلبك قيد الإرسال، انتظر لحظة' }, 409);
   return c.json(result.body, result.status as 400);

@@ -1,5 +1,6 @@
 // The only JavaScript a shopper downloads. Displays numbers the server returns; computes none.
 import { createEngine, type Px } from './tracking.ts';
+import { mountChat, rememberChat, storedChat, type ChatHandle } from './chat.ts';
 
 interface Cfg {
   id: string; slug: string; v: string;
@@ -13,6 +14,7 @@ interface Cfg {
   up: { t: string; x: string; i: string; y: string; n: string };
   ty: { t: string; m: string };
   cc: boolean;
+  ai?: boolean;
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = document) => r.querySelector<T>(s);
@@ -277,11 +279,15 @@ function placed(j: any, v: (n: string) => string) {
   form!.appendChild(box);
   form!.scrollIntoView({ behavior: 'smooth', block: 'center' });
   void v;
-  if (j.postOrderOffer && j.addonToken) upsell(j);
+  // The confirmation chat opens by itself, after the one-time offer if there is one.
+  const chat = j.chat as ChatHandle | undefined;
+  if (chat) rememberChat(c.id, chat);
+  const talk = () => { if (chat) mountChat(chat, money, true); };
+  if (j.postOrderOffer && j.addonToken) upsell(j, talk); else talk();
 }
 
 // One full-screen offer, shown once after the order. The order is already placed whatever the answer is.
-function upsell(j: any) {
+function upsell(j: any, then: () => void) {
   const o = j.postOrderOffer;
   const ends = Date.now() + j.postOrderWindowMinutes * 60000;
   const root = document.createElement('div');
@@ -289,7 +295,7 @@ function upsell(j: any) {
   root.innerHTML = `<div class="upc">${c.up.i ? '<img alt="" decoding="async">' : ''}<h3>${escapeText(c.up.t)}</h3>${c.up.x ? `<p>${escapeText(c.up.x)}</p>` : ''}<div class="upo"><div><b>${escapeText(o.name)}</b><small>بدل طلبك الحالي، مو فوقه</small></div><span>${escapeText(money(o.price, j.currency))}</span></div><div class="gerr" role="alert" hidden></div><button type="button" class="btn wide" data-y>${escapeText(c.up.y)}</button><button type="button" class="more" data-n>${escapeText(c.up.n)}</button></div>`;
   const pic = $<HTMLImageElement>('img', root); if (pic) pic.src = c.up.i;
   const yes = $<HTMLButtonElement>('[data-y]', root)!, err = $('.gerr', root)!;
-  const close = () => { root.remove(); document.documentElement.style.overflow = ''; removeEventListener('keydown', onKey); form!.scrollIntoView({ block: 'center' }); };
+  const close = () => { root.remove(); document.documentElement.style.overflow = ''; removeEventListener('keydown', onKey); form!.scrollIntoView({ block: 'center' }); then(); };
   const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
   const refuse = (m: string) => { err.textContent = m; err.hidden = false; yes.remove(); };
   $('[data-n]', root)!.addEventListener('click', close);
@@ -312,6 +318,10 @@ function upsell(j: any) {
   document.documentElement.style.overflow = 'hidden';
   yes.focus();
 }
+
+// A conversation started on an earlier visit waits behind a small button.
+const earlier = c.ai ? storedChat(c.id) : null;
+if (earlier) mountChat(earlier, money, false);
 
 // ── sections rise in as they reach the screen ──
 if (document.body.hasAttribute('data-anim') && 'IntersectionObserver' in window && !matchMedia('(prefers-reduced-motion:reduce)').matches) {

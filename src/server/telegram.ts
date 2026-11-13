@@ -64,6 +64,16 @@ export function notifyOrder(ws: string, o: OrderNote) {
   } catch (e) { console.error('[telegram] could not queue', e instanceof Error ? e.message : e); }
 }
 
+/** A short note for the team (already HTML-escaped by the caller), through the same retrying outbox. */
+export function notifyText(ws: string, text: string) {
+  try {
+    const t = settingsOf(ws);
+    if (!t?.enabled || !t.token_enc || !t.chat_id) return;
+    run('INSERT INTO telegram_outbox(id,workspace_id,text,next_at,created_at) VALUES(?,?,?,?,?)', uid(), ws, text, Date.now(), Date.now());
+    void drainTelegram();
+  } catch (e) { console.error('[telegram] could not queue', e instanceof Error ? e.message : e); }
+}
+
 export async function send(t: Row, text: string) {
   const body: Record<string, unknown> = { chat_id: t.chat_id, text, parse_mode: 'HTML', disable_web_page_preview: true };
   if (t.thread_id) body.message_thread_id = t.thread_id;

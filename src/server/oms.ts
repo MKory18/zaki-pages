@@ -1,7 +1,7 @@
 // The only module that talks to the OMS (contracts/oms-lp.v1.md).
 import { config } from './config.ts';
 import { get, run } from './db.ts';
-import type { OmsError, OmsGeo, OmsOrderCreated, OmsOrderInput, OmsProduct, OmsQuote, OmsOfferSwap } from '../shared/oms-types.ts';
+import type { ChatAction, ChatOrder, OmsError, OmsGeo, OmsOrderCreated, OmsOrderInput, OmsProduct, OmsQuote, OmsOfferSwap } from '../shared/oms-types.ts';
 
 const BASE = '/api/v1/landing';
 
@@ -61,6 +61,11 @@ export const oms = {
   addToOrder: (orderNumber: string, body: { token: string; offerId: string }) =>
     call<OmsOfferSwap>('POST', `/orders/${encodeURIComponent(orderNumber)}/post-order-offer`, body, { 'idempotency-key': `upsell:${orderNumber}:${body.offerId}` }),
   health: () => call<{ ok: boolean }>('GET', '/health', undefined, {}, 3000),
+  chatOrder: (orderNumber: string, token: string, timeoutMs = 6000) =>
+    call<ChatOrder>('GET', `/orders/${encodeURIComponent(orderNumber)}?${new URLSearchParams({ token })}`, undefined, {}, timeoutMs),
+  /** A decision the customer made in the chat. Idempotent per key; the OMS writes the status, never this system. */
+  chatAction: (orderNumber: string, action: ChatAction, body: Record<string, unknown>, idem?: string) =>
+    call<{ order: ChatOrder; already?: boolean }>('POST', `/orders/${encodeURIComponent(orderNumber)}/${action}`, body, idem ? { 'idempotency-key': idem } : {}, 9000),
   invalidate(productId?: string) {
     if (productId) mem.delete(`p:${productId}`);
     else for (const k of mem.keys()) if (k.startsWith('p:')) mem.delete(k);
