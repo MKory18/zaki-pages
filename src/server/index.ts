@@ -11,6 +11,7 @@ import { adminApp } from './admin.ts';
 import './admin-home.ts';
 import './admin-analytics.ts';
 import './admin-telegram.ts';
+import './import-youcan.ts';
 import { startJobs } from './services.ts';
 
 function bootstrap() {

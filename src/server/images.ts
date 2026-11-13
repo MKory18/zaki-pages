@@ -17,8 +17,13 @@ export interface Compressed { data: Buffer; width: number; height: number }
 
 /** A WebP at most `side` pixels a side, stepping quality down until it fits the budget. */
 export async function toWebp(input: Buffer, side = IMAGE_SIDE, target = IMAGE_TARGET_BYTES): Promise<Compressed> {
-  const animated = ((await sharp(input, { animated: true }).metadata()).pages ?? 1) > 1;
-  const base = () => (animated ? sharp(input, { animated: true }) : sharp(input).rotate()).resize(side, side, { fit: 'inside', withoutEnlargement: true });
+  const meta = await sharp(input, { animated: true }).metadata();
+  const animated = (meta.pages ?? 1) > 1;
+  // A tall picture (a designed landing strip) is held by its width, not its height, or its text turns to mush;
+  // it gets a budget in step with its extra length.
+  const tall = animated ? 1 : Math.min(3, Math.max(1, (meta.height ?? 1) / (meta.width ?? 1)));
+  if (tall > 1.2) target = Math.round(target * tall);
+  const base = () => (animated ? sharp(input, { animated: true }) : sharp(input).rotate()).resize(side, tall > 1.2 ? Math.round(side * tall) : side, { fit: 'inside', withoutEnlargement: true });
   let out = await base().webp({ quality: QUALITIES[0], effort: 5 }).toBuffer({ resolveWithObject: true });
   for (const quality of QUALITIES.slice(1)) {
     if (out.data.length <= target) break;

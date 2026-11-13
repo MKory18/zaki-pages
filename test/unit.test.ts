@@ -260,3 +260,28 @@ test('a section the reveal animation brings in becomes visible', () => {
   // The shown rule must outrank the hidden one, which carries :not(.hero):not(.fs).
   assert.ok(html.includes('.js [data-anim] .s.in:not(.hero):not(.fs){opacity:1;transform:none}'));
 });
+
+test('a YouCan builder page becomes the same strip of pictures, its form and its floating button', async () => {
+  const { parseYouCan, sectionsFrom } = await import('../src/server/youcan-parse.ts');
+  const html = `<title>طنين الأذن</title><style>#PBS-f { background: url(https://cdn.example.com/bg.png), transparent; }</style>
+<section id="PBS-t" class="section page-section title-section PBS-t"><style>#PBS-t{}</style><div class="fr-view"><p>قطر طنين الأذن</p></div></div></section>
+<section id="PBS-a" class="section page-section image-section"><img src="https://cdn.example.com/1.png"></section>
+<section class="section page-section link-button-section sticky-mobile" id="PBS-s"><a><span class="inner-text">اطلب الان</span></a></section>
+<section id="PBS-b" class="section page-section image-section"><img src="https://cdn.example.com/2.png"></section>
+<section id="PBS-f" class="section page-section express-checkout-form-section"><express-checkout-form form-header="&lt;p&gt;&lt;strong&gt;عرض لمدة محدودة!!&lt;/strong&gt;&lt;/p&gt;" :product="{&quot;name&quot;:&quot;قطرة طنين الأذن&quot;}" button-text="اضغط هنا لإتمام الطلب"></express-checkout-form></section>
+<section id="PBS-c" class="section page-section image-section"><img src="https://cdn.example.com/3.png"><img src="http://insecure.example.com/x.png"></section>`;
+  const r = parseYouCan(html);
+  assert.equal(r.title, 'طنين الأذن');
+  const form = r.blocks.find((b) => b.kind === 'form')!;
+  assert.equal(form.product, 'قطرة طنين الأذن');
+  assert.equal(form.heading, 'عرض لمدة محدودة!!');
+  assert.equal(form.background, 'https://cdn.example.com/bg.png');
+  const s = sectionsFrom(r.blocks);
+  assert.deepEqual(s.map((x) => x.type), ['text', 'gallery', 'form', 'gallery', 'sticky', 'thankyou']);
+  assert.deepEqual((s[1] as any).images, ['https://cdn.example.com/1.png', 'https://cdn.example.com/2.png'], 'pictures before the form run as one strip');
+  assert.deepEqual((s[3] as any).images, ['https://cdn.example.com/3.png'], 'only https pictures');
+  assert.equal((s[2] as any).submitLabel, 'اضغط هنا لإتمام الطلب');
+  assert.equal((s[2] as any).look.background.image, 'https://cdn.example.com/bg.png');
+  assert.equal((s[4] as any).text, 'اطلب الان');
+  assert.equal((s[1] as any).layout, 'stack');
+});
