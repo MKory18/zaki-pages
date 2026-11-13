@@ -17,31 +17,27 @@ const env = {
   ...process.env, ZP_NO_DOTENV: '1', PORT: String(PORT), PUBLIC_BASE_URL: BASE, DATA_DIR: dir, APP_ENCRYPTION_KEY: randomBytes(32).toString('hex'),
   OMS_BASE_URL: MOCK, OMS_API_KEY: 'k'.repeat(32), OMS_API_SECRET: 's'.repeat(32), OMS_WEBHOOK_SECRET: WEBHOOK_SECRET, MOCK_OMS_PORT: String(OMS),
   MOCK_WEBHOOK_URL: `${BASE}/webhooks/oms`, ADMIN_EMAIL: 'o@x.co', ADMIN_PASSWORD: 'password-1234', META_GRAPH_BASE: `http://localhost:${GRAPH}`, TIKTOK_EVENTS_BASE: `http://localhost:${GRAPH}/tt`, SNAP_EVENTS_BASE: `http://localhost:${GRAPH}/snap`, GOOGLE_COLLECT_BASE: `http://localhost:${GRAPH}/ga`, ZP_LEAD_QUIET_MS: '0', ZP_JOB_MS: '300', TRUST_PROXY: 'true', TELEGRAM_API_BASE: `http://localhost:${GRAPH}/tg`,
-  ANTHROPIC_API_KEY: 'sk-ant-test-key-never-leaves-the-server', ANTHROPIC_BASE_URL: `http://localhost:${GRAPH}/anthropic`, ANTHROPIC_MODEL: '',
+  AI_API_KEY: 'zk-test-key-never-leaves-the-server', AI_BASE_URL: `http://localhost:${GRAPH}/ai/v1`, AI_MODEL: '',
 };
 
-// A small Claude: answers each request with the next scripted reply, streamed the way the API streams.
+// A small OpenAI-compatible model: answers each request with the next scripted reply, streamed the way
+// such servers stream, with a <think> block split across chunks the way some reasoning models send it.
 type Reply = { text?: string; tools?: { name: string; input: object }[] };
 const claudeScript: Reply[] = [];
 const claudeCalls: any[] = [];
 function claudeSse(r: Reply): string {
-  const ev = (type: string, data: object) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
-  let out = ev('message_start', { message: { id: `msg_${claudeCalls.length}`, type: 'message', role: 'assistant', model: 'claude-opus-5-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1 } } });
-  let i = 0;
+  const chunk = (delta: object, finish: string | null = null) => `data: ${JSON.stringify({ id: `c${claudeCalls.length}`, object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+  let out = chunk({ role: 'assistant', content: '' }) + chunk({ content: '<thi' }) + chunk({ content: 'nk>أفكر بالطلب</thi' }) + chunk({ content: 'nk>' });
   if (r.text) {
     const half = Math.ceil(r.text.length / 2);
-    out += ev('content_block_start', { index: i, content_block: { type: 'text', text: '' } });
-    out += ev('content_block_delta', { index: i, delta: { type: 'text_delta', text: r.text.slice(0, half) } });
-    out += ev('content_block_delta', { index: i, delta: { type: 'text_delta', text: r.text.slice(half) } });
-    out += ev('content_block_stop', { index: i++ });
+    out += chunk({ content: r.text.slice(0, half) }) + chunk({ content: r.text.slice(half) });
   }
-  for (const t of r.tools ?? []) {
-    out += ev('content_block_start', { index: i, content_block: { type: 'tool_use', id: `toolu_${claudeCalls.length}_${i}`, name: t.name, input: {} } });
-    out += ev('content_block_delta', { index: i, delta: { type: 'input_json_delta', partial_json: JSON.stringify(t.input) } });
-    out += ev('content_block_stop', { index: i++ });
-  }
-  out += ev('message_delta', { delta: { stop_reason: r.tools?.length ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 5 } });
-  return out + ev('message_stop', {});
+  (r.tools ?? []).forEach((t, i) => {
+    const args = JSON.stringify(t.input), cut = Math.ceil(args.length / 2);
+    out += chunk({ tool_calls: [{ index: i, id: `call_${claudeCalls.length}_${i}`, type: 'function', function: { name: t.name, arguments: args.slice(0, cut) } }] });
+    out += chunk({ tool_calls: [{ index: i, function: { arguments: args.slice(cut) } }] });
+  });
+  return out + chunk({}, r.tools?.length ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n';
 }
 const procs: ChildProcess[] = [];
 let graph: Server;
@@ -62,8 +58,11 @@ async function waitFor(fn: () => Promise<boolean>, ms = 8000) {
 before(async () => {
   for (const f of ['src/mock-oms/server.ts', 'src/server/index.ts']) procs.push(spawn(process.execPath, ['--disable-warning=ExperimentalWarning', f], { env, stdio: 'inherit' }));
   graph = createServer((req, res) => { let b = ''; req.on('data', (d) => (b += d)); req.on('end', () => {
-    if (req.url!.startsWith('/anthropic/')) {
-      claudeCalls.push({ ...JSON.parse(b || '{}'), _key: String(req.headers['x-api-key'] ?? req.headers.authorization ?? '').replace(/^Bearer /, ''), _beta: req.headers['anthropic-beta'] });
+    if (req.url!.startsWith('/ai/')) {
+      const key = String(req.headers.authorization ?? '').replace(/^Bearer /, '');
+      if (key !== 'zk-test-key-never-leaves-the-server') { res.writeHead(401); res.end('{"error":"auth"}'); return; }
+      if (req.url === '/ai/v1/models') { res.end(JSON.stringify({ object: 'list', data: [{ id: 'glm-test', object: 'model' }] })); return; }
+      claudeCalls.push({ ...JSON.parse(b || '{}'), _key: key });
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.end(claudeSse(claudeScript.shift() ?? { text: 'تمام' }));
       return;
@@ -757,7 +756,7 @@ test('chat: opens on the real order with the welcome; only its token reaches it;
   const again = await j(await post(chatSlug, form(), key));
   assert.equal(again.chat.id, ch.id, 'a second press or a reload resumes, it does not open a second chat');
   assert.equal(again.orderNumber, ch.orderNumber);
-  assert.ok(!JSON.stringify(v).includes('sk-ant') && !JSON.stringify(again).includes('sk-ant'), 'the API key never reaches the browser');
+  assert.ok(!JSON.stringify(v).includes('zk-test-key') && !JSON.stringify(again).includes('zk-test-key'), 'the API key never reaches the browser');
 });
 
 test('chat: a turn streams, reads the real order, and offers buttons; the model is called from the server only', async () => {
@@ -772,14 +771,16 @@ test('chat: a turn streams, reads the real order, and offers buttons; the model 
   assert.deepEqual(b.quick, ['إي صحيح', 'بدي غيّر العنوان']);
   assert.equal(evs(res, 'done')[0].state, 'WAITING_FOR_CUSTOMER');
   const [first, second] = claudeCalls.slice(before);
-  assert.equal(first._key, 'sk-ant-test-key-never-leaves-the-server');
-  assert.equal(first.model, 'claude-opus-5-5');
+  assert.equal(first._key, 'zk-test-key-never-leaves-the-server');
+  assert.equal(first.model, 'glm-test', 'with no AI_MODEL set, the endpoint\'s own first model');
   assert.equal(first.stream, true);
-  assert.match(String(first._beta), /server-side-fallback-2026-07-01/);
-  assert.equal(first.fallbacks, 'default');
-  assert.ok(first.tools.some((t: any) => t.name === 'request_order_confirmation'));
-  const result = JSON.stringify(second.messages.at(-1));
-  assert.ok(result.includes('tool_result') && result.includes(ch.orderNumber) && result.includes('إربد'), 'the order and the city list come from the OMS');
+  assert.equal(first.messages[0].role, 'system');
+  assert.ok(first.tools.some((t: any) => t.type === 'function' && t.function.name === 'request_order_confirmation'));
+  const result = second.messages.at(-1);
+  assert.equal(result.role, 'tool');
+  assert.equal(result.tool_call_id, second.messages.at(-2).tool_calls[0].id);
+  assert.ok(result.content.includes(ch.orderNumber) && result.content.includes('إربد'), 'the order and the city list come from the OMS');
+  assert.ok(!evs(res, 'delta').some((d) => /think|أفكر/.test(d.t)) && !b.text.includes('think'), 'reasoning never reaches the customer');
   const v = await j(await chatGet(ch, ch.token));
   assert.equal(v.messages.length, 3);
   assert.deepEqual(v.quick, ['إي صحيح', 'بدي غيّر العنوان'], 'a reload shows the same buttons');
@@ -791,9 +792,9 @@ test('chat: an ambiguous answer never confirms, even if the model tries', async 
   const res = await say(ch, 'يمكن، خليني فكر', { tools: [{ name: 'request_order_confirmation', input: { customer_words: 'يمكن' } }] }, { text: 'ولا يهمك، خود وقتك.' });
   assert.equal(evs(res, 'confirmed').length, 0);
   assert.equal((await mockOrder(ch.orderNumber)).status ?? 'NEW', 'NEW');
-  const last = claudeCalls.at(-1).messages.at(-1).content[0];
-  assert.equal(last.is_error, true);
-  assert.match(last.content, /not a clear, unconditional yes/);
+  const last = claudeCalls.at(-1).messages.at(-1);
+  assert.equal(last.role, 'tool');
+  assert.match(JSON.parse(last.content).error, /not a clear, unconditional yes/);
   assert.equal(evs(res, 'done')[0].state, 'WAITING_FOR_CUSTOMER');
   const putWords = await say(ch, 'شو الإجمالي؟', { tools: [{ name: 'request_order_confirmation', input: { customer_words: 'إي أكدولي الطلب' } }] }, { text: '22 دينار' });
   assert.equal(evs(putWords, 'confirmed').length, 0, 'words the customer never wrote do not count');
@@ -877,7 +878,7 @@ test('chat: an order cancelled by the team is noticed; an old chat is closed; li
   await fetch(`${MOCK}/__mock/status`, { method: 'POST', body: JSON.stringify({ orderNumber: ch.orderNumber, status: 'CANCELLED' }) });
   const res = await say(ch, 'وين صار طلبي؟', { text: 'طلبك انلغى من الفريق.' });
   assert.equal(evs(res, 'done')[0].state, 'REJECTED');
-  assert.ok(claudeCalls.at(-1).messages.some((m: any) => m.role === 'system' && String(m.content).includes('CANCELLED')), 'the model is told by the system, not by the customer');
+  assert.ok(claudeCalls.at(-1).messages.some((m: any) => m.role === 'user' && String(m.content).includes('(رسالة من النظام) حالة الطلب') && String(m.content).includes('CANCELLED')), 'the model hears it as a marked system note');
 
   const long = await say(await newChat(), 'ا'.repeat(1001));
   assert.equal(long.status, 400);

@@ -1,8 +1,8 @@
-// The order-confirmation chat (سارة): one conversation per order, run by Claude with tools.
-// The model never writes an order. Every decision goes through the OMS chat door
+// The order-confirmation chat (سارة): one conversation per order, run by a model on an OpenAI-compatible
+// endpoint with tools. The model never writes an order. Every decision goes through the OMS chat door
 // (contracts/oms-lp.v1.md §8), and confirming is gated here in code, not only by the prompt.
-import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
+import { complete, type LlmMessage } from './chat-llm.ts';
 import { config } from './config.ts';
 import { all, audit, get, run, uid, type Row } from './db.ts';
 import { hmac, safeEqual, sha256 } from './secrets.ts';
@@ -27,20 +27,32 @@ const MAX_ROUNDS = 6;
 
 export const WELCOME = 'أهلاً وسهلاً فيك ❤️ يعطيك العافية! أنا سارة من فريق خدمة العملاء. وصلني طلبك وحابة أتأكد معك من التفاصيل حتى نجهزه إلك بأسرع وقت. خلينا نراجع الطلب سوا؟';
 export const WELCOME_QUICK = ['يلا نراجع الطلب', 'عندي سؤال عن المنتج', 'بدي أحكي مع موظف'];
-const REFUSED = 'هالشي ما بقدر ساعدك فيه، بس فيني حوّلك لحدا من الفريق إذا بتحب.';
+const BLANK = 'عذرًا، ما وصلني الرد منيح. فيك تعيد رسالتك؟ وإذا بتحب بحوّلك لحدا من الفريق.';
 const SYSTEM_NOTE = '(رسالة من النظام)';
 
 /** Bound to the session id with the server key: re-issued to the same browser on a repeated order press, never stored. */
 export const chatToken = (id: string) => hmac(config.appKey, `chat:${id}`);
 
 export function chatEnabled(content: PageContent | null | undefined): boolean {
-  return !!config.anthropicKey && !!content?.sections.some((s) => s.type === 'form' && s.enabled && (s as { aiChat?: boolean }).aiChat);
+  return !!config.aiKey && !!content?.sections.some((s) => s.type === 'form' && s.enabled && (s as { aiChat?: boolean }).aiChat);
 }
 
-// ── storage ──
-function addMsg(sessionId: string, role: 'user' | 'assistant' | 'system', api: unknown, shown: string | null, quick: string[] = [], cid: string | null = null): number {
+// ── storage: every row is one message exactly as the model saw it ──
+function addMsg(sessionId: string, api: LlmMessage, shown: string | null, quick: string[] = [], cid: string | null = null): number {
   return Number(run('INSERT INTO chat_messages(session_id,role,api,shown,quick,cid,at) VALUES(?,?,?,?,?,?,?)',
-    sessionId, role, JSON.stringify(api), shown, quick.length ? JSON.stringify(quick) : null, cid, Date.now()).lastInsertRowid);
+    sessionId, api.role, JSON.stringify(api), shown, quick.length ? JSON.stringify(quick) : null, cid, Date.now()).lastInsertRowid);
+}
+/** The conversation for the model. Notes from the system go in as marked user text: not every server takes a late system message. */
+function history(sessionId: string): LlmMessage[] {
+  const out: LlmMessage[] = [{ role: 'system', content: SYSTEM_PROMPT }];
+  for (const r of all('SELECT api FROM chat_messages WHERE session_id=? ORDER BY id', sessionId)) {
+    let m = JSON.parse(r.api) as LlmMessage;
+    if (m.role === 'system') m = { role: 'user', content: `${SYSTEM_NOTE} ${m.content}` };
+    const prev = out.at(-1)!;
+    if (m.role === 'user' && prev.role === 'user') { prev.content = `${prev.content}\n\n${m.content}`; continue; }
+    out.push(m);
+  }
+  return out;
 }
 const setState = (id: string, state: ChatState, extra = '') => run(`UPDATE chat_sessions SET state=?, updated_at=?${extra} WHERE id=?`, state, Date.now(), id);
 const saveOrder = (id: string, o: ChatOrder) => run('UPDATE chat_sessions SET order_json=?, updated_at=? WHERE id=?', JSON.stringify(o), Date.now(), id);
@@ -75,8 +87,8 @@ export async function openChat(page: Row, orderIdem: string): Promise<{ id: stri
     const again = get('SELECT id FROM chat_sessions WHERE order_number=?', o.order_number); // two presses at once
     return again ? { id: again.id, token: chatToken(again.id) } : null;
   }
-  addMsg(id, 'user', `${SYSTEM_NOTE} الزبون أرسل الطلب رقم ${order.orderNumber} من صفحة «${page.name}» قبل لحظات، وانفتحت محادثة التأكيد تلقائيًا. انبعتت رسالة الترحيب.`, null);
-  addMsg(id, 'assistant', [{ type: 'text', text: WELCOME }], WELCOME, WELCOME_QUICK);
+  addMsg(id, { role: 'user', content: `${SYSTEM_NOTE} الزبون أرسل الطلب رقم ${order.orderNumber} من صفحة «${page.name}» قبل لحظات، وانفتحت محادثة التأكيد تلقائيًا. انبعتت رسالة الترحيب.` }, null);
+  addMsg(id, { role: 'assistant', content: WELCOME }, WELCOME, WELCOME_QUICK);
   setState(id, 'ACTIVE');
   audit(page.workspace_id, 'سارة', 'chat.open', o.order_number);
   return { id, token: chatToken(id) };
@@ -110,14 +122,6 @@ export type Emit = (event: string, data: unknown) => void;
 export class ChatBusy extends Error {}
 export class ChatDuplicate extends Error {}
 
-let client: Anthropic | null = null;
-/** Swappable for tests. */
-export function anthropic(): Anthropic {
-  client ??= new Anthropic({ apiKey: config.anthropicKey, baseURL: config.anthropicBase, maxRetries: 2, timeout: 90_000 });
-  return client;
-}
-export function resetAnthropic() { client = null; }
-
 interface Ctx { s: Row; addon: string; userText: string; userMsgId: number; emit: Emit; close: boolean }
 
 export async function runTurn(s: Row, text: string, cid: string, emit: Emit): Promise<void> {
@@ -126,7 +130,7 @@ export async function runTurn(s: Row, text: string, cid: string, emit: Emit): Pr
   if (run('UPDATE chat_sessions SET busy_until=? WHERE id=? AND busy_until<?', now + 120_000, s.id, now).changes === 0) throw new ChatBusy();
   try {
     let userMsgId: number;
-    try { userMsgId = addMsg(s.id, 'user', text, text, [], cid); } catch { throw new ChatDuplicate(); }
+    try { userMsgId = addMsg(s.id, { role: 'user', content: text }, text, [], cid); } catch { throw new ChatDuplicate(); }
     run('UPDATE chat_sessions SET user_msgs=user_msgs+1, updated_at=? WHERE id=?', Date.now(), s.id);
     if (OPEN.has(s.state)) { setState(s.id, 'PROCESSING'); s.state = 'PROCESSING'; }
     const addon = addonOf(s);
@@ -153,60 +157,32 @@ async function noticeOutsideChange(s: Row, addon: string, emit: Emit) {
   const mine = s.state === 'CONFIRMED' || s.state === 'REJECTED';
   if (!mine && order.confirmationStatus === 'CONFIRMED') setState(s.id, 'CONFIRMED');
   if (!mine && (order.confirmationStatus === 'CANCELLED' || order.confirmationStatus === 'REJECTED')) setState(s.id, 'REJECTED');
-  addMsg(s.id, 'system', `حالة الطلب ${order.orderNumber} صارت ${order.confirmationStatus} من فريق الطلبات خارج هالمحادثة. احكي للزبون بلطف إذا بيلزم، وما تعيد تأكيد أو إلغاء.`, null);
+  addMsg(s.id, { role: 'system', content: `حالة الطلب ${order.orderNumber} صارت ${order.confirmationStatus} من فريق الطلبات خارج هالمحادثة. احكي للزبون بلطف إذا بيلزم، وما تعيد تأكيد أو إلغاء.` }, null);
   emit('order', publicOrder(order));
 }
 
 async function converse(ctx: Ctx) {
-  let jsonRetries = 0;
   for (let round = 0; round < MAX_ROUNDS; round++) {
-    const messages = all('SELECT role, api FROM chat_messages WHERE session_id=? ORDER BY id', ctx.s.id)
-      .map((r) => ({ role: r.role, content: JSON.parse(r.api) })) as Anthropic.Beta.BetaMessageParam[];
-    const stream = anthropic().beta.messages.stream({
-      model: config.anthropicModel,
-      max_tokens: 16000,
-      system: SYSTEM_PROMPT,
-      tools: TOOLS,
-      messages,
-      cache_control: { type: 'ephemeral' },
-      output_config: { effort: config.anthropicEffort },
-      ...(config.anthropicFallback ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const } : {}),
-    });
     ctx.emit('start', {});
-    stream.on('text', (d) => ctx.emit('delta', { t: d }));
-    let msg: Anthropic.Beta.BetaMessage;
-    try {
-      msg = await stream.finalMessage();
-      jsonRetries = 0;
-    } catch (err) {
-      // Only an unreadable tool input is retried here; the API's own errors go up.
-      if (err instanceof Anthropic.APIError || jsonRetries++ >= 2) throw err;
-      round--;
-      continue;
-    }
-    if (msg.stop_reason === 'refusal') {
-      addMsg(ctx.s.id, 'assistant', [{ type: 'text', text: REFUSED }], REFUSED, ['بدي أحكي مع موظف']);
-      ctx.emit('bubble', { text: REFUSED, quick: ['بدي أحكي مع موظف'] });
+    const reply = await complete(history(ctx.s.id), TOOLS, (t) => ctx.emit('delta', { t }));
+    // A tool call cut off by the length limit is never run, and never kept: an unanswered call breaks the next request.
+    const calls = reply.finish === 'length' ? [] : reply.toolCalls;
+    if (!reply.content && !calls.length) {
+      addMsg(ctx.s.id, { role: 'assistant', content: BLANK }, BLANK, ['بدي أحكي مع موظف']);
+      ctx.emit('bubble', { text: BLANK, quick: ['بدي أحكي مع موظف'] });
       return;
     }
-    // Kept as the model sent it (thinking included), minus the fallback markers. A tool call cut off by
-    // any other stop is never run, and never kept: an unanswered call would break the next request.
-    const content = msg.content.filter((b) => b.type !== 'fallback' && (msg.stop_reason === 'tool_use' || b.type !== 'tool_use'));
-    const raw = content.filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === 'text').map((b) => b.text).join('\n').trim();
-    const { text, quick } = splitQuick(raw);
-    addMsg(ctx.s.id, 'assistant', content, text || null, quick);
+    const { text, quick } = splitQuick(reply.content);
+    addMsg(ctx.s.id, { role: 'assistant', content: reply.content || null, ...(calls.length ? { tool_calls: calls } : {}) }, text || null, quick);
     if (text) ctx.emit('bubble', { text, quick });
-
-    const uses = content.filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === 'tool_use');
-    if (!uses.length || msg.stop_reason !== 'tool_use') return;
-    const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
-    for (const u of uses) {
-      ctx.emit('tool', { name: u.name });
+    if (!calls.length) return;
+    for (const c of calls) {
+      ctx.emit('tool', { name: c.function.name });
       let r: ToolOut;
-      try { r = await runTool(u.name, u.input, ctx); } catch (e) { r = { error: `tool failed: ${e instanceof Error ? e.message : 'unknown'}` }; }
-      results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify(r.error ? { error: r.error } : r.data), ...(r.error ? { is_error: true } : {}) });
+      try { r = await runTool(c.function.name, JSON.parse(c.function.arguments || '{}'), ctx); }
+      catch (e) { r = { error: e instanceof SyntaxError ? 'The tool arguments were not valid JSON. Call the tool again with valid arguments.' : `tool failed: ${e instanceof Error ? e.message : 'unknown'}` }; }
+      addMsg(ctx.s.id, { role: 'tool', tool_call_id: c.id, content: JSON.stringify(r.error ? { error: r.error } : r.data) }, null);
     }
-    addMsg(ctx.s.id, 'user', results, null);
   }
 }
 

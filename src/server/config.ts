@@ -33,13 +33,11 @@ export const config = {
   bootstrapEmail: process.env.ADMIN_EMAIL ?? '',
   bootstrapPassword: process.env.ADMIN_PASSWORD ?? '',
   jobMs: Number(process.env.ZP_JOB_MS ?? 10_000),
-  // The order-confirmation chat. Without a key the chat stays off on every page.
-  anthropicKey: process.env.ANTHROPIC_API_KEY ?? '',
-  anthropicModel: process.env.ANTHROPIC_MODEL || 'claude-opus-5-5',
-  anthropicBase: process.env.ANTHROPIC_BASE_URL || undefined,
-  anthropicEffort: (['low', 'medium', 'high'].includes(process.env.ANTHROPIC_EFFORT ?? '') ? process.env.ANTHROPIC_EFFORT : 'low') as 'low' | 'medium' | 'high',
-  // Server-side refusal fallback (beta). Off for a proxy or model that rejects the field.
-  anthropicFallback: process.env.ANTHROPIC_FALLBACK !== 'off',
+  // The order-confirmation chat, on any OpenAI-compatible endpoint. Without a key the chat stays off on every page.
+  aiKey: process.env.AI_API_KEY ?? '',
+  aiBase: (process.env.AI_BASE_URL || 'https://glm.erv.zakiai.io/v1').replace(/\/$/, ''),
+  /** Empty: the first model the endpoint lists. */
+  aiModel: process.env.AI_MODEL ?? '',
 };
 
 export const primaryHost = new URL(config.publicBase).host;

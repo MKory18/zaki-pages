@@ -90,13 +90,16 @@ addColumn('orders', 'visitor', 'TEXT');
 db.exec(`CREATE TABLE IF NOT EXISTS stats_dim (page_id TEXT NOT NULL, day TEXT NOT NULL, dim TEXT NOT NULL, key TEXT NOT NULL, views INTEGER NOT NULL DEFAULT 0, ics INTEGER NOT NULL DEFAULT 0, orders INTEGER NOT NULL DEFAULT 0, revenue REAL NOT NULL DEFAULT 0, PRIMARY KEY(page_id, day, dim, key));`);
 
 // The order-confirmation chat: one conversation per order, every turn kept as the model saw it.
+// Messages written for the first provider are set aside, not deleted: the new rows hold OpenAI-style messages.
+const oldChat = get(`SELECT sql FROM sqlite_master WHERE type='table' AND name='chat_messages'`)?.sql as string | undefined;
+if (oldChat && !oldChat.includes(`'tool'`)) db.exec(`DROP INDEX IF EXISTS chat_msgs; ALTER TABLE chat_messages RENAME TO chat_messages_v1;`);
 db.exec(`
 CREATE TABLE IF NOT EXISTS chat_sessions (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, page_id TEXT NOT NULL, order_id TEXT NOT NULL, order_number TEXT NOT NULL UNIQUE,
   state TEXT NOT NULL, order_json TEXT NOT NULL, user_msgs INTEGER NOT NULL DEFAULT 0, details_at INTEGER, changed_msg INTEGER NOT NULL DEFAULT 0,
   busy_until INTEGER NOT NULL DEFAULT 0, outcome TEXT, confirmed_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS chat_ws ON chat_sessions(workspace_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS chat_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
-  role TEXT NOT NULL CHECK(role IN ('user','assistant','system')), api TEXT NOT NULL, shown TEXT, quick TEXT, cid TEXT, at INTEGER NOT NULL, UNIQUE(session_id, cid));
+  role TEXT NOT NULL CHECK(role IN ('user','assistant','system','tool')), api TEXT NOT NULL, shown TEXT, quick TEXT, cid TEXT, at INTEGER NOT NULL, UNIQUE(session_id, cid));
 CREATE INDEX IF NOT EXISTS chat_msgs ON chat_messages(session_id, id);
 `);
 

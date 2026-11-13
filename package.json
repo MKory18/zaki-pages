@@ -17,7 +17,6 @@
     "test": "node --test --test-concurrency=1 test/*.test.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.8.0",
     "@hono/node-server": "^1.13.0",
     "@ip-location-db/geo-whois-asn-country-mmdb": "^2.3.2026061719",
     "hono": "^4.6.0",
