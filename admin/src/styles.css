@@ -400,3 +400,14 @@ html[data-mode=dark] .stage.t-good{background:#0b2e1d;color:#75e0a7}html[data-mo
 .ai-chip.on .ai-knob{background:var(--brand)}.ai-chip.warn.on .ai-knob{background:#f59e0b}
 .ai-chip.on .ai-knob::after{inset-inline-start:15px}
 @media(max-width:640px){.ai-chip span{display:none}}
+
+/* the assistant previews wear the same messaging look as the customer's chat window */
+.as-phone,.as-log{background-color:#efeae2;background-image:radial-gradient(#d6cdbd 1.1px,transparent 1.3px),radial-gradient(#e2dace 1px,transparent 1.2px);background-size:22px 22px,22px 22px;background-position:0 0,11px 11px}
+.as-ph-h{background:#008069}
+.as-ph-ai{background:#ffeecd;color:#54656f;margin:8px auto 0;width:fit-content;max-width:88%;border-radius:7.5px}
+.as-b{border-radius:7.5px;box-shadow:0 1px .5px #0b141a21;color:#111b21}
+.as-b.u{background:#d9fdd3;color:#111b21;border-start-start-radius:0;border-end-start-radius:7.5px}
+.as-b.a{background:#fff;border:0;border-start-end-radius:0;border-end-end-radius:7.5px}
+.as-ph-q span,.as-ph-q button{border:0;color:#008069;background:#fff;box-shadow:0 1px .5px #0b141a21}
+.as-note{background:#fffffff2;color:#54656f;border-radius:7.5px}
+.as-tool{background:#fffffff2}

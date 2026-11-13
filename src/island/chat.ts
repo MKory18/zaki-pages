@@ -30,7 +30,9 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: stri
 }
 const hhmm = (t: number) => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 const newId = () => crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
-const SEND_ICON = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="m11 18-6-6 6-6"/></svg>';
+const SEND_ICON = '<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3.4 20.4 21 12 3.4 3.6v6.6l12.6 1.8-12.6 1.8z"/></svg>';
+const BACK_ICON = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>';
+const TICKS = '<svg class="zc-tick" viewBox="0 0 16 11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-label="وصلت"><path d="m1 6 3 3 6-7"/><path d="m6.5 8.5.8.8 6.2-7.3"/></svg>';
 const CHAT_ICON = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>';
 
 async function readSSE(body: ReadableStream<Uint8Array>, on: (ev: string, data: any) => void) {
@@ -62,16 +64,18 @@ export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean) {
   const head = el('header', 'zc-h');
   const av = el('div', 'zc-a', 'س'); av.appendChild(el('i')); av.setAttribute('aria-hidden', 'true');
   const who = el('div', 'zc-w'); const nm = el('b', '', 'سارة'); nm.id = 'zc-n'; const sub = el('small', '', 'مساعدة الطلبات الذكية'); who.append(nm, sub);
-  const x = el('button', 'zc-x', '×'); x.type = 'button'; x.setAttribute('aria-label', 'إغلاق المحادثة');
-  head.append(av, who, x);
-  const ai = el('p', 'zc-ai', 'مساعدة آلية · بتقدر تطلب موظف بأي وقت');
+  const x = el('button', 'zc-x'); x.type = 'button'; x.setAttribute('aria-label', 'إغلاق المحادثة'); x.innerHTML = BACK_ICON;
+  head.append(x, av, who);
   const log = el('div', 'zc-m'); log.setAttribute('role', 'log'); log.setAttribute('aria-live', 'polite');
+  // The day, and who the customer is talking to, before the first message.
+  log.append(el('div', 'zc-day', 'اليوم'), el('div', 'zc-sys', '🤖 هذه محادثة مع مساعدة آلية لتأكيد طلبك. بتقدر تطلب موظف بأي وقت.'));
   const quickBox = el('div', 'zc-q');
   const f = el('form', 'zc-f');
   const ta = el('textarea'); ta.rows = 1; ta.maxLength = 1000; ta.placeholder = 'اكتب رسالتك هنا...'; ta.setAttribute('aria-label', 'رسالتك'); ta.dir = 'rtl';
   const sendBtn = el('button'); sendBtn.type = 'submit'; sendBtn.setAttribute('aria-label', 'إرسال'); sendBtn.innerHTML = SEND_ICON;
   f.append(ta, sendBtn);
-  panel.append(head, ai, log, quickBox, f);
+  const foot = el('div', 'zc-foot'); foot.append(quickBox, f);
+  panel.append(head, log, foot);
   root.appendChild(panel);
   const pill = el('button', 'zc-open'); pill.type = 'button'; pill.innerHTML = CHAT_ICON; pill.append(el('span', '', 'كمّل المحادثة مع سارة')); pill.hidden = true;
   document.body.append(root, pill);
@@ -80,18 +84,24 @@ export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean) {
   const scroll = () => { log.scrollTop = log.scrollHeight; };
   const bubble = (role: 'user' | 'assistant', text: string, at = Date.now()) => {
     const b = el('div', `zc-b ${role === 'user' ? 'u' : 'a'}`);
-    b.append(el('p', '', text), el('time', '', hhmm(at)));
+    const meta = el('span', 'zc-meta'); meta.append(el('time', '', hhmm(at)));
+    if (role === 'user') meta.insertAdjacentHTML('beforeend', TICKS);
+    b.append(el('p', '', text), meta);
     log.appendChild(b); scroll();
     return b;
   };
+  let subtitle = 'مساعدة الطلبات الذكية';
+  const typingHead = (on: boolean) => { sub.textContent = on ? 'عم تكتب…' : subtitle; sub.hidden = !sub.textContent; };
   const note = (text: string) => { log.appendChild(el('div', 'zc-n', text)); scroll(); };
   const showTyping = () => {
+    typingHead(true);
     if (typing) { log.appendChild(typing); scroll(); return; }
     typing = el('div', 'zc-b a zc-t'); typing.setAttribute('aria-label', 'سارة عم تكتب');
     typing.append(el('span'), el('span'), el('span'));
     log.appendChild(typing); scroll();
   };
   const hideTyping = () => { typing?.remove(); };
+  const doneTyping = () => { hideTyping(); typingHead(false); };
   const quick = (opts: string[]) => {
     quickBox.replaceChildren(...opts.map((o) => { const b = el('button', '', o); b.type = 'button'; b.onclick = () => void send(o); return b; }));
     quickBox.hidden = !opts.length || ENDED.has(state);
@@ -144,7 +154,7 @@ export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean) {
       });
     } catch { note('انقطع الاتصال، جرّب كمان مرة'); }
     finally {
-      hideTyping();
+      doneTyping();
       log.querySelectorAll('.zc-b.a').forEach((b) => { if (!b.classList.contains('zc-t') && !b.querySelector('p')?.textContent) b.remove(); });
       lock(false);
       if (ENDED.has(state)) ended(); else { quick(next); if (matchMedia('(pointer:fine)').matches) ta.focus(); }
@@ -187,7 +197,7 @@ export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean) {
     state = v.state; order = v.order;
     // The face the owner gave the assistant.
     if (v.agent) {
-      nm.textContent = v.agent.name; sub.textContent = v.agent.subtitle; sub.hidden = !v.agent.subtitle;
+      nm.textContent = v.agent.name; subtitle = v.agent.subtitle; typingHead(false);
       if (v.agent.avatar) { const img = el('img'); img.alt = ''; img.src = v.agent.avatar; av.replaceChildren(img, el('i')); }
       else av.firstChild!.textContent = [...v.agent.name][0] ?? 'س';
       pill.querySelector('span')!.textContent = `كمّل المحادثة مع ${v.agent.name}`;
