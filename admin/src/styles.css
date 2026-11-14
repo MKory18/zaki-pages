@@ -430,3 +430,12 @@ html[data-mode=dark] .stage.t-good{background:#0b2e1d;color:#75e0a7}html[data-mo
 .ai-prompt{width:100%;min-height:170px;resize:vertical;line-height:1.7}
 .ai-actions{justify-content:flex-start}
 .as-details{display:block;color:var(--brand);font-weight:700;margin-top:2px}
+
+/* the page assistant panel: persona / product info tabs */
+.ai-tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:-2px 0 4px}
+.ai-tabs button{display:flex;align-items:center;gap:6px;padding:8px 12px;background:0;border:0;border-bottom:2px solid transparent;font-weight:700;color:var(--muted);cursor:pointer}
+.ai-tabs button.on{color:var(--brand);border-bottom-color:var(--brand)}
+.ai-tabs em{font-style:normal;background:var(--brand);color:#fff;border-radius:99px;padding:0 7px;font-size:11px}
+.ai-fill{justify-self:start}
+.ai-faq{display:grid;grid-template-columns:1fr auto;gap:6px;padding:8px;border:1px solid var(--line);border-radius:10px;margin-bottom:6px}
+.ai-faq input,.ai-faq textarea{grid-column:1}.ai-faq .icon-btn{grid-column:2;grid-row:1 / span 2;align-self:start}

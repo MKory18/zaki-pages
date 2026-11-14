@@ -117,7 +117,13 @@ const sectionVariants = [
     aiAvatarY: z.number().int().min(0).max(100).default(30),
     aiWelcome: text(600),
     /** This page's own instructions for the assistant (sizes and colours for clothes, usage for a cream…). */
-    aiPrompt: text(3000) }),
+    aiPrompt: text(3000),
+    /** What the assistant may tell customers about this page's product, written by the store owner. */
+    aiInfo: z.object({
+      description: text(3000), features: text(2000), usage: text(2000), ingredients: text(2000),
+      shipping: text(1000), warranty: text(1000),
+      faq: z.array(z.object({ q: text(200), a: text(800) })).max(20).default([]),
+    }).prefault({}) }),
   z.object({ ...base, type: z.literal('trust'),
     items: z.array(z.object({ title: rich(40), text: rich(80) })).max(4).default([]) }),
   z.object({ ...base, type: z.literal('footer'), text: rich(200),

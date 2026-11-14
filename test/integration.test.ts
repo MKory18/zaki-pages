@@ -1010,3 +1010,21 @@ test('assistant: each landing page has its own persona and instructions; sizes a
   await admin(`/pages/${page.id}/draft`, { method: 'PUT', body: JSON.stringify({ content: d3.content, baseRev: d3.rev }) });
   await admin(`/pages/${page.id}/publish`, { method: 'POST' });
 });
+
+test("assistant: a page's own product information reaches the assistant's product answers", async () => {
+  const pg = await chatPage();
+  const list = await j(await admin('/pages'));
+  const page = (list.pages ?? list).find((p: any) => p.slug === pg);
+  const d = await j(await admin(`/pages/${page.id}`));
+  d.content.sections = d.content.sections.map((s: any) => (s.type === 'form' ? { ...s, aiInfo: { description: 'عسل سدر جبلي خام من مناحل الجنوب.', usage: 'ملعقة على الريق كل يوم.', faq: [{ q: 'هل هو مبستر؟', a: 'لا، خام وما انبستر.' }, { q: '', a: 'سؤال فاضي ما بيتسجّل' }] } } : s));
+  assert.equal((await admin(`/pages/${page.id}/draft`, { method: 'PUT', body: JSON.stringify({ content: d.content, baseRev: d.rev }) })).status, 200);
+  const t = await j(await admin('/assistant/test', { method: 'POST', body: JSON.stringify({ pageId: page.id }) }));
+  await adminSay(t.id, 'كيف بستعمله وهل هو مبستر؟', { tools: [{ name: 'get_product_information', input: {} }] }, { text: 'ملعقة على الريق، وهو خام.' });
+  const result = JSON.parse(claudeCalls.at(-1).messages.at(-1).content);
+  assert.equal(result.name, 'عسل السدر الجبلي', 'the order system data stays');
+  assert.equal(result.from_store_owner.description, 'عسل سدر جبلي خام من مناحل الجنوب.');
+  assert.equal(result.from_store_owner.usage, 'ملعقة على الريق كل يوم.');
+  assert.deepEqual(result.from_store_owner.faq, [{ q: 'هل هو مبستر؟', a: 'لا، خام وما انبستر.' }], 'an empty question is left out');
+  assert.ok(!('warranty' in result.from_store_owner), 'empty fields are left out');
+  assert.ok(Array.isArray(result.offers), 'prices still come from the order system');
+});

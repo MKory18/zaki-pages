@@ -44,7 +44,8 @@ export function systemPromptFor(p: Profile, pageNotes = ''): string {
   return out;
 }
 
-interface PageAi { aiName?: string; aiAvatar?: string; aiAvatarY?: number; aiWelcome?: string; aiPrompt?: string }
+type AiInfo = { description?: string; features?: string; usage?: string; ingredients?: string; shipping?: string; warranty?: string; faq?: { q: string; a: string }[] };
+interface PageAi { aiName?: string; aiAvatar?: string; aiAvatarY?: number; aiWelcome?: string; aiPrompt?: string; aiInfo?: AiInfo }
 /** The page's own assistant settings: what customers see live, or the draft the owner is testing. */
 function pageAi(pageId: string, draft: boolean): PageAi {
   if (!pageId) return {};
@@ -52,6 +53,17 @@ function pageAi(pageId: string, draft: boolean): PageAi {
   try { return (JSON.parse(row?.json ?? '{}').sections ?? []).find((s: { type: string }) => s.type === 'form') ?? {}; } catch { return {}; }
 }
 export const pageNotesOf = (pageId: string, draft = false): string => pageAi(pageId, draft).aiPrompt ?? '';
+
+/** The store owner's own facts about this page's product, empty fields left out. */
+export function pageInfoOf(pageId: string, draft = false): Record<string, unknown> | null {
+  const i = pageAi(pageId, draft).aiInfo;
+  if (!i) return null;
+  const out: Record<string, unknown> = {};
+  for (const k of ['description', 'features', 'usage', 'ingredients', 'shipping', 'warranty'] as const) if (i[k]?.trim()) out[k] = i[k]!.trim();
+  const faq = (i.faq ?? []).filter((f) => f.q?.trim() && f.a?.trim());
+  if (faq.length) out.faq = faq;
+  return Object.keys(out).length ? out : null;
+}
 
 /** The assistant a customer meets on one page: the page's own name, photo and welcome over the general profile. */
 export function profileFor(workspaceId: string, pageId: string, draft = false): Profile {

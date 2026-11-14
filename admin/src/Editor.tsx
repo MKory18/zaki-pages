@@ -11,7 +11,7 @@ import { DESIGNS } from '../../src/shared/designs.ts';
 import { themeSchema } from '../../src/shared/sections.ts';
 import { ThemePanel, WeightChip } from './ThemePanel.tsx';
 import { SECTION_ICON, StylePanel } from './StylePanel.tsx';
-import { PageAssistant, type PageAi } from './PageAssistant.tsx';
+import { PageAssistant, type AiInfo, type PageAi } from './PageAssistant.tsx';
 import type { OmsProduct } from '../../src/shared/oms-types.ts';
 
 type Save = 'saved' | 'dirty' | 'saving' | 'error' | 'conflict';
@@ -54,6 +54,20 @@ function DesignGrid({ current, onPick }: { current: string; onPick: (id: string)
       <span className="design-name">{d.name}{current === d.id && <Check size={13} />}</span>
     </button>))}</div>
   </>;
+}
+
+/** What the page already says about its product, gathered for the assistant: text, benefits, FAQ, how-to. */
+function productInfoFromPage(sections: Section[], omsDescription: string): AiInfo {
+  const plain = (s: unknown) => String(s ?? '').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').trim();
+  const on = sections.filter((s) => s.enabled) as any[];
+  const texts = on.filter((s) => s.type === 'text');
+  const isUsage = (s: any) => /استعمال|استخدام|طريقة/.test(plain(s.title));
+  const block = (s: any) => [plain(s.title), plain(s.body ?? s.text)].filter(Boolean).join('\n');
+  const description = [plain(omsDescription), ...texts.filter((s) => !isUsage(s)).map(block)].filter(Boolean).join('\n\n');
+  const usage = texts.filter(isUsage).map(block).join('\n\n');
+  const features = on.filter((s) => s.type === 'benefits').flatMap((s) => (s.items ?? []).map((i: any) => `- ${[plain(i.title), plain(i.text)].filter(Boolean).join(': ')}`)).join('\n');
+  const faq = on.filter((s) => s.type === 'faq').flatMap((s) => (s.items ?? []).map((i: any) => ({ q: plain(i.q), a: plain(i.a) }))).filter((f) => f.q && f.a);
+  return { description: description.slice(0, 3000), features: features.slice(0, 2000), usage: usage.slice(0, 2000), faq: faq.slice(0, 20) };
 }
 
 export function Editor({ id, canPublish }: { id: string; canPublish: boolean }) {
@@ -227,7 +241,8 @@ export function Editor({ id, canPublish }: { id: string; canPublish: boolean }) 
         <div className="ed-act">
           {formSec && <PageAssistant value={formSec as PageAi}
             onPatch={(patch, note) => { patchSection(formSec.id, (s) => ({ ...s, ...patch }) as Section); if (note) flash(note); }}
-            onTest={() => setTimeout(async () => { await persist(); navigate(`/assistant?test=${id}`); }, 50)} />}
+            onTest={() => setTimeout(async () => { await persist(); navigate(`/assistant?test=${id}`); }, 50)}
+            fromPage={() => productInfoFromPage(doc.sections, product?.description ?? '')} />}
           <button type="button" className="btn ghost" onClick={() => setModal('history')}><History size={15} /> السجل</button>
           <button type="button" className="btn ghost" onClick={async () => { await persist(); const r = await api(`/pages/${id}/preview-token`, 'POST'); open(r.url, '_blank', 'noopener'); }}><Eye size={15} /> معاينة</button>
           <button type="button" className="btn primary" disabled={variant === 'b' || !canPublish} title={!canPublish ? 'النشر للناشر أو المالك' : variant === 'b' ? 'النسخة B تتحدث مباشرة أثناء التجربة' : ''} onClick={() => setModal('publish')}>نشر</button>
