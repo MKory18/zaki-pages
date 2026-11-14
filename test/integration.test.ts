@@ -1028,3 +1028,27 @@ test("assistant: a page's own product information reaches the assistant's produc
   assert.ok(!('warranty' in result.from_store_owner), 'empty fields are left out');
   assert.ok(Array.isArray(result.offers), 'prices still come from the order system');
 });
+
+test('products: each product carries its own information for the assistant, on every page that sells it', async () => {
+  const list = await j(await admin('/product-info'));
+  const honey = list.products.find((p: any) => p.id === 'prod-honey');
+  assert.ok(honey && honey.pages >= 1, 'every product of the order system, with its landing pages counted');
+  assert.equal(honey.filled, 0);
+
+  const suggest = await j(await admin('/product-info/prod-honey/suggest'));
+  assert.equal(suggest.info.description, 'عسل سدر من مناحل جبلية، عبوة زجاجية محكمة الإغلاق.', "starts from the order system's description");
+  assert.ok(suggest.info.faq.some((f: any) => f.q === 'كيف أدفع؟'), "and gathers the FAQ already written on the product's pages");
+
+  assert.equal((await admin('/product-info/prod-honey', { method: 'PUT', body: JSON.stringify({ description: 'عسل سدر يمني أصلي.', warranty: 'استرجاع خلال 7 أيام إذا العبوة مسكّرة.', faq: [{ q: 'شو حجم العبوة؟', a: 'نص كيلو.' }, { q: 'سؤال بلا جواب', a: '' }] }) })).status, 200);
+  const one = await j(await admin('/product-info/prod-honey'));
+  assert.deepEqual(one.info.faq, [{ q: 'شو حجم العبوة؟', a: 'نص كيلو.' }], 'a question without an answer is not kept');
+  assert.equal((await j(await admin('/product-info'))).products.find((p: any) => p.id === 'prod-honey').filled, 3);
+
+  // The product's own information wins over what an earlier version stored on a page.
+  const t = await j(await admin('/assistant/test', { method: 'POST', body: JSON.stringify({ productId: 'prod-honey' }) }));
+  await adminSay(t.id, 'شو حجم العبوة؟', { tools: [{ name: 'get_product_information', input: {} }] }, { text: 'نص كيلو.' });
+  const result = JSON.parse(claudeCalls.at(-1).messages.at(-1).content);
+  assert.equal(result.from_store_owner.description, 'عسل سدر يمني أصلي.');
+  assert.equal(result.from_store_owner.warranty, 'استرجاع خلال 7 أيام إذا العبوة مسكّرة.');
+  assert.ok(Array.isArray(result.offers));
+});

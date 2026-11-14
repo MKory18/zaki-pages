@@ -5,6 +5,7 @@ import { get, run } from './db.ts';
 import { oms } from './oms.ts';
 import { SYSTEM_PROMPT } from './chat-prompt.ts';
 import type { ChatAction, ChatOrder } from '../shared/oms-types.ts';
+import { cleanInfo, type ProductInfo } from '../shared/product-info.ts';
 
 export const DEFAULT_WELCOME = 'أهلاً وسهلاً فيك ❤️ يعطيك العافية! أنا {الاسم} من فريق خدمة العملاء. وصلني طلبك وحابة أتأكد معك من التفاصيل حتى نجهزه إلك بأسرع وقت. خلينا نراجع الطلب سوا؟';
 export const DEFAULT_QUICK = ['يلا نراجع الطلب', 'عندي سؤال عن المنتج', 'بدي أحكي مع موظف'];
@@ -54,15 +55,13 @@ function pageAi(pageId: string, draft: boolean): PageAi {
 }
 export const pageNotesOf = (pageId: string, draft = false): string => pageAi(pageId, draft).aiPrompt ?? '';
 
-/** The store owner's own facts about this page's product, empty fields left out. */
-export function pageInfoOf(pageId: string, draft = false): Record<string, unknown> | null {
-  const i = pageAi(pageId, draft).aiInfo;
-  if (!i) return null;
-  const out: Record<string, unknown> = {};
-  for (const k of ['description', 'features', 'usage', 'ingredients', 'shipping', 'warranty'] as const) if (i[k]?.trim()) out[k] = i[k]!.trim();
-  const faq = (i.faq ?? []).filter((f) => f.q?.trim() && f.a?.trim());
-  if (faq.length) out.faq = faq;
-  return Object.keys(out).length ? out : null;
+/** Product facts written on a landing page before products had their own screen: kept as a fallback only. */
+export const pageInfoOf = (pageId: string, draft = false) => cleanInfo(pageAi(pageId, draft).aiInfo as Partial<ProductInfo> | undefined);
+
+/** The store owner's own facts about a product (the «المنتجات» screen), empty fields left out. */
+export function productInfoOf(workspaceId: string, productId: string): Record<string, unknown> | null {
+  const r = get('SELECT info FROM product_info WHERE workspace_id=? AND product_id=?', workspaceId, productId);
+  try { return cleanInfo(r ? JSON.parse(r.info) : null); } catch { return null; }
 }
 
 /** The assistant a customer meets on one page: the page's own name, photo and welcome over the general profile. */

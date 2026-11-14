@@ -107,6 +107,8 @@ CREATE TABLE IF NOT EXISTS assistant (workspace_id TEXT PRIMARY KEY, profile TEX
 addColumn('chat_sessions', 'sandbox', 'INTEGER NOT NULL DEFAULT 0');
 // What the customer chose that the order has no field for (size, colour, model), as the assistant recorded it.
 addColumn('chat_sessions', 'details', 'TEXT');
+// The owner's own description of each product, for the assistant, whatever page sells it.
+db.exec(`CREATE TABLE IF NOT EXISTS product_info (workspace_id TEXT NOT NULL, product_id TEXT NOT NULL, info TEXT NOT NULL, updated_by TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(workspace_id, product_id));`);
 
 export function tx<T>(fn: () => T): T {
   db.exec('BEGIN IMMEDIATE');

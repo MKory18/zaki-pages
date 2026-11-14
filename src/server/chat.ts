@@ -9,7 +9,7 @@ import { hmac, safeEqual, sha256 } from './secrets.ts';
 import { oms, OmsRejected } from './oms.ts';
 import { esc, notifyText } from './telegram.ts';
 import { TOOLS } from './chat-prompt.ts';
-import { doorFor, pageInfoOf, pageNotesOf, profileFor, profileOf, SandboxRefused, sandboxOrder, systemPromptFor, welcomeOf } from './assistant.ts';
+import { doorFor, pageInfoOf, pageNotesOf, productInfoOf, profileFor, profileOf, SandboxRefused, sandboxOrder, systemPromptFor, welcomeOf } from './assistant.ts';
 import { explicitCancel, explicitYes, mentionsAmount, said, splitQuick } from './chat-words.ts';
 import type { ChatOrder } from '../shared/oms-types.ts';
 import type { PageContent } from '../shared/sections.ts';
@@ -271,7 +271,7 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
     case 'get_product_information': {
       const id = order().items[0]?.productId;
       const p = id ? await oms.product(id).catch(() => null) : null;
-      const owner = pageInfoOf(s.page_id, !!s.sandbox);
+      const owner = (id ? productInfoOf(s.workspace_id, id) : null) ?? pageInfoOf(s.page_id, !!s.sandbox);
       if (!p && !owner) return { error: 'Product information is not available right now. Offer transfer_to_human for product questions.' };
       return { data: {
         ...(p ? { name: p.name, description: p.description, store: p.storeName, currency: p.currency, offers: p.offers.map((o) => ({ id: o.id, name: o.name, quantity: o.quantity, freeQuantity: o.freeQuantity, price: o.price, deliveryIncluded: o.deliveryIncluded })) } : {}),

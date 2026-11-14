@@ -14,6 +14,7 @@ import './admin-telegram.ts';
 import './import-youcan.ts';
 import './chat-routes.ts';
 import './admin-assistant.ts';
+import './admin-products.ts';
 import { startJobs } from './services.ts';
 
 function bootstrap() {
