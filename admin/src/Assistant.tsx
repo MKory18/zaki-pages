@@ -69,7 +69,6 @@ function ProfileTab({ status, profile, onSaved, canEdit }: { status: Status; pro
         <dl className="as-kv">
           <dt>المفتاح <code dir="ltr">AI_API_KEY</code></dt><dd>{status.configured ? <span className="as-ok"><CheckCircle2 size={15} /> موجود</span> : <span className="as-bad"><CircleAlert size={15} /> ناقص: المحادثة مطفية بكل الصفحات</span>}</dd>
           <dt>العنوان <code dir="ltr">AI_BASE_URL</code></dt><dd dir="ltr">{status.base}</dd>
-          <dt>الموديل <code dir="ltr">AI_MODEL</code></dt><dd dir="ltr">{status.model ?? (ping?.model ? `${ping.model} (تلقائي)` : 'أول موديل بالقائمة')}</dd>
         </dl>
         <div className="row wrap">
           <button type="button" className="btn ghost" disabled={!!busy} onClick={async () => { setBusy('ping'); setPing(null); try { setPing(await api('/assistant/ping', 'POST')); } catch (e) { setPing({ ok: false, error: (e as Error).message }); } finally { setBusy(''); } }}>
