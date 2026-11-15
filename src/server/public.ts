@@ -162,7 +162,8 @@ const orderBody = z.object({
   phone: z.string().trim().min(6, 'يرجى إدخال رقم هاتف صحيح.').max(25, 'رقم الهاتف طويل جدًا.'),
   alt_phone: z.string().trim().max(25, 'رقم الهاتف طويل جدًا.').default(''),
   address: z.string().trim().min(5, 'يرجى إدخال العنوان بشكل أوضح.').max(200, 'العنوان طويل جدًا.'),
-  city: z.string().trim().min(2, 'يرجى اختيار المدينة.').max(60),
+  // Required unless the page asks for the address alone (checked below, against the page).
+  city: z.string().trim().max(60).default(''),
   notes: z.string().trim().max(500, 'الملاحظات طويلة جدًا.').default(''),
   offerId: z.string().max(64).default(''),
   website: z.string().max(0),
@@ -171,6 +172,23 @@ const orderBody = z.object({
   attr: z.record(z.string().max(40), z.string().max(300)).default({}),
 });
 const IDEM = /^[A-Za-z0-9-]{16,64}$/;
+
+/** The served version of the page asks for «العنوان» alone, with no city list. */
+function addressOnly(page: Row, variant: 'a' | 'b'): boolean {
+  try {
+    const json = variant === 'b' ? get(`SELECT content FROM experiments WHERE page_id=? AND status='running'`, page.id)?.content ?? page.live : page.live;
+    return parseStored(json).sections.some((s) => s.type === 'form' && s.cityField === 'address');
+  } catch { return false; }
+}
+
+const arKey = (s: string) => s.normalize('NFKC').replace(/[ً-ْـ]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').toLowerCase();
+/** A city named in a free-text address («عمان، طبربور…») → that region's exact name; '' when none is named. */
+export function cityInAddress(address: string, regions: { name: string }[]): string {
+  const a = arKey(address);
+  let best = '';
+  for (const r of regions) { const k = arKey(r.name); if (k.length >= 2 && a.includes(k) && k.length > arKey(best).length) best = r.name; }
+  return best;
+}
 const ATTR_KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'fbclid', 'gclid', 'ttclid', 'sccid', 'fbp', 'fbc', 'ttp', 'scid', 'ga', 'c', 'landing_ref'];
 
 function publishedBySlug(slug: string): Row | undefined {
@@ -249,6 +267,10 @@ publicApp.post('/lp-api/order/:slug', async (c) => {
   if (!product) return c.json({ error: 'هذا المنتج غير متاح للطلب حاليًا' }, 409);
   if (product.status !== 'ACTIVE' || !product.storeActive) return c.json({ error: 'هذا العرض لم يعد متاحًا' }, 409);
   if (!isValidPhone(v.phone, product.country)) return c.json({ error: 'يرجى التأكد من صحة بيانات الطلب.', fieldErrors: { phone: phoneError(product.country) } }, 400);
+  if (addressOnly(page, v.variant)) {
+    // No city list on this page: a city the address names goes along; otherwise the OMS takes it without one.
+    if (!v.city) v.city = cityInAddress(v.address, (await oms.geo(product.country).catch(() => null))?.regions ?? []);
+  } else if (v.city.length < 2) return c.json({ error: 'يرجى التأكد من صحة بيانات الطلب.', fieldErrors: { city: 'يرجى اختيار المدينة.' } }, 400);
 
   const attribution: Record<string, string> = {};
   for (const k of ATTR_KEYS) if (v.attr[k]) attribution[k] = v.attr[k];

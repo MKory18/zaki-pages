@@ -114,7 +114,7 @@ api.post('/orders', async (c) => {
   const live = p.offers.filter((o) => !o.postOrder);
   if (live.length && !live.some((o) => o.id === b.offerId && (!o.endsAt || Date.parse(o.endsAt) > Date.now())))
     return c.json({ error: 'يرجى التأكد من صحة بيانات الطلب.', fieldErrors: { offerId: 'يرجى اختيار أحد العروض.' } }, 400);
-  if (!REGIONS[p.country]?.some((r) => r.name === b.city)) return c.json({ error: 'يرجى التأكد من صحة بيانات الطلب.', fieldErrors: { city: 'يرجى اختيار المدينة من القائمة.' } }, 400);
+  if ((b.city ?? "") !== "" && !REGIONS[p.country]?.some((r) => r.name === b.city)) return c.json({ error: 'يرجى التأكد من صحة بيانات الطلب.', fieldErrors: { city: 'يرجى اختيار المدينة من القائمة.' } }, 400);
   if (BLACKLIST.has(String(b.phone).replace(/\D/g, ''))) return c.json({ error: 'تعذر إرسال الطلب، يرجى التواصل معنا' }, 400);
   const slot = `${b.landingPageId}:${b.phone}`;
   if ((phoneSlot.get(slot) ?? 0) > Date.now()) { c.header('Retry-After', '300'); return c.json({ error: 'تم استلام طلبك بالفعل. سنتواصل معك قريبًا' }, 429); }

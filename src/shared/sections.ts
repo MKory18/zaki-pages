@@ -104,6 +104,8 @@ const sectionVariants = [
     submitLabel: text(40, 'تأكيد الطلب'),
     altPhone: z.enum(['hidden', 'optional', 'required']).default('hidden'),
     notes: z.enum(['hidden', 'optional', 'required']).default('optional'),
+    /** 'address': no city list, one «العنوان» box; the OMS takes the order without a region and the team sets it when confirming. */
+    cityField: z.enum(['select', 'address']).default('select'),
     whatsappAfter: z.boolean().default(true),
     whatsappLabel: text(40, 'أكّد طلبك على واتساب'),
     whatsappMessage: text(300, 'مرحبًا، بدي أأكد طلبي رقم {رقم_الطلب}'),

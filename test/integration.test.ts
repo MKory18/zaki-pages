@@ -1136,3 +1136,23 @@ test('store page: from an ad, «اطلب الآن» opens the assistant, which t
   assert.equal(pg.chats, 1); assert.equal(pg.orders, 1); assert.equal(pg.confirmed, 1);
   assert.equal(store.orders.find((x: any) => x.orderNumber === placed.orderNumber).state, 'CONFIRMED');
 });
+
+test('a page can ask for «العنوان» alone: no city list, and a city the address names still goes along', async () => {
+  const c = await j(await admin('/pages', { method: 'POST', body: JSON.stringify({ name: 'عسل بالعنوان', slug: 'honey-address', productId: 'prod-honey', structure: 'offer-first', design: 'cod-clean' }) }));
+  const d = await j(await admin(`/pages/${c.id}`));
+  d.content.sections = d.content.sections.map((s: any) => (s.type === 'form' ? { ...s, cityField: 'address' } : s));
+  assert.equal((await admin(`/pages/${c.id}/draft`, { method: 'PUT', body: JSON.stringify({ content: d.content, baseRev: d.rev }) })).status, 200);
+  assert.equal((await admin(`/pages/${c.id}/publish`, { method: 'POST' })).status, 200);
+  const html = await (await fetch(`${BASE}/lp/${c.slug}`)).text();
+  assert.ok(html.includes('data-addr-only') && !html.includes('id="f-city"') && html.includes('<textarea id="f-address"'), 'one address box, no city list');
+
+  const named = await j(await post(c.slug, form({ city: '', address: 'اربد، شارع الجامعة قرب الدوار' })));
+  assert.equal((await mockOrder(named.orderNumber)).payload.city, 'إربد', 'the city the address names, written as the OMS writes it');
+  const bare = await post(c.slug, form({ city: '', address: 'طبربور، قرب المسجد الكبير' }));
+  assert.equal(bare.status, 200);
+  assert.equal((await mockOrder((await j(bare)).orderNumber)).payload.city, '', 'no city named: the OMS takes it without one');
+
+  const r = await post(slug, form({ city: '' }));
+  assert.equal(r.status, 400, 'a page with the city list still needs a city');
+  assert.ok((await j(r)).fieldErrors.city);
+});

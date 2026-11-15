@@ -256,6 +256,11 @@ const form: R<'form'> = (s, c) => {
   const city = regions.length
     ? `<select id="f-city" name="city" autocomplete="address-level1"><option value="">اختر المدينة أو المحافظة</option>${regions.map((x) => `<option>${e(x.name)}</option>`).join('')}</select>`
     : `<input id="f-city" name="city" maxlength="60" autocomplete="address-level1">`;
+  // «خانة العنوان بس»: one box for the whole address, no city list; the team sets the region when confirming.
+  const addressOnly = s.cityField === 'address';
+  const where = addressOnly
+    ? field('address', 'العنوان', `<textarea id="f-address" name="address" autocomplete="street-address" maxlength="200" rows="2" placeholder="المدينة، المنطقة، الشارع، أقرب معلم"></textarea>`)
+    : `${field('city', 'المدينة / المحافظة', city)}${field('address', 'العنوان', `<input id="f-address" name="address" autocomplete="street-address" maxlength="200">`)}`;
   const opt = (mode: string) => (mode === 'optional' ? ' <small>(اختياري)</small>' : '');
   const name = field('full_name', 'الاسم الكامل', `<input id="f-full_name" name="full_name" autocomplete="name" maxlength="80" data-first>`);
   const phone = field('phone', 'رقم الهاتف', `<input id="f-phone" name="phone" type="tel" inputmode="tel" dir="ltr" autocomplete="tel" maxlength="25" placeholder="${r?.example ?? '07xxxxxxxx'}">`);
@@ -265,9 +270,9 @@ const form: R<'form'> = (s, c) => {
     : field('notes', 'ملاحظات', `<textarea id="f-notes" name="notes" maxlength="500"></textarea>`)) : '';
   const initial = sel?.price ?? c.product?.basePrice ?? 0;
   const inner = isPreview(c)
-    ? `<div class="card">${picker}${name}${phone}${field('city', 'المدينة / المحافظة', city)}<button class="btn wide" type="button"${ed(c, 'submitLabel')}>${e(s.submitLabel)}</button></div>`
-    : `<form id="lp-form" class="card ${s.formStyle}" novalidate data-alt="${s.altPhone}" data-notes-mode="${s.notes}" data-submit="${e(s.submitLabel)}">
-${picker}<div class="row2">${name}${phone}</div>${alt}${field('city', 'المدينة / المحافظة', city)}${field('address', 'العنوان', `<input id="f-address" name="address" autocomplete="street-address" maxlength="200">`)}${notes}
+    ? `<div class="card">${picker}${name}${phone}${addressOnly ? where : field('city', 'المدينة / المحافظة', city)}<button class="btn wide" type="button"${ed(c, 'submitLabel')}>${e(s.submitLabel)}</button></div>`
+    : `<form id="lp-form" class="card ${s.formStyle}" novalidate data-alt="${s.altPhone}"${addressOnly ? ' data-addr-only' : ''} data-notes-mode="${s.notes}" data-submit="${e(s.submitLabel)}">
+${picker}<div class="row2">${name}${phone}</div>${alt}${where}${notes}
 <div class="hp" aria-hidden="true"><input name="website" tabindex="-1" autocomplete="off"></div>
 <div class="sum" id="lp-sum"><div class="tot"><span>المجموع</span><span id="lp-total">${e(money(c, initial))}</span></div><div class="n" id="lp-del">${sel?.deliveryIncluded ? 'السعر شامل التوصيل' : 'تظهر أجرة التوصيل بعد اختيار المدينة'}</div></div>
 <div class="gerr" id="lp-gerr" role="alert" hidden></div>

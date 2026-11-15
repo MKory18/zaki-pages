@@ -60,6 +60,7 @@ export const FIELDS: Record<SectionType, F[]> = {
     title, { k: 'subtitle', l: 'العنوان الفرعي', t: 'rich', max: 240 }, { k: 'submitLabel', l: 'نص زر التأكيد', t: 'text', max: 40 },
     { k: 'formStyle', l: 'الشكل', t: 'select', opts: [['card', 'بطاقة'], ['compact', 'مضغوط']] },
     { k: 'offerStyle', l: 'عرض الكميات', t: 'select', opts: [['cards', 'أزرار فوق الحقول'], ['select', 'قائمة منسدلة']] },
+    { k: 'cityField', l: 'المدينة والعنوان', t: 'select', opts: [['select', 'قائمة المدن + العنوان'], ['address', 'خانة العنوان بس']], hint: 'خانة العنوان بس: الزبون بيكتب عنوانه كامل، والفريق بيحدد المنطقة وقت التأكيد. سعر التوصيل ما بيبين بالصفحة' },
     { k: 'altPhone', l: 'هاتف بديل', t: 'select', opts: [['hidden', 'مخفي'], ['optional', 'اختياري'], ['required', 'إلزامي']] },
     { k: 'notes', l: 'ملاحظات', t: 'select', opts: [['hidden', 'مخفي'], ['optional', 'اختياري'], ['required', 'إلزامي']] },
     { k: 'aiChat', l: 'محادثة التأكيد الذكية (سارة)', t: 'bool', hint: 'بعد ما يوصل الطلب بتفتح محادثة بتراجع الطلب مع الزبون وبتأكده بنظام الطلبات' },

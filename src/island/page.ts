@@ -138,7 +138,7 @@ async function quote() {
   if (!city) {
     lastCod = null;
     if (o && totalEl) totalEl.textContent = money(o.pr);
-    if (delEl) delEl.textContent = o?.d ? 'السعر شامل التوصيل' : 'تظهر أجرة التوصيل بعد اختيار المدينة';
+    if (delEl) delEl.textContent = o?.d ? 'السعر شامل التوصيل' : form.hasAttribute('data-addr-only') ? 'تُضاف أجرة التوصيل عند تأكيد الطلب' : 'تظهر أجرة التوصيل بعد اختيار المدينة';
     return syncSubmit();
   }
   const my = ++qseq;
@@ -252,7 +252,7 @@ async function submit(ev: Event) {
   const errs: Record<string, string> = {};
   if (v('full_name').length < 2) errs.full_name = 'يرجى إدخال الاسم الكامل.';
   if (!phoneOk(v('phone'))) errs.phone = c.ph.e;
-  if (!v('city')) errs.city = 'يرجى اختيار المدينة.';
+  if (!v('city') && !f.hasAttribute('data-addr-only')) errs.city = 'يرجى اختيار المدينة.';
   if (v('address').length < 5) errs.address = 'يرجى إدخال العنوان بشكل أوضح.';
   if (f.dataset.alt === 'required' && !v('alt_phone')) errs.alt_phone = 'اكتب رقم هاتف بديل';
   if (f.dataset.notesMode === 'required' && !v('notes')) errs.notes = 'اكتب ملاحظتك';
