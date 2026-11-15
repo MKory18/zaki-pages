@@ -20,7 +20,8 @@ export interface PublicPixel {
 
 export interface RenderInput {
   mode: 'public' | 'preview';
-  page: { id: string; slug: string; name: string };
+  /** kind 'store': a product page for ad traffic, where ordering happens in the assistant's chat. */
+  page: { id: string; slug: string; name: string; kind?: string };
   variant: 'a' | 'b';
   content: PageContent;
   product: OmsProduct | null;
@@ -41,6 +42,7 @@ function ctxFor(i: RenderInput): BlockCtx {
   return {
     mode: i.mode, product: i.product, geo: i.geo, whatsapp: i.brand.whatsapp, brand: i.brand, catalog: i.catalog,
     pageHasOffers: secs.some((s) => s.type === 'offers'), guarantee: objections?.guarantee ?? '', now: Date.now(),
+    store: i.page.kind === 'store',
   };
 }
 
@@ -81,6 +83,7 @@ export function renderPage(i: RenderInput): string {
     ty: { t: thanksOn?.title ?? 'تم تسجيل طلبك بنجاح', m: thanksOn?.message ?? 'سنتواصل معك قريبًا لتأكيد الطلب.' },
     up: { t: thanks?.upsellTitle ?? 'لحظة! عرض خاص قبل ما نجهّز طلبك', x: thanks?.upsellText ?? '', i: thanks?.upsellImage || p?.images?.[0] || '', y: thanks?.upsellYes ?? 'أيوه، بدي العرض', n: thanks?.upsellNo ?? 'لا شكرًا' },
     cc: !!i.brand.consentRequired,
+    st: i.page.kind === 'store',
   } : null;
   const faces = fontFaces(fontsUsed(i.content.theme, f.html));
   const code = i.mode === 'public' ? i.customCode : undefined;

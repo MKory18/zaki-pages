@@ -1,9 +1,12 @@
 // The browser side of the confirmation chat. A session is reached only with the token handed to the
 // browser that placed the order; changing an id or an order number in the page reaches nothing.
 import { streamSSE } from 'hono/streaming';
-import { rateLimit } from './db.ts';
+import { get, rateLimit } from './db.ts';
+import { config } from './config.ts';
+import { oms } from './oms.ts';
+import { ATTR_KEYS } from './store.ts';
 import { clientIp, publicApp, sameOrigin } from './public.ts';
-import { ChatBusy, ChatDuplicate, chatView, closeChat, ENDED, MAX_LEN, MAX_USER_MSGS, runTurn, sessionFor } from './chat.ts';
+import { ChatBusy, ChatDuplicate, chatView, closeChat, ENDED, MAX_LEN, MAX_USER_MSGS, openIntake, runTurn, sessionFor } from './chat.ts';
 
 const CID = /^[A-Za-z0-9-]{8,64}$/;
 
@@ -42,6 +45,26 @@ publicApp.post('/lp-api/chat/:id/messages', async (c) => {
     }
     await q;
   });
+});
+
+// A store product page: «اطلب الآن» starts a chat that takes the order.
+publicApp.post('/lp-api/store-chat/:slug', async (c) => {
+  if (!sameOrigin(c)) return c.json({ error: 'طلب غير مسموح' }, 403);
+  const ip = clientIp(c);
+  if (!rateLimit(`store_chat:${ip}`, 20, 600_000).ok) return c.json({ error: 'محاولات كثيرة جدًا، جرّب بعد شوي' }, 429);
+  if (!config.aiKey) return c.json({ error: 'المحادثة مش متاحة هلأ' }, 503);
+  const slug = c.req.param('slug');
+  const page = /^[a-z0-9-]{2,60}$/.test(slug) ? get(`SELECT * FROM pages WHERE slug=? AND status='published' AND kind='store'`, slug) : undefined;
+  if (!page?.product_id) return c.json({ error: 'الصفحة غير موجودة' }, 404);
+  const product = await oms.product(page.product_id).catch(() => null);
+  if (!product || product.status !== 'ACTIVE' || !product.storeActive) return c.json({ error: 'هذا المنتج غير متاح للطلب حاليًا' }, 409);
+  const b = await c.req.json().catch(() => ({})) as { offerId?: unknown; attr?: unknown };
+  const raw = (b.attr && typeof b.attr === 'object' ? b.attr : {}) as Record<string, unknown>;
+  const attribution: Record<string, string> = {};
+  for (const k of ATTR_KEYS) if (typeof raw[k] === 'string' && raw[k]) attribution[k] = String(raw[k]).slice(0, 300);
+  const chat = await openIntake(page, product, typeof b.offerId === 'string' ? b.offerId.slice(0, 64) : '', { ip, ua: (c.req.header('user-agent') ?? '').slice(0, 300), attribution });
+  c.header('Cache-Control', 'no-store');
+  return c.json(chat);
 });
 
 publicApp.post('/lp-api/chat/:id/close', (c) => {

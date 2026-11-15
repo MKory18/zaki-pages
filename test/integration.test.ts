@@ -1094,3 +1094,45 @@ test('abandoned carts wait while the OMS has no door for them, then go through',
   } finally { await fetch(`${MOCK}/__mock/carts-off`, { method: 'POST', body: JSON.stringify({ off: false }) }); }
   assert.ok(!(await mockCarts()).some((c) => c.phone === '962790555777'));
 });
+
+test('store page: from an ad, «اطلب الآن» opens the assistant, which takes, places and confirms the order', async () => {
+  const made = await j(await admin('/store', { method: 'POST', body: JSON.stringify({ productId: 'prod-honey' }) }));
+  assert.match(made.slug, /^p-/);
+  const html = await (await fetch(`${BASE}/lp/${made.slug}`)).text();
+  assert.ok(html.includes('st-card') && html.includes('"st":true'), 'a product page with the chat button in place of the form');
+  assert.ok(!/name="phone"/.test(html), 'no order form on a store page');
+  assert.equal((await fetch(`${BASE}/lp-api/store-chat/${slug}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 404, 'only store pages open an ordering chat');
+
+  const r = await fetch(`${BASE}/lp-api/store-chat/${made.slug}`, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': 'Mozilla/5.0 (iPhone) Mobile', ...ipHdr() }, body: JSON.stringify({ offerId: 'of-h2', attr: { utm_source: 'facebook', fbclid: 'ad123', evil: 'x' } }) });
+  const ch = { ...(await j(r)), orderNumber: '' };
+  const v = await j(await chatGet(ch, ch.token));
+  assert.match(v.messages[0].text, /عسل السدر الجبلي/);
+  assert.match(v.messages[0].text, /عبوتان/, 'the offer the visitor clicked is remembered');
+
+  const phone = `079${String(Math.floor(1e6 + Math.random() * 8e6))}`;
+  // Placing before the customer has heard the price is refused.
+  await say(ch, 'بدي أطلب', { tools: [{ name: 'place_order', input: { full_name: 'سامي علي', phone, city: 'عمّان', address: 'شارع المدينة 5', offer_id: 'of-h2', customer_words: 'بدي أطلب' } }] }, { text: 'تمام، شو اسمك؟' });
+  assert.match(JSON.stringify(claudeCalls.at(-1).messages.at(-1)), /calculate_order_total/);
+  assert.ok(claudeCalls.at(-1).messages[0].content.includes('There is NO order yet'), 'the assistant knows it is taking the order');
+  assert.ok(claudeCalls.at(-1).tools.some((t: any) => t.function.name === 'place_order') && !claudeCalls.at(-1).tools.some((t: any) => t.function.name === 'request_order_confirmation'));
+
+  await say(ch, `سامي علي، ${phone}، عمّان شارع المدينة 5`, { tools: [{ name: 'calculate_order_total', input: { offer_id: 'of-h2', city: 'عمّان' } }] }, { text: `ملخص طلبك: عبوتان، بتدفع 22 دينار عند الاستلام والتوصيل مجاني، لسامي علي ${phone} بعمّان شارع المدينة 5. هيك منثبّتلك الطلب؟` });
+  const yes = await say(ch, 'إي ثبتوه', { tools: [{ name: 'place_order', input: { full_name: 'سامي علي', phone, city: 'عمّان', address: 'شارع المدينة 5', offer_id: 'of-h2', customer_words: 'إي ثبتوه' } }] }, { text: 'تم ❤️ رقم طلبك جاهز.' });
+  const placed = evs(yes, 'placed')[0];
+  assert.ok(placed?.orderNumber && placed.total === 22 && placed.eventId, 'the page gets what it needs for the Purchase pixel');
+  assert.equal(evs(yes, 'confirmed')[0].orderNumber, placed.orderNumber, 'the clear yes to the summary confirms it too');
+  const o = await mockOrder(placed.orderNumber);
+  assert.equal(o.status, 'CONFIRMED');
+  assert.equal(o.payload.full_name, 'سامي علي');
+  assert.equal(o.payload.landingPageId, made.id);
+  assert.equal(o.payload.attribution.utm_source, 'facebook');
+  assert.ok(!('evil' in o.payload.attribution), 'only known attribution keys travel');
+
+  const again = await say(ch, 'إي ثبتوه', { tools: [{ name: 'place_order', input: { full_name: 'سامي علي', phone, city: 'عمّان', address: 'شارع المدينة 5', offer_id: 'of-h2', customer_words: 'إي ثبتوه' } }] }, { text: 'طلبك مثبّت.' });
+  assert.equal(evs(again, 'placed').length, 0, 'one chat, one order');
+
+  const store = await j(await admin('/store'));
+  const pg = store.pages.find((p: any) => p.id === made.id);
+  assert.equal(pg.chats, 1); assert.equal(pg.orders, 1); assert.equal(pg.confirmed, 1);
+  assert.equal(store.orders.find((x: any) => x.orderNumber === placed.orderNumber).state, 'CONFIRMED');
+});

@@ -58,3 +58,28 @@ const DEFS: { name: string; description: string; input_schema: object }[] = [
 ];
 
 export const TOOLS: LlmTool[] = DEFS.map((d) => ({ type: 'function', function: { name: d.name, description: d.description, parameters: d.input_schema } }));
+
+/** On a store product page there is no order yet: the assistant takes it in the chat. */
+export const INTAKE_PROMPT = `IMPORTANT, this conversation is different: the visitor came from an ad to a product page and pressed «اطلب الآن». There is NO order yet. Ignore the review flow above until you have placed the order; your job is to take the order here, pleasantly and fast, like a top salesperson on WhatsApp.
+
+How to take the order
+1. Help them choose the offer: call get_product_information for the offers (name, quantity, price) and recommend the one that suits them, confidently. Answer product questions from that tool only.
+2. Collect, a little at a time and naturally (one or two things per message): full name, phone number, city (it must be one of list_cities; if theirs isn't there, ask for the closest one from the list), and the address (area, street, a landmark). Notes are optional. If the page notes say to collect details such as size or colour, collect them and save them with record_order_details.
+3. When you know the offer and the city, call calculate_order_total with both, then send ONE summary with: product and offer, the amount payable on delivery (the "cod" number) and the delivery fee as the tool says, name, phone, city and address. Ask: «هيك منثبّتلك الطلب؟»
+4. Only after a clear yes to that summary, call place_order with every field and the customer's exact words. If anything changes after the summary (offer, city), price it again with calculate_order_total and summarise again.
+5. When place_order succeeds the order is placed and confirmed: thank them warmly, give the order number, and say the team will deliver it. If it fails, say so honestly and fix what it says (for example a wrong phone number), or offer transfer_to_human.
+- Never invent prices or offers; the amount always comes from calculate_order_total.
+- Don't ask for anything the order doesn't need, and never for card details.
+- If they want a person instead, ask for their name and phone first and put both in transfer_to_human's reason, so the team can call them.`;
+
+const INTAKE_DEFS: { name: string; description: string; input_schema: object }[] = [
+  { name: 'list_cities', description: 'The cities and regions delivery goes to for this product. The city on the order must be exactly one of them.', input_schema: obj({}) },
+  { name: 'place_order', description: "Place the order in the order system, with the customer's details, once they clearly said yes to your full summary with the amount from calculate_order_total. The order is then confirmed. Only once.", input_schema: obj({
+    full_name: { type: 'string' }, phone: { type: 'string', description: 'As the customer wrote it' }, city: { type: 'string', description: 'Exactly one name from list_cities' },
+    address: { type: 'string', description: 'Area, street and a landmark' }, offer_id: { type: 'string', description: 'The chosen offer id from get_product_information' },
+    notes: { type: 'string' }, customer_words: { type: 'string', description: "The customer's exact words agreeing to the summary, from their latest message" },
+  }, ['full_name', 'phone', 'city', 'address', 'offer_id', 'customer_words']) },
+];
+const INTAKE_ALLOWED = new Set(['get_product_information', 'calculate_order_total', 'record_order_details', 'transfer_to_human', 'end_chat_session']);
+export const INTAKE_TOOLS: LlmTool[] = [...DEFS.filter((d) => INTAKE_ALLOWED.has(d.name)), ...INTAKE_DEFS]
+  .map((d) => ({ type: 'function', function: { name: d.name, description: d.name === 'calculate_order_total' ? 'Price the order for an offer and a city (both required here): what the customer pays on delivery and the delivery fee. Call it before the summary.' : d.description, parameters: d.input_schema } }));

@@ -8,7 +8,9 @@ import { all, audit, get, run, uid, type Row } from './db.ts';
 import { hmac, safeEqual, sha256 } from './secrets.ts';
 import { oms, OmsRejected } from './oms.ts';
 import { esc, notifyText } from './telegram.ts';
-import { TOOLS } from './chat-prompt.ts';
+import { INTAKE_PROMPT, INTAKE_TOOLS, TOOLS } from './chat-prompt.ts';
+import { draftOrder, placeChatOrder, type Visit } from './store.ts';
+import type { OmsProduct } from '../shared/oms-types.ts';
 import { doorFor, pageInfoOf, pageNotesOf, productInfoOf, profileFor, profileOf, SandboxRefused, sandboxOrder, systemPromptFor, welcomeOf } from './assistant.ts';
 import { explicitCancel, explicitYes, mentionsAmount, said, splitQuick } from './chat-words.ts';
 import type { ChatOrder } from '../shared/oms-types.ts';
@@ -45,7 +47,8 @@ function addMsg(sessionId: string, api: LlmMessage, shown: string | null, quick:
 }
 /** The conversation for the model. Notes from the system go in as marked user text: not every server takes a late system message. */
 function history(s: Row): LlmMessage[] {
-  const out: LlmMessage[] = [{ role: 'system', content: systemPromptFor(profileFor(s.workspace_id, s.page_id, !!s.sandbox), pageNotesOf(s.page_id, !!s.sandbox)) }];
+  const base = systemPromptFor(profileFor(s.workspace_id, s.page_id, !!s.sandbox), pageNotesOf(s.page_id, !!s.sandbox));
+  const out: LlmMessage[] = [{ role: 'system', content: current(s.id).mode === 'intake' ? `${base}\n\n${INTAKE_PROMPT}` : base }];
   for (const r of all('SELECT api FROM chat_messages WHERE session_id=? ORDER BY id', s.id)) {
     let m = JSON.parse(r.api) as LlmMessage;
     if (m.role === 'system') m = { role: 'user', content: `${SYSTEM_NOTE} ${m.content}` };
@@ -100,13 +103,30 @@ function greet(id: string, workspaceId: string, pageId: string, draft: boolean, 
   setState(id, 'ACTIVE');
 }
 
+/** A visitor pressed «اطلب الآن» on a store product page: a conversation that takes the order itself. */
+export async function openIntake(page: Row, product: OmsProduct, offerId: string, visit: Visit, sandbox = false): Promise<{ id: string; token: string }> {
+  const id = uid(), now = Date.now();
+  const draft = draftOrder(product, offerId);
+  run(`INSERT INTO chat_sessions(id,workspace_id,page_id,order_id,order_number,state,order_json,created_at,updated_at,expires_at,mode,attr,sandbox) VALUES(?,?,?,'',?,'INITIALIZING',?,?,?,?,'intake',?,?)`,
+    id, page.workspace_id, page.id, `draft-${id}`, JSON.stringify(draft), now, now, now + CHAT_TTL, JSON.stringify(visit), sandbox ? 1 : 0);
+  const p = profileFor(page.workspace_id, page.id, sandbox);
+  const chose = offerId && draft.items[0].offerId === offerId ? ` اخترت «${draft.items[0].offerName}»، اختيار موفّق 👌` : '';
+  const welcome = `أهلاً وسهلاً فيك ❤️ أنا ${p.name}، رح ساعدك تطلب «${product.name}» بدقيقة وحدة.${chose} شو حابب نعمل؟`;
+  addMsg(id, { role: 'user', content: `${SYSTEM_NOTE} زائر جاي من إعلان فتح المحادثة من صفحة المنتج «${page.name}» وضغط «اطلب الآن». لسا ما في طلب: ساعده يطلب.${chose ? ` اختار العرض ${draft.items[0].offerName} (${draft.items[0].offerId}).` : ''}` }, null);
+  addMsg(id, { role: 'assistant', content: welcome }, welcome, chose ? ['يلا نكمل الطلب', 'شو باقي العروض؟', 'عندي سؤال'] : ['بدي أطلب', 'شو العروض؟', 'عندي سؤال']);
+  setState(id, 'ACTIVE');
+  return { id, token: chatToken(id) };
+}
+
 /** A practice conversation for the owner: a real product and real prices, and no order anywhere.
  *  Given a landing page, it runs as that page: its product, and its own assistant from the draft being edited. */
 export async function openSandbox(workspaceId: string, productId: string, pageId = ''): Promise<{ id: string }> {
-  const page = pageId ? get('SELECT id, name, product_id FROM pages WHERE id=? AND workspace_id=?', pageId, workspaceId) : undefined;
+  const page = pageId ? get('SELECT id, name, product_id, kind, workspace_id FROM pages WHERE id=? AND workspace_id=?', pageId, workspaceId) : undefined;
   if (pageId && !page) throw new SandboxRefused(404, 'الصفحة غير موجودة');
   if (page && !page.product_id) throw new SandboxRefused(409, 'هالصفحة مش مربوطة بمنتج');
   const p = await oms.product(page?.product_id ?? productId);
+  // A store page's test chat takes a practice order, as a visitor from an ad would.
+  if (page?.kind === 'store' && p) return { id: (await openIntake(page, p, '', { ip: 'local', ua: '', attribution: {} }, true)).id };
   if (!p) throw new SandboxRefused(404, 'المنتج غير موجود بنظام الطلبات');
   const regions = (await oms.geo(p.country))?.regions ?? [];
   if (!regions.length) throw new SandboxRefused(409, 'ما في مناطق لبلد هالمنتج بنظام الطلبات');
@@ -161,7 +181,7 @@ export async function runTurn(s: Row, text: string, cid: string, emit: Emit): Pr
     run('UPDATE chat_sessions SET user_msgs=user_msgs+1, updated_at=? WHERE id=?', Date.now(), s.id);
     if (OPEN.has(s.state)) { setState(s.id, 'PROCESSING'); s.state = 'PROCESSING'; }
     const addon = addonOf(s);
-    await noticeOutsideChange(s, addon, emit);
+    if (current(s.id).mode !== 'intake') await noticeOutsideChange(s, addon, emit);
     const ctx: Ctx = { s, addon, userText: text, userMsgId, emit, close: false };
     await converse(ctx);
     if (ctx.close && OPEN.has(current(s.id).state)) setState(s.id, 'CLOSED');
@@ -191,7 +211,7 @@ async function noticeOutsideChange(s: Row, addon: string, emit: Emit) {
 async function converse(ctx: Ctx) {
   for (let round = 0; round < MAX_ROUNDS; round++) {
     ctx.emit('start', {});
-    const reply = await complete(history(ctx.s), TOOLS, (t) => ctx.emit('delta', { t }));
+    const reply = await complete(history(ctx.s), current(ctx.s.id).mode === 'intake' ? INTAKE_TOOLS : TOOLS, (t) => ctx.emit('delta', { t }));
     // A tool call cut off by the length limit is never run, and never kept: an unanswered call breaks the next request.
     const calls = reply.finish === 'length' ? [] : reply.toolCalls;
     if (!reply.content && !calls.length) {
@@ -229,6 +249,12 @@ const SCHEMAS = {
   schedule_callback: z.object({ when: z.string().max(120).optional(), note: z.string().max(300).optional() }),
   transfer_to_human: z.object({ reason: z.string().trim().min(1).max(300) }),
   record_order_details: z.object({ details: z.string().trim().min(1).max(500) }),
+  list_cities: none,
+  place_order: z.object({
+    full_name: z.string().trim().min(2).max(80), phone: z.string().trim().min(6).max(25), city: z.string().trim().min(2).max(60),
+    address: z.string().trim().min(5).max(200), offer_id: z.string().min(1).max(64), notes: z.string().trim().max(500).optional(),
+    customer_words: z.string().trim().min(1).max(MAX_LEN),
+  }),
   end_chat_session: none,
 } as const;
 
@@ -297,7 +323,70 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
       const o = order();
       const item = o.items[0];
       if (!item) return { error: 'The order has no line to price.' };
-      try { return { data: await oms.quote({ productId: item.productId, offerId: v.offer_id || item.offerId, city: v.city || o.customer.city }) }; } catch (e) { return omsFail(e); }
+      const intake = current(s.id).mode === 'intake';
+      if (intake && (!v.offer_id || !v.city)) return { error: 'Give both offer_id and city to price the order.' };
+      try {
+        const q = await oms.quote({ productId: item.productId, offerId: v.offer_id || item.offerId, city: v.city || o.customer.city });
+        if (intake) {
+          // The amount the customer must hear in the summary before the order can be placed.
+          run('UPDATE chat_sessions SET quote=?, changed_msg=(SELECT COALESCE(MAX(id),0) FROM chat_messages WHERE session_id=?) WHERE id=?', JSON.stringify({ offer_id: v.offer_id, city: v.city, cod: q.cod }), s.id, s.id);
+        }
+        return { data: q };
+      } catch (e) { return omsFail(e); }
+    }
+    case 'list_cities': {
+      const p = await oms.product(order().items[0]?.productId ?? '').catch(() => null);
+      const geo = p ? await oms.geo(p.country).catch(() => null) : null;
+      return geo ? { data: { cities: geo.regions.map((r) => r.name) } } : { error: 'The list of cities is not available right now.' };
+    }
+    case 'place_order': {
+      const now = current(s.id);
+      if (now.mode !== 'intake') return { error: 'The order is already placed. Continue with the order as it is.' };
+      const q = (() => { try { return JSON.parse(now.quote ?? 'null'); } catch { return null; } })() as { offer_id: string; city: string; cod: number } | null;
+      if (!q || q.offer_id !== v.offer_id || q.city !== v.city) return { error: 'Not yet: call calculate_order_total with this exact offer_id and city, then summarise the order with that amount and ask for a clear yes.' };
+      const spoke = all(`SELECT shown FROM chat_messages WHERE session_id=? AND role='assistant' AND shown IS NOT NULL AND id>? AND id<?`, s.id, now.changed_msg, ctx.userMsgId)
+        .some((m) => mentionsAmount(m.shown, q.cod));
+      if (!spoke) return { error: 'Not yet: the customer has not seen the amount payable. Send the full summary with the amount from calculate_order_total and ask for a clear yes.' };
+      if (!said(ctx.userText, v.customer_words!) || !explicitYes(ctx.userText)) return { error: "Not placed: the customer's latest message is not a clear yes to the summary. Ask them plainly." };
+      if (s.sandbox) {
+        // A test chat never writes an order: it shows what would happen.
+        run(`UPDATE chat_sessions SET mode='confirm' WHERE id=?`, s.id);
+        setState(s.id, 'CONFIRMED', `, outcome='confirmed', confirmed_at=${Date.now()}`);
+        return { data: { ok: true, orderNumber: 'TEST-ORDER', confirmed: true, note: 'Test chat: nothing was sent to the order system.' } };
+      }
+      const r = await placeChatOrder(now, { full_name: v.full_name!, phone: v.phone!, city: v.city!, address: v.address!, offer_id: v.offer_id!, notes: v.notes });
+      if (r.kind === 'refused') return { error: r.error };
+      if (r.kind === 'rejected') return { error: `The order system refused: ${r.body.error}${r.body.fieldErrors ? ` ${JSON.stringify(r.body.fieldErrors)}` : ''}. Fix it with the customer and try again.` };
+      if (r.kind === 'in_flight') return { error: 'The order is being sent; wait a moment and do not place it again.' };
+      if (r.kind === 'held') {
+        run(`UPDATE chat_sessions SET mode='placed' WHERE id=?`, s.id);
+        setState(s.id, 'CLOSED', `, outcome='held'`);
+        return { data: { ok: true, note: r.receipt.held === 'test' ? 'Registered as a test order: it does not go to the team.' : 'This customer already has a recent order for this product; the team will contact them. Tell them warmly.' } };
+      }
+      if (r.kind === 'queued') {
+        run(`UPDATE chat_sessions SET mode='placed' WHERE id=?`, s.id);
+        setState(s.id, 'WAITING_FOR_CUSTOMER', `, outcome='placed'`);
+        ctx.emit('placed', { queued: true });
+        return { data: { ok: true, queued: true, note: 'Received; the order number comes shortly and the team will confirm by phone.' } };
+      }
+      // Placed: from here the chat is about this order, and the customer's clear yes confirms it in the OMS.
+      const row = get('SELECT id FROM orders WHERE idem=?', `chat:${s.id}`);
+      run(`UPDATE chat_sessions SET mode='confirm', order_id=?, order_number=? WHERE id=?`, row?.id ?? '', r.receipt.orderNumber, s.id);
+      const fresh = current(s.id);
+      ctx.emit('placed', { orderNumber: r.receipt.orderNumber, total: r.receipt.total, currency: r.receipt.currency, eventId: r.receipt.eventId });
+      const addon = r.receipt.addonToken ?? '';
+      let confirmed: ChatOrder | null = null;
+      try {
+        const c = await doorFor(fresh, addon).action('confirm', {}, `chat-confirm:${s.id}`);
+        if (c.order?.confirmationStatus === 'CONFIRMED') confirmed = c.order;
+        saveOrder(s.id, c.order);
+      } catch { try { saveOrder(s.id, await doorFor(fresh, addon).order()); } catch { /* the order exists; its details follow */ } }
+      if (confirmed) {
+        setState(s.id, 'CONFIRMED', `, outcome='confirmed', confirmed_at=${Date.now()}`);
+        teamNote(fresh, '✅ طلب جديد من محادثة صفحة المنتج، ومؤكد من الزبون');
+        ctx.emit('confirmed', publicOrder(confirmed));
+      }
+      return { data: { ok: true, orderNumber: r.receipt.orderNumber, confirmed: !!confirmed, note: confirmed ? 'Placed and confirmed.' : 'Placed; the team will confirm it by phone.' } };
     }
     case 'request_order_confirmation': {
       const now = current(s.id);
@@ -346,6 +435,13 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
       } catch (e) { return omsFail(e); }
     }
     case 'transfer_to_human': {
+      if (current(s.id).mode !== 'confirm') {
+        // No order to put a follow-up on: the team hears it directly, with the contact the assistant asked for.
+        if (OPEN.has(current(s.id).state)) setState(s.id, 'HUMAN_HANDOFF', `, outcome='human'`);
+        log('chat.human', { reason: v.reason });
+        teamNote(s, `🙋 زائر من صفحة منتج بدو موظف\n${esc(v.reason)}`);
+        return { data: { ok: true, note: 'The team has been told and will call them.' } };
+      }
       try {
         await door.action('follow-up', { kind: 'human', note: v.reason }, `chat-human:${s.id}:${ctx.userMsgId}`);
         if (OPEN.has(current(s.id).state)) setState(s.id, 'HUMAN_HANDOFF', `, outcome='human'`);

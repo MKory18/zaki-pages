@@ -107,7 +107,7 @@ function summary(p: Row) {
   const draft = JSON.parse(p.draft);
   const design = draft.theme?.design ?? '';
   return {
-    id: p.id, slug: p.slug, name: p.name, productId: p.product_id, status: p.status, publishAt: p.publish_at, publishedAt: p.published_at, updatedAt: p.updated_at,
+    id: p.id, slug: p.slug, name: p.name, kind: p.kind ?? 'landing', productId: p.product_id, status: p.status, publishAt: p.publish_at, publishedAt: p.published_at, updatedAt: p.updated_at,
     hasUnpublished: p.status === 'published' && p.live !== p.draft, design, designName: designById(design)?.name ?? '', accent: draft.theme?.accent ?? '#0f766e',
     thumb: thumbOf(p.live || p.draft), views7: s.v, orders7: s.o, revenue7: s.r,
   };
@@ -126,7 +126,7 @@ adminApp.get('/pages', (c) => c.json({ pages: all('SELECT * FROM pages WHERE wor
 
 const createBody = z.object({ name: z.string().trim().min(1, 'اسم الصفحة مطلوب').max(80), slug: z.string().optional(), productId: z.string().nullable().default(null), structure: z.string().optional(), design: z.string().optional() });
 
-function uniqueSlug(base: string): string {
+export function uniqueSlug(base: string): string {
   let s = base, n = 1;
   while (get('SELECT 1 x FROM pages WHERE slug=?', s) || get('SELECT 1 x FROM slug_history WHERE old_slug=?', s)) s = `${base}-${++n}`;
   return s;

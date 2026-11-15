@@ -56,7 +56,7 @@ async function readSSE(body: ReadableStream<Uint8Array>, on: (ev: string, data: 
 }
 
 /** Opens (or reopens) the conversation for one order. */
-export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean) {
+export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean, onPlaced?: (d: { orderNumber?: string; total?: number; currency?: string; eventId?: string; queued?: boolean }) => void) {
   // One window per order: the same order reopens it, a new order replaces whatever was on the page.
   const old = document.querySelector<HTMLElement>('.zc');
   if (old) {
@@ -154,6 +154,7 @@ export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean) {
         else if (ev === 'order') order = d;
         else if (ev === 'confirmed') { order = d; hideTyping(); confirmed(d); }
         else if (ev === 'state') state = d.state;
+        else if (ev === 'placed') onPlaced?.(d);
         else if (ev === 'error') { hideTyping(); note(d.message); }
         else if (ev === 'done') state = d.state;
       });

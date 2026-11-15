@@ -14,6 +14,7 @@ interface Cfg {
   up: { t: string; x: string; i: string; y: string; n: string };
   ty: { t: string; m: string };
   cc: boolean;
+  st?: boolean;
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = document) => r.querySelector<T>(s);
@@ -70,9 +71,43 @@ function goForm() {
 document.addEventListener('click', (ev) => {
   const t = ev.target as HTMLElement;
   const off = t.closest<HTMLElement>('[data-offer]');
+  // A store product page has no form: ordering happens in the assistant's chat.
+  if (c.st && (off || t.closest('[data-go]'))) { ev.preventDefault(); if (off) setOffer(off.dataset.offer!); atc(); void startIntake(off?.dataset.offer ?? ''); return; }
   if (off) { ev.preventDefault(); setOffer(off.dataset.offer!); atc(); goForm(); return; }
   if (t.closest('[data-go]')) { ev.preventDefault(); atc(); goForm(); }
 });
+
+let intakeBusy = false;
+/** An order placed in the chat counts as a sale on the ad platforms, with the same event id the server sends. */
+function onPlaced(d: { orderNumber?: string; total?: number; currency?: string; eventId?: string }) {
+  if (d.orderNumber && d.total != null) track('Purchase', { ids: c.p ? [c.p.id] : undefined, name: c.p?.name, value: d.total, currency: d.currency, orderId: d.orderNumber, eventId: d.eventId });
+}
+async function startIntake(offerId: string) {
+  // The same visitor comes back to the same conversation; a new one only for a new visit.
+  const earlier = storedChat(c.id);
+  if (earlier) { mountChat(earlier, money, true, onPlaced); return; }
+  if (intakeBusy) return;
+  intakeBusy = true;
+  try {
+    const r = await fetch(`/lp-api/store-chat/${c.slug}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'omit',
+      body: JSON.stringify({ offerId, attr: { ...attr, ...Object.fromEntries(([['fbp', '_fbp'], ['fbc', '_fbc'], ['ttp', '_ttp'], ['scid', '_scid'], ['ga', '_ga']] as const).flatMap(([k, n]) => (cookie(n) ? [[k, cookie(n)!]] : []))) } }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.id) { storeNote(j.error || 'تعذر فتح المحادثة، جرّب كمان مرة'); return; }
+    ic();
+    rememberChat(c.id, j);
+    mountChat(j, money, true, onPlaced);
+  } catch { storeNote('تعذر الاتصال، تحقق من الإنترنت وجرّب كمان مرة'); } finally { intakeBusy = false; }
+}
+function storeNote(msg: string) {
+  const n = document.createElement('div');
+  n.setAttribute('role', 'alert');
+  n.style.cssText = 'position:fixed;inset-inline:16px;inset-block-end:90px;z-index:80;background:#111b21;color:#fff;border-radius:12px;padding:12px 14px;text-align:center;font-weight:700';
+  n.textContent = msg;
+  document.body.appendChild(n);
+  setTimeout(() => n.remove(), 4000);
+}
 
 // ── offers ──
 const form = $<HTMLFormElement>('#lp-form');
@@ -320,7 +355,7 @@ function upsell(j: any, then: () => void) {
 
 // A conversation started on an earlier visit waits behind a small button.
 const earlier = storedChat(c.id);
-if (earlier) mountChat(earlier, money, false);
+if (earlier) mountChat(earlier, money, false, onPlaced);
 
 // ── sections rise in as they reach the screen ──
 if (document.body.hasAttribute('data-anim') && 'IntersectionObserver' in window && !matchMedia('(prefers-reduced-motion:reduce)').matches) {
