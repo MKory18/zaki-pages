@@ -1052,3 +1052,45 @@ test('products: each product carries its own information for the assistant, on e
   assert.equal(result.from_store_owner.warranty, 'استرجاع خلال 7 أيام إذا العبوة مسكّرة.');
   assert.ok(Array.isArray(result.offers));
 });
+
+test('abandoned carts go to the OMS after the quiet time, once; and are marked recovered when the order comes', async () => {
+  const mockCarts = async () => (await j(await fetch(`${MOCK}/__mock/carts`))).carts as any[];
+  const lead = (body: object) => fetch(`${BASE}/lp-api/lead/${slug}`, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': 'Mozilla/5.0 Mobile', ...ipHdr() }, body: JSON.stringify(body) });
+  const key = randomUUID();
+  await lead({ key, name: 'رنا', phone: '0790555123', city: 'إربد' });
+  await waitFor(async () => (await mockCarts()).some((c) => c.phone === '962790555123'));
+  const cart = (await mockCarts()).find((c) => c.phone === '962790555123');
+  assert.equal(cart.customerName, 'رنا');
+  assert.equal(cart.city, 'إربد');
+  assert.equal(cart.productId, 'prod-honey');
+  assert.equal(cart.productName, 'عسل السدر الجبلي');
+  assert.match(cart.landingPageUrl, new RegExp(`/lp/${slug}$`));
+  assert.equal(cart.status, 'NEW');
+  await new Promise((r) => setTimeout(r, 1200));
+  assert.equal((await mockCarts()).find((c) => c.externalId === cart.externalId).updates, 1, 'sent once, not on every tick');
+  assert.ok((await j(await admin('/leads'))).leads.find((l: any) => l.phone === '962790555123').inOms);
+
+  // The team worked on it in the OMS; the visitor then edits: the data updates, the status stays.
+  await fetch(`${MOCK}/__mock/cart-status`, { method: 'POST', body: JSON.stringify({ id: cart.externalId, status: 'CONTACTED' }) });
+  await lead({ key, name: 'رنا أحمد', phone: '0790555123', city: 'إربد' });
+  await waitFor(async () => (await mockCarts()).find((c) => c.externalId === cart.externalId).customerName === 'رنا أحمد');
+  assert.equal((await mockCarts()).find((c) => c.externalId === cart.externalId).status, 'CONTACTED');
+
+  // She orders after all: the OMS hears it was recovered, with the order number.
+  const order = await j(await post(slug, form({ phone: '0790555123' }), key));
+  await waitFor(async () => (await mockCarts()).find((c) => c.externalId === cart.externalId).status === 'RECOVERED');
+  assert.equal((await mockCarts()).find((c) => c.externalId === cart.externalId).orderNumber, order.orderNumber);
+  assert.ok(!(await j(await admin('/leads'))).leads.some((l: any) => l.phone === '962790555123'));
+});
+
+test('abandoned carts wait while the OMS has no door for them, then go through', async () => {
+  const mockCarts = async () => (await j(await fetch(`${MOCK}/__mock/carts`))).carts as any[];
+  await fetch(`${MOCK}/__mock/carts-off`, { method: 'POST', body: JSON.stringify({ off: true }) });
+  try {
+    await fetch(`${BASE}/lp-api/lead/${slug}`, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': 'Mozilla/5.0 Mobile', ...ipHdr() }, body: JSON.stringify({ key: randomUUID(), name: 'وليد', phone: '0790555777', city: 'عمّان' }) });
+    await waitFor(async () => { const l = (await j(await admin('/leads'))).leads.find((x: any) => x.phone === '962790555777'); return !!l?.omsError; });
+    const l = (await j(await admin('/leads'))).leads.find((x: any) => x.phone === '962790555777');
+    assert.equal(l.inOms, false, 'kept here, not lost, while the OMS cannot take it');
+  } finally { await fetch(`${MOCK}/__mock/carts-off`, { method: 'POST', body: JSON.stringify({ off: false }) }); }
+  assert.ok(!(await mockCarts()).some((c) => c.phone === '962790555777'));
+});

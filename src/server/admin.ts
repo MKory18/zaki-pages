@@ -677,7 +677,7 @@ adminApp.post('/code/versions/:id/restore', need('owner'), (c) => {
 });
 
 // ── abandoned orders: fifteen quiet minutes first, so nobody phones a customer who is still typing ──
-adminApp.get('/leads', (c) => c.json({ leads: all(`SELECT l.*, p.name page FROM leads l JOIN pages p ON p.id=l.page_id WHERE l.workspace_id=? AND l.status<>'closed' AND l.updated_at<? ORDER BY l.status DESC, l.updated_at DESC LIMIT 300`, c.get('user').workspace_id, Date.now() - leadQuietMs()).map((l) => ({ id: l.id, page: l.page, name: decrypt(l.name_enc), phone: decrypt(l.phone_enc), city: l.city, status: l.status, at: l.updated_at })) }));
+adminApp.get('/leads', (c) => c.json({ leads: all(`SELECT l.*, p.name page FROM leads l JOIN pages p ON p.id=l.page_id WHERE l.workspace_id=? AND l.status<>'closed' AND l.updated_at<? ORDER BY l.status DESC, l.updated_at DESC LIMIT 300`, c.get('user').workspace_id, Date.now() - leadQuietMs()).map((l) => ({ id: l.id, page: l.page, name: decrypt(l.name_enc), phone: decrypt(l.phone_enc), city: l.city, status: l.status, at: l.updated_at, inOms: !!l.oms_synced_at && !l.oms_error, omsError: l.oms_error ?? '' })) }));
 adminApp.patch('/leads/:id', async (c) => {
   const u = c.get('user');
   const b = await c.req.json().catch(() => ({})) as { status?: string };

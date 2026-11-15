@@ -227,6 +227,30 @@ api.post('/orders/:n/:action{confirm|cancel|address|offer|follow-up}', async (c)
   Object.assign(ord, { total: q.net, net: q.net, fee: q.deliveryFee, included: q.deliveryIncluded });
   return done(200, { order: chatView(ord) });
 });
+// §9: abandoned carts, upserted by externalId; one that became an order is marked recovered.
+export const carts = new Map<string, Record<string, unknown> & { status: string; orderNumber?: string | null; updates: number }>();
+let cartsOff = false;
+api.post('/abandoned-carts', async (c) => {
+  if (cartsOff) return c.html('<h1>404</h1>', 404); // an OMS that has not built the door yet
+  if (!c.req.header('idempotency-key')) return c.json(envelope('IDEMPOTENCY_KEY_REQUIRED'), 400);
+  const b = await c.req.json().catch(() => ({}));
+  if (typeof b.externalId !== 'string' || !b.externalId || typeof b.phone !== 'string' || !b.phone) return c.json({ error: 'بيانات السلة ناقصة' }, 400);
+  const had = carts.get(b.externalId);
+  // A cart the team already worked on keeps its status; only its data changes.
+  carts.set(b.externalId, { ...b, status: had?.status ?? 'NEW', updates: (had?.updates ?? 0) + 1 });
+  return c.json({ id: `cart-${b.externalId.slice(0, 8)}`, status: carts.get(b.externalId)!.status }, had ? 200 : 201);
+});
+api.post('/abandoned-carts/:id/recovered', async (c) => {
+  if (!c.req.header('idempotency-key')) return c.json(envelope('IDEMPOTENCY_KEY_REQUIRED'), 400);
+  const cart = carts.get(c.req.param('id'));
+  if (!cart) return c.json(envelope('NOT_FOUND'), 404);
+  const b = await c.req.json().catch(() => ({}));
+  cart.status = 'RECOVERED'; cart.orderNumber = b.orderNumber ?? null;
+  return c.json({ status: 'RECOVERED' });
+});
+app.get('/__mock/carts', (c) => c.json({ carts: [...carts.entries()].map(([id, v]) => ({ id, ...v })) }));
+app.post('/__mock/carts-off', async (c) => { cartsOff = (await c.req.json()).off; return c.json({ cartsOff }); });
+app.post('/__mock/cart-status', async (c) => { const { id, status } = await c.req.json(); const cart = carts.get(id); if (cart) cart.status = status; return c.json({ ok: !!cart }); });
 app.route('/api/v1/landing', api);
 
 async function emit(event: string, data: object) {

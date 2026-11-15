@@ -61,6 +61,10 @@ export const oms = {
   addToOrder: (orderNumber: string, body: { token: string; offerId: string }) =>
     call<OmsOfferSwap>('POST', `/orders/${encodeURIComponent(orderNumber)}/post-order-offer`, body, { 'idempotency-key': `upsell:${orderNumber}:${body.offerId}` }),
   health: () => call<{ ok: boolean }>('GET', '/health', undefined, {}, 3000),
+  /** §9: an abandoned cart into the OMS's own list, upserted by externalId. */
+  putCart: (body: Record<string, unknown>, idem: string) => call<{ id: string; status: string }>('POST', '/abandoned-carts', body, { 'idempotency-key': idem }, 9000),
+  cartRecovered: (externalId: string, orderNumber: string | null, idem: string) =>
+    call<{ status: string }>('POST', `/abandoned-carts/${encodeURIComponent(externalId)}/recovered`, { orderNumber }, { 'idempotency-key': idem }, 9000),
   chatOrder: (orderNumber: string, token: string, timeoutMs = 6000) =>
     call<ChatOrder>('GET', `/orders/${encodeURIComponent(orderNumber)}?${new URLSearchParams({ token })}`, undefined, {}, timeoutMs),
   /** A decision the customer made in the chat. Idempotent per key; the OMS writes the status, never this system. */

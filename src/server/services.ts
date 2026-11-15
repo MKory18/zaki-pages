@@ -1,6 +1,7 @@
 import { promises as dns } from 'node:dns';
 import { all, audit, bumpSource, bumpStats, get, run, today, tx, uid, type Row } from './db.ts';
 import { drainTelegram } from './telegram.ts';
+import { drainCarts } from './carts.ts';
 import { config } from './config.ts';
 import { decrypt, domainToken, encrypt, sha256 } from './secrets.ts';
 import { oms, OmsDown, OmsRejected } from './oms.ts';
@@ -320,7 +321,7 @@ export function startJobs() {
     if (busy) return;
     busy = true;
     try {
-      runScheduledPublishes(); await drainOutbox(); await drainConversions(); await drainTelegram();
+      runScheduledPublishes(); await drainOutbox(); await drainConversions(); await drainTelegram(); await drainCarts();
       if (await drainImages()) purgePage(); // the next visitor gets the compressed photo
     } catch (e) { console.error('[jobs]', e); }
     finally { busy = false; }

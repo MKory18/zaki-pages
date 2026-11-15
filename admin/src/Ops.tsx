@@ -12,11 +12,12 @@ export function Leads() {
   const set = async (id: string, status: string) => { await api(`/leads/${id}`, 'PATCH', { status }); load(); };
   if (!list) return <div className="spinner" />;
   return <div className="screen">
-    <header className="screen-h"><div><h1>السلات المهجورة</h1><p>زبائن كتبوا رقمهم وما كملوا. يظهر الرقم بعد ربع ساعة من آخر كتابة، وينشال تلقائيًا إذا وصل طلبه.</p></div></header>
+    <header className="screen-h"><div><h1>السلات المهجورة</h1><p>زبائن كتبوا رقمهم وما كملوا. يظهر الرقم بعد ربع ساعة من آخر كتابة، وبينبعت لخانة «السلات المهجورة» بنظام الطلبات، وينشال تلقائيًا إذا وصل طلبه.</p></div></header>
     <section className="card">{list.length === 0 ? <p className="hint">ما في سلات مهجورة الآن.</p> :
       <table className="tbl"><thead><tr><th>الزبون</th><th>الصفحة</th><th>المدينة</th><th>آخر نشاط</th><th>الحالة</th><th /></tr></thead><tbody>{list.map((l) => <tr key={l.id}>
         <td>{l.name || 'بدون اسم'}<small dir="ltr" className="mono">+{l.phone}</small></td><td>{l.page}</td><td>{l.city || '—'}</td><td>{when(l.at)}</td>
-        <td><span className={`pill ${l.status === 'contacted' ? 'published' : 'draft'}`}>{l.status === 'contacted' ? 'تم التواصل' : 'جديد'}</span></td>
+        <td><span className={`pill ${l.status === 'contacted' ? 'published' : 'draft'}`}>{l.status === 'contacted' ? 'تم التواصل' : 'جديد'}</span>
+          <small className={l.inOms ? 'pr-ok' : 'muted'} title={l.omsError || undefined}>{l.inOms ? '✓ بنظام الطلبات' : l.omsError ? 'بانتظار نظام الطلبات' : 'لسا ما انبعتت'}</small></td>
         <td className="acts"><a className="icon-btn" href={`tel:+${l.phone}`} aria-label="اتصال"><Phone size={15} /></a><a className="icon-btn" href={`https://wa.me/${l.phone}`} target="_blank" rel="noopener" aria-label="واتساب"><MessageCircle size={15} /></a>
           {l.status === 'new' && <button type="button" className="btn ghost small" onClick={() => set(l.id, 'contacted')}>تم التواصل</button>}<button type="button" className="btn ghost small" onClick={() => set(l.id, 'closed')}>إغلاق</button></td>
       </tr>)}</tbody></table>}</section>

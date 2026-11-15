@@ -17,6 +17,7 @@ import { isValidPhone, phoneError, phoneForMatching } from '../shared/phone-rule
 import type { PageContent } from '../shared/sections.ts';
 import { escapeHtml } from '../shared/rich-text.ts';
 import { chatEnabled, openChat } from './chat.ts';
+import { cartBecameOrder } from './carts.ts';
 
 export const manifest: Record<string, string> = existsSync('dist/public/manifest.json') ? JSON.parse(readFileSync('dist/public/manifest.json', 'utf8')) : { lp: 'missing.js', preview: 'missing.js' };
 
@@ -283,7 +284,7 @@ publicApp.post('/lp-api/order/:slug', async (c) => {
     }
   }
   // It became an order, so nobody should chase it as abandoned.
-  if (result.kind === 'sent' || result.kind === 'queued' || result.kind === 'held') run('DELETE FROM leads WHERE page_id=? AND (session_key=? OR phone_hash=?)', page.id, idem, sha256(matchPhone));
+  if (result.kind === 'sent' || result.kind === 'queued' || result.kind === 'held') cartBecameOrder(page.id, idem, sha256(matchPhone), result.kind === 'sent' ? result.receipt.orderNumber : null);
   if (result.kind === 'sent') {
     // The confirmation chat opens only on a real order number, and only where this page switched it on.
     const content = v.variant === 'b' ? parseStored(get(`SELECT content FROM experiments WHERE page_id=? AND status='running'`, page.id)?.content ?? page.live) : parseStored(page.live);
