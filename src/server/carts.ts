@@ -18,6 +18,17 @@ function failed(l: Row, e: unknown, recovering: boolean) {
     attempts, Date.now() + backoff(attempts), why(e), ...(final && recovering ? [Date.now()] : []), l.id);
 }
 
+/**
+ * On start, carts still waiting out a retry delay go on the next tick. A release is usually
+ * what fixed the failure (the OMS side shipping, a key put right), so waiting up to six hours
+ * more helps nobody. Carts the OMS refused outright (400) are already marked and stay put.
+ */
+export function retryCartsNow(): number {
+  return Number(run(`UPDATE leads SET oms_next_at=0 WHERE oms_next_at>0 AND (
+      (recovered_at IS NULL AND (oms_synced_at IS NULL OR oms_synced_at<updated_at))
+      OR (recovered_at IS NOT NULL AND oms_synced_at IS NOT NULL AND oms_recovered_at IS NULL))`).changes);
+}
+
 export async function drainCarts(limit = 25): Promise<number> {
   const now = Date.now();
   let sent = 0;

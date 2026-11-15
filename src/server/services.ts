@@ -1,7 +1,7 @@
 import { promises as dns } from 'node:dns';
 import { all, audit, bumpSource, bumpStats, get, run, today, tx, uid, type Row } from './db.ts';
 import { drainTelegram } from './telegram.ts';
-import { drainCarts } from './carts.ts';
+import { drainCarts, retryCartsNow } from './carts.ts';
 import { config } from './config.ts';
 import { decrypt, domainToken, encrypt, sha256 } from './secrets.ts';
 import { oms, OmsDown, OmsRejected } from './oms.ts';
@@ -316,6 +316,7 @@ export async function recheckDomains() {
 
 // ── jobs ────────────────────────────────────────────────────────────────
 export function startJobs() {
+  retryCartsNow();
   let busy = false;
   setInterval(async () => {
     if (busy) return;
