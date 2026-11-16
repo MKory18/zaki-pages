@@ -42,7 +42,7 @@ function ctxFor(i: RenderInput): BlockCtx {
   return {
     mode: i.mode, product: i.product, geo: i.geo, whatsapp: i.brand.whatsapp, brand: i.brand, catalog: i.catalog,
     pageHasOffers: secs.some((s) => s.type === 'offers'), guarantee: objections?.guarantee ?? '', now: Date.now(),
-    store: i.page.kind === 'store',
+    store: i.page.kind === 'store', hasHero: secs.some((s) => s.type === 'hero'),
   };
 }
 

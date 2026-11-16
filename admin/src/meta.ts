@@ -8,6 +8,7 @@ export type F =
   | { k: string; l: string; t: 'num'; min: number; max: number; hint?: string }
   | { k: string; l: string; t: 'select'; opts: [string, string][]; hint?: string }
   | { k: string; l: string; t: 'image' | 'images'; hint?: string }
+  | { k: string; l: string; t: 'color'; hint?: string }
   | { k: string; l: string; t: 'strings'; max: number; limit: number }
   | { k: string; l: string; t: 'list'; limit: number; fields: F[]; empty: Record<string, unknown>; itemLabel: string };
 
@@ -19,6 +20,7 @@ export const HINT: Record<SectionType, string> = {
   timeline: 'ما يحدث مع الوقت', quiz: 'أسئلة ثم توصية', objections: 'الشك وجوابه', mechanism: 'خطوات ومكوّنات', urgency: 'عدّاد ومخزون حقيقيان',
   form: 'لا يُحذف: هنا يصل الطلب', trust: 'طمأنات قبل الطلب', footer: 'روابط وحقوق', sticky: 'لا يُحذف: يلاحق الزائر', thankyou: 'تظهر بعد الطلب', catalog: 'روابط لصفحاتك المنشورة',
   video: 'يوتيوب أو فيميو أو mp4، يشتغل لما الزائر يكبس', compare: 'صورتين بينهم خط بيتحرّك', marquee: 'جمل قصيرة بتمشي على عرض الشاشة', imagetext: 'صورة بجنبها كلام', button: 'زر لحاله بين الصور', spacer: 'مسافة أو خط بين قسمين', social: 'روابط حساباتك',
+  rail: 'قطع معلّقة على رف، بتلف للزبون لما يكبس', looks: 'صور موديل لابس القطع، بتتقلّب بالسحب',
 };
 
 export const FIELDS: Record<SectionType, F[]> = {
@@ -90,5 +92,31 @@ export const FIELDS: Record<SectionType, F[]> = {
   imagetext: [title, { k: 'text', l: 'النص', t: 'rich', max: 600 }, { k: 'image', l: 'الصورة', t: 'image' }, { k: 'side', l: 'مكان الصورة', t: 'select', opts: [['start', 'يمين'], ['end', 'يسار']] }, { k: 'ctaText', l: 'زر (اختياري)', t: 'text', max: 40, hint: 'إذا كتبت نص بيطلع زر بينزل للطلب' }],
   button: [{ k: 'text', l: 'نص الزر', t: 'text', max: 40 }, { k: 'target', l: 'لوين بيودّي', t: 'select', opts: [['form', 'لفورم الطلب'], ['url', 'لرابط']] }, { k: 'url', l: 'الرابط', t: 'text', max: 2048, hint: 'بس إذا اخترت رابط' }, { k: 'note', l: 'سطر تحت الزر', t: 'rich', max: 140 }],
   spacer: [{ k: 'size', l: 'المسافة', t: 'select', opts: [['s', 'صغيرة'], ['m', 'وسط'], ['l', 'كبيرة']] }, { k: 'line', l: 'خط بالنص', t: 'bool' }],
+  rail: [
+    { k: 'eyebrow', l: 'السطر الصغير فوق العنوان', t: 'text', max: 60 },
+    title,
+    { k: 'items', l: 'القطع', t: 'list', limit: 8, itemLabel: 'قطعة', empty: { name: '', color: '#8e9196', image: '', backImage: '', tag: '', description: '', details: '' }, fields: [
+      { k: 'name', l: 'الاسم', t: 'text', max: 40, hint: 'مثلًا: هودي كحلي. بيوصل للطلب لما الزبون يكبس «اطلب هذا اللون»' },
+      { k: 'color', l: 'اللون', t: 'color', hint: 'لون الرسمة إذا ما في صورة' },
+      { k: 'image', l: 'صورة من قدّام (اختياري)', t: 'image', hint: 'أحلى شي صورة PNG مقصوصة بلا خلفية. بلا صورة منرسم القطعة بلونها' },
+      { k: 'backImage', l: 'صورة من ورا (اختياري)', t: 'image', hint: 'بتبين لما الزبون يكبس «خلف» بالعرض القريب' },
+      { k: 'tag', l: 'بطاقة السعر (اختياري)', t: 'text', max: 24, hint: 'فاضية: بيبين سعر العرض من نظام الطلبات' },
+      { k: 'description', l: 'وصف قصير', t: 'area', max: 240 },
+      { k: 'details', l: 'تفاصيل', t: 'text', max: 160, hint: 'افصل بينها بفاصلة: قطن ثقيل، قبعة مبطّنة، جيب كنغر' },
+    ] },
+    { k: 'caption', l: 'سطر الإرشاد تحت الرف', t: 'text', max: 140 },
+    { k: 'kind', l: 'شكل الرسمة', t: 'select', opts: [['hoodie', 'هودي'], ['tee', 'تيشيرت']], hint: 'للقطع اللي ما إلها صورة' },
+    { k: 'hanger', l: 'العلّاقة', t: 'select', opts: [['wood', 'خشب'], ['matte', 'أسود مطفي'], ['none', 'بلا علّاقة']] },
+    { k: 'showPrice', l: 'سعر العرض على البطاقة', t: 'bool', hint: 'من نظام الطلبات، إذا ما كتبت بطاقة بنفسك' },
+    { k: 'autoplay', l: 'القطع بتلف لحالها', t: 'bool', hint: 'كل كم ثانية قطعة، لحد ما الزبون يلمس الرف' },
+    { k: 'ctaText', l: 'نص الرابط تحت الرف', t: 'text', max: 40, hint: 'بينزل لنموذج الطلب. فاضي: ما بيبين' },
+    { k: 'orderText', l: 'زر الطلب بالعرض القريب', t: 'text', max: 40 },
+  ],
+  looks: [title, { k: 'subtitle', l: 'سطر تحت العنوان', t: 'rich', max: 200 },
+    { k: 'items', l: 'اللوكات', t: 'list', limit: 10, itemLabel: 'لوك', empty: { image: '', name: '', pieces: '' }, fields: [
+      { k: 'image', l: 'صورة الموديل', t: 'image', hint: 'صورة طولية للجسم كامل' },
+      { k: 'name', l: 'اسم اللوك', t: 'text', max: 60 },
+      { k: 'pieces', l: 'القطع', t: 'text', max: 120, hint: 'مثلًا: هودي كحلي + بنطلون رياضي' },
+    ] }],
   social: [title, ...(['whatsapp', 'facebook', 'instagram', 'tiktok', 'telegram', 'youtube'] as const).map((k) => ({ k, l: { whatsapp: 'واتساب', facebook: 'فيسبوك', instagram: 'إنستغرام', tiktok: 'تيك توك', telegram: 'تيليجرام', youtube: 'يوتيوب' }[k], t: 'text' as const, max: 2048 }))],
 };

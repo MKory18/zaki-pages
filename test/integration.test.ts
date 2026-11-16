@@ -512,6 +512,30 @@ test('publishing compresses every picture to a phone and a large copy, and cuts 
   assert.ok(w.parts.hero > 0 && w.parts.hero <= 29 * 1024, JSON.stringify(w.parts));
 });
 
+test('a clothes page opens on its rail, keeps a strict script policy, and the chosen colour reaches the order', async () => {
+  const c = await j(await admin('/pages', { method: 'POST', body: JSON.stringify({ name: 'هودي', slug: 'hoodie-rail', productId: 'prod-honey', structure: 'fashion', design: 'street-pastel' }) }));
+  const d = await j(await admin(`/pages/${c.id}`));
+  assert.deepEqual(d.content.sections.slice(0, 2).map((s: any) => s.type), ['rail', 'looks']);
+  assert.equal(d.content.theme.design, 'street-pastel');
+  assert.equal((await admin(`/pages/${c.id}/publish`, { method: 'POST' })).status, 200);
+  const page = await fetch(`${BASE}/lp/hoodie-rail`);
+  assert.equal(page.status, 200);
+  assert.ok(!/script-src[^;]*unsafe/.test(page.headers.get('content-security-policy')!));
+  const html = await page.text();
+  assert.equal((html.match(/<li class="rl-i"/g) ?? []).length, 3);
+  assert.match(html, /<span class="rl-tag">22 د\.أ<\/span>/);
+  assert.match(html, /class="rl-dlg" role="dialog"/);
+  assert.match(html, /id="f-notes"/);
+  assert.ok(!/<script(?![^>]*(src=|type="application\/(ld\+)?json"))/.test(html), 'no inline script');
+  const r = await post('hoodie-rail', form({ notes: 'اللون: هودي كحلي' }));
+  assert.equal(r.status, 200);
+  const { orderNumber } = await j(r);
+  assert.equal((await mockOrders()).find((o) => o.orderNumber === orderNumber).payload.notes, 'اللون: هودي كحلي');
+  const prev = await admin('/design-preview/street-pastel?structure=fashion');
+  assert.equal(prev.status, 200);
+  assert.match(await prev.text(), /class="s rail"/);
+});
+
 test('audit log cannot be edited', async () => {
   const { DatabaseSync } = await import('node:sqlite');
   const d = new DatabaseSync(join(dir, 'zaki-pages.db'));

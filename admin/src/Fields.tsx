@@ -103,6 +103,7 @@ export function FieldControl({ f, value, onChange, images }: { f: F; value: any;
     case 'num': return <Field label={f.l} hint={f.hint}><input type="number" dir="ltr" min={f.min} max={f.max} value={value ?? 0} onChange={(e) => onChange(Math.max(f.min, Math.min(f.max, Number(e.target.value) || 0)))} /></Field>;
     case 'select': return <Field label={f.l} hint={f.hint}><select value={value} onChange={(e) => onChange(e.target.value)}>{f.opts.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>;
     case 'image': return <Field label={f.l} hint={f.hint}><ImageInput value={value ?? ''} onChange={onChange} suggestions={images} /></Field>;
+    case 'color': return <Field label={f.l} hint={f.hint}><div className="color-row"><input type="color" value={/^#[0-9a-f]{6}$/i.test(value ?? '') ? value : '#8e9196'} aria-label={f.l} onChange={(e) => onChange(e.target.value)} /><input dir="ltr" defaultValue={value ?? ''} key={value} maxLength={7} aria-label={`${f.l} (رمز)`} onBlur={(e) => /^#[0-9a-f]{6}$/i.test(e.target.value) && onChange(e.target.value.toLowerCase())} /></div></Field>;
     case 'images': return <Field label={f.l} hint={f.hint}><ImagesInput value={value ?? []} onChange={onChange} suggestions={images} /></Field>;
     case 'strings': {
       const arr: string[] = value ?? [];

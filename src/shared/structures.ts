@@ -12,7 +12,12 @@ export interface Structure {
   sequence: SectionType[];
   titles?: Partial<Record<SectionType, string>>;
   heroVariant?: 'productFirst' | 'worldFirst' | 'offerStrip' | 'editorial' | 'splitProof';
+  /** The design this structure was drawn for; the new-page wizard picks it when the structure is chosen. */
+  design?: string;
 }
+
+/** Sections that can open a page in place of the classic hero. */
+export const FIRST_SCREEN: SectionType[] = ['hero', 'rail'];
 
 const tail: SectionType[] = ['form', 'trust', 'footer', 'sticky', 'thankyou'];
 
@@ -38,7 +43,12 @@ export const STRUCTURES: Structure[] = [
     sequence: ['hero', 'timeline', 'mechanism', 'benefits', 'reviews', 'offers', 'faq', ...tail] },
   { id: 'objections', name: 'جواب الشكوك', forWhom: 'زبون متردد وسعر يحتاج تبرير', temperature: 'hesitant',
     sequence: ['hero', 'objections', 'comparison', 'reviews', 'offers', 'faq', ...tail] },
+  { id: 'fashion', name: 'ملابس — رف وأزياء', forWhom: 'ملابس بألوان: هودي، تيشيرت، جاكيت', temperature: 'warm', design: 'street-pastel',
+    sequence: ['rail', 'looks', 'offers', 'benefits', 'faq', ...tail], titles: { benefits: 'ليش رح تحبّها' } },
 ];
+
+// Headings only: the seller writes what the fabric and the fit actually are.
+const FASHION_BENEFITS = [{ title: 'القماش', text: '' }, { title: 'القصّة والمقاس', text: '' }, { title: 'الدفع عند الاستلام', text: '' }];
 
 export function buildContent(structureId: string, designId: string, product?: { name?: string; images?: string[]; description?: string }): PageContent {
   const st = STRUCTURES.find((s) => s.id === structureId) ?? STRUCTURES[0];
@@ -56,6 +66,9 @@ export function buildContent(structureId: string, designId: string, product?: { 
     }
     if (type === 'gallery' && product?.images?.length) over.images = product.images.slice(0, 12);
     if (type === 'slider' && product?.images?.length) over.images = product.images.slice(0, 10);
+    if (type === 'rail') over.title = product?.name ?? '';
+    if (type === 'looks' && product?.images?.length) over.items = product.images.slice(0, 10).map((image) => ({ image, name: '', pieces: '' }));
+    if (type === 'benefits' && st.id === 'fashion') over.items = FASHION_BENEFITS;
     return newSection(type, over);
   });
   return {

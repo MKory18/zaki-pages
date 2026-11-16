@@ -163,6 +163,23 @@ const sectionVariants = [
   z.object({ ...base, type: z.literal('spacer'), size: z.enum(['s', 'm', 'l']).default('m'), line: z.boolean().default(false) }),
   z.object({ ...base, type: z.literal('social'), title: rich(120, 'تابعنا'),
     whatsapp: externalUrl, facebook: externalUrl, instagram: externalUrl, tiktok: externalUrl, telegram: externalUrl, youtube: externalUrl }),
+  // Clothes on hangers, turned sideways; a tap turns one to the front, a second tap opens it up close.
+  // No price field: the hang-tag shows the seller's own word or the OMS offer price, never a typed number.
+  z.object({ ...base, type: z.literal('rail'),
+    eyebrow: text(60, 'تشكيلة جديدة · ستريت وير'), title: rich(120),
+    caption: text(140, 'اضغط على القطعة لتلفّها، واضغط مرة ثانية لتشوفها عن قرب'),
+    kind: z.enum(['hoodie', 'tee']).default('hoodie'),
+    hanger: z.enum(['wood', 'matte', 'none']).default('wood'),
+    autoplay: z.boolean().default(false),
+    showPrice: z.boolean().default(true),
+    ctaText: text(40, 'تسوّق التشكيلة'),
+    orderText: text(40, 'اطلب هذا اللون'),
+    items: z.array(z.object({
+      name: text(40), color: z.string().regex(/^#[0-9a-fA-F]{6}$/, 'لون غير صالح').default('#8e9196'),
+      image: imageUrl, backImage: imageUrl, tag: text(24), description: text(240), details: text(160),
+    })).max(8).default([]) }),
+  z.object({ ...base, type: z.literal('looks'), title: rich(120, 'جرّب اللوك'), subtitle: rich(200),
+    items: z.array(z.object({ image: imageUrl, name: text(60), pieces: text(120) })).max(10).default([]) }),
 ] as const;
 
 export const landingSectionSchema = z.discriminatedUnion('type', sectionVariants);
@@ -178,7 +195,7 @@ export const COD_LINE = 'ادفع عند الاستلام — لا حاجة لب
 
 export const themeSchema = z.object({
   accent: z.string().regex(/^#[0-9a-fA-F]{6}$/, 'لون غير صالح'),
-  mood: z.enum(['clean', 'warm', 'mint', 'night', 'luxe', 'bold', 'blush', 'clinic']).default('clean'),
+  mood: z.enum(['clean', 'warm', 'mint', 'night', 'luxe', 'bold', 'blush', 'clinic', 'pastel']).default('clean'),
   font: z.enum(FONT_KEYS).default('cairo'),
   headingFont: z.enum(['', ...FONT_KEYS]).default(''),
   corners: z.enum(['sharp', 'soft', 'round']).default('soft'),
@@ -218,6 +235,8 @@ const FIELD_AR: Record<string, string> = {
   ctaText: 'نص الزر', image: 'الصورة', images: 'الصور', items: 'البنود', q: 'السؤال', a: 'الجواب',
   ask: 'السؤال', options: 'الخيارات', doubt: 'الاعتراض', answer: 'الجواب', when: 'الموعد', what: 'الوصف',
   aspect: 'وجه المقارنة', ours: 'منتجنا', theirs: 'البدائل', url: 'الرابط',
+  eyebrow: 'السطر الصغير', caption: 'سطر الإرشاد', name: 'الاسم', color: 'اللون', backImage: 'صورة الخلف', tag: 'بطاقة السعر',
+  description: 'الوصف', details: 'التفاصيل', pieces: 'القطع',
 };
 
 export const SECTION_LABEL: Record<SectionType, string> = {
@@ -227,6 +246,7 @@ export const SECTION_LABEL: Record<SectionType, string> = {
   urgency: 'تحفيز', form: 'نموذج الطلب', trust: 'ضمانات', footer: 'التذييل', sticky: 'زر عائم',
   thankyou: 'صفحة الشكر', catalog: 'صفحات أخرى',
   video: 'فيديو', compare: 'قبل وبعد', marquee: 'شريط متحرك', imagetext: 'صورة مع نص', button: 'زر طلب', spacer: 'فاصل', social: 'وسائل التواصل',
+  rail: 'رف الملابس', looks: 'جرّب اللوك',
 };
 
 /** One Arabic sentence naming the section, position, field and limit. */
@@ -274,6 +294,12 @@ const SEEDS: Partial<Record<SectionType, Record<string, unknown>>> = {
   mechanism: { steps: [{ title: '', text: '' }] },
   trust: { items: [] },
   marquee: { items: ['توصيل مجاني لكل المحافظات', 'الدفع عند الاستلام', 'عرض لفترة محدودة'] },
+  // Colours only, so the rail shows at once; names say what they are, prices come from the OMS.
+  rail: { items: [
+    { name: 'هودي رمادي', color: '#8e9196' },
+    { name: 'هودي كحلي', color: '#1f2a44' },
+    { name: 'هودي أخضر', color: '#4f6b52' },
+  ] },
 };
 
 export function newSection<T extends SectionType>(type: T, over: Record<string, unknown> = {}): SectionOf<T> {

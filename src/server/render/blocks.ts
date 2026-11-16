@@ -18,6 +18,8 @@ export interface BlockCtx {
   store?: boolean;
   /** Hero image is the page's largest paint; everything after it may be lazy. */
   now: number;
+  /** The page has a classic hero; without one the clothes rail carries the page's h1. */
+  hasHero?: boolean;
 }
 
 const HEX = /^#[0-9a-fA-F]{3,8}$/;
@@ -379,10 +381,76 @@ const social: R<'social'> = (s, c) => {
   return wrap(s, '', `${h2(c, s.title)}<div class="soc">${links.map((k) => `<a href="${e((s as any)[k])}" target="_blank" rel="noopener noreferrer" aria-label="${SOCIAL[k][0]}"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="${SOCIAL[k][1]}"/></svg></a>`).join('')}</div>`);
 };
 
+// ── the clothes rail ──
+// A garment drawn in the piece's own colour when the seller has no photo. One shape per kind, a few
+// translucent layers for volume; the colour comes from --c on the piece, so the stylesheet stays shared.
+const GM_SHADE = 'fill="#000" fill-opacity=".1"';
+const GM_LINE = 'fill="none" stroke="#000" stroke-opacity=".16" stroke-width="1.4" stroke-linecap="round"';
+const GM_RIB = 'stroke="#000" stroke-opacity=".13" stroke-dasharray="1 3"';
+const GARMENT = {
+  hoodie: {
+    body: 'M76 22C66 24 58 27 50 32L32 46C24 54 21 64 20 78L14 222C14 228 18 231 24 231H40C45 231 48 228 48 223L54 104V236C54 243 58 247 65 247H135C142 247 146 243 146 236V104L152 223C152 228 155 231 160 231H176C182 231 186 228 186 222L180 78C179 64 176 54 168 46L150 32C142 27 134 24 124 22C118 30 82 30 76 22Z',
+    common: `<path d="M54 104C52 80 50 50 50 32M146 104C148 80 150 50 150 32M40 118C35 150 33 180 32 212M160 118C165 150 167 180 168 212" ${GM_LINE}/><path d="M54 104V236H78V64C66 68 58 80 54 104Z" fill="#fff" fill-opacity=".08"/><path d="M146 104V236H130V70C138 76 144 88 146 104Z" ${GM_SHADE}/><path d="M15 213H48L48 223C48 228 45 231 40 231H24C18 231 14 228 14 222ZM152 213H185L186 222C186 228 182 231 176 231H160C155 231 152 228 152 223Z" ${GM_SHADE}/><path d="M17 222H46M154 222H184" stroke-width="15" ${GM_RIB}/><path d="M54 232H146V236C146 243 142 247 135 247H65C58 247 54 243 54 236Z" ${GM_SHADE}/><path d="M56 240H144" stroke-width="13" ${GM_RIB}/>`,
+    front: `<path d="M64 30C58 2 142 2 136 30C124 22 76 22 64 30Z" class="b"/><path d="M64 30C58 2 142 2 136 30C124 22 76 22 64 30Z" fill="#000" fill-opacity=".22"/>@@<path d="M76 22C82 42 118 42 124 22C116 31 84 31 76 22Z" fill="#000" fill-opacity=".3"/><path d="M90 34L88 80M110 34L112 80" stroke="#f4f4f5" stroke-width="2.6" stroke-linecap="round"/><path d="M88 80V87M112 80V87" stroke="#c9ccd2" stroke-width="3.4" stroke-linecap="round"/><path d="M70 166H130L140 214H60Z" fill="#000" fill-opacity=".07" stroke="#000" stroke-opacity=".18" stroke-width="1.2" stroke-linejoin="round"/>`,
+    back: `@@<path d="M72 24C60 60 70 104 100 114C130 104 140 60 128 24C118 32 82 32 72 24Z" fill="#000" fill-opacity=".1" stroke="#000" stroke-opacity=".18" stroke-width="1.2"/><path d="M100 32V110" ${GM_LINE}/>`,
+  },
+  tee: {
+    body: 'M78 22C70 24 62 26 54 30L22 54L38 88L56 78V238C56 243 59 246 64 246H136C141 246 144 243 144 238V78L162 88L178 54L146 30C138 26 130 24 122 22C116 34 84 34 78 22Z',
+    common: `<path d="M56 78V238H76V60C66 62 58 70 56 78Z" fill="#fff" fill-opacity=".08"/><path d="M144 78V238H128V64C136 66 142 72 144 78Z" ${GM_SHADE}/><path d="M28 66L42 82M172 66L158 82M58 236H142" ${GM_LINE}/>`,
+    front: `@@<path d="M78 22C84 38 116 38 122 22" fill="none" stroke="#000" stroke-opacity=".25" stroke-width="4"/>`,
+    back: `@@<path d="M78 22C86 29 114 29 122 22" fill="none" stroke="#000" stroke-opacity=".25" stroke-width="4"/>`,
+  },
+} as const;
+function garmentSvg(kind: 'hoodie' | 'tee', face: 'front' | 'back'): string {
+  const g = GARMENT[kind];
+  return `<svg class="gm" viewBox="0 0 200 260" aria-hidden="true" focusable="false">${g[face].replace('@@', `<path d="${g.body}" class="b"/>${g.common}`)}</svg>`;
+}
+const HANGER = '<svg class="rl-hg" viewBox="0 0 200 44" aria-hidden="true" focusable="false"><path d="M100 32V15C100 7 107 3 112 8" fill="none" stroke="#8d939c" stroke-width="3" stroke-linecap="round"/><path class="hb" d="M34 40Q100 16 166 40" fill="none" stroke-width="6" stroke-linecap="round"/></svg>';
+const ARROW = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>';
+const chips = (v: string) => v.split(/[،,\n]/).map((x) => x.trim()).filter(Boolean).slice(0, 6);
+
+const rail: R<'rail'> = (s, c) => {
+  const items = s.items.filter((it) => it.name || it.image);
+  if (!items.length) return isPreview(c) ? wrap(s, 'rail', ph(c, 'رف الملابس — أضف قطعة بلونها أو صورتها')) : '';
+  const sel = defaultOffer(c);
+  const price = s.showPrice ? (sel?.price ?? c.product?.basePrice ?? 0) : 0;
+  const capId = `rl-cap-${e(s.id)}`;
+  const pieces = items.map((it, i) => {
+    const tag = it.tag || (price > 0 ? money(c, price) : '');
+    const front = it.image ? img(it.image, '', i === 0, it.name) : garmentSvg(s.kind, 'front');
+    // The back waits inside a hidden box: a lazy picture there is not fetched until the close-up asks for it.
+    const back = it.image ? (it.backImage ? img(it.backImage, '', false, it.name) : '') : garmentSvg(s.kind, 'back');
+    const ch = chips(it.details);
+    return `<li class="rl-i" style="--c:${it.color};--i:${i}"><button type="button" class="rl-p" aria-pressed="false" aria-describedby="${capId}" aria-label="${e(it.name || `القطعة ${i + 1}`)}"><span class="rl-sw"><span class="rl-g">${s.hanger === 'none' ? '' : HANGER}<span class="rl-f">${front}</span></span></span>${tag ? `<span class="rl-tag">${e(tag)}</span>` : ''}</button>
+<div class="rl-x" hidden><h3>${e(it.name)}</h3>${it.description ? `<p>${e(it.description)}</p>` : ''}${ch.length ? `<ul class="rl-ch">${ch.map((x) => `<li>${e(x)}</li>`).join('')}</ul>` : ''}${back ? `<div class="rl-bk">${back}</div>` : ''}</div></li>`;
+  }).join('');
+  const dots = items.length > 1 ? `<div class="rl-dots">${items.map((it, i) => `<button type="button" aria-label="${e(it.name || `القطعة ${i + 1}`)}"></button>`).join('')}</div>` : '';
+  const tag = c.hasHero ? 'h2' : 'h1';
+  const title = s.title ? `<${tag} class="rl-h"${ed(c, 'title')}>${rich(s.title)}</${tag}>` : '';
+  const dialog = isPreview(c) ? '' : `<div class="rl-dlg" role="dialog" aria-modal="true" aria-labelledby="rl-dn-${e(s.id)}" hidden><div class="rl-dc">
+<button type="button" class="rl-close" aria-label="إغلاق">×</button><div class="rl-st"><div class="rl-spin"><div class="rl-sf"></div><div class="rl-sb"></div></div></div>
+<div class="rl-seg" role="group" aria-label="وجه القطعة"><button type="button" aria-pressed="true" data-face="f">أمام</button><button type="button" aria-pressed="false" data-face="b">خلف</button></div>
+<h3 id="rl-dn-${e(s.id)}" class="rl-dn"></h3><div class="rl-dd"></div><button type="button" class="btn wide" data-rl-order>${e(s.orderText)}</button></div></div>`;
+  return `<section class="s rail" data-sid="${e(s.id)}"${lookStyle(s.look)}><div class="w">
+${s.eyebrow ? `<p class="rl-eb"${ed(c, 'eyebrow')}>${e(s.eyebrow)}</p>` : ''}${title}
+<div class="rl" data-rail data-h="${s.hanger}"${s.autoplay ? ' data-auto' : ''} role="group" aria-roledescription="رف ملابس" aria-label="${e(stripTags(s.title) || 'التشكيلة')}"><div class="rl-bar" aria-hidden="true"></div><ul class="rl-t">${pieces}</ul></div>${dots}
+${s.caption ? `<p class="rl-cap" id="${capId}"${ed(c, 'caption')}>${e(s.caption)}</p>` : ''}${s.ctaText ? `<a class="rl-cta" href="#lp-form" data-go>${e(s.ctaText)}${ARROW}</a>` : ''}</div>${dialog}</section>`;
+};
+
+const looks: R<'looks'> = (s, c) => {
+  const items = s.items.filter((it) => it.image);
+  if (!items.length) return isPreview(c) ? wrap(s, 'looks', ph(c, 'جرّب اللوك — ارفع صور موديل لابس القطع')) : '';
+  const dots = items.length > 1 ? `<div class="lk-d">${items.map((it, i) => `<button type="button" aria-label="${e(it.name || `اللوك ${i + 1}`)}"${i === 0 ? ' aria-current="true"' : ''}></button>`).join('')}</div>` : '';
+  return wrap(s, 'looks', `${h2(c, s.title)}${s.subtitle ? `<p class="lk-sub"${ed(c, 'subtitle')}>${rich(s.subtitle)}</p>` : ''}<div data-looks><div class="lk-t" role="region" aria-roledescription="carousel" aria-label="${e(stripTags(s.title) || 'اللوكات')}" tabindex="0">${items.map((it, i) => `<figure class="lk-i"${i === 0 ? ' data-on' : ''}>${img(it.image, '', false, it.name)}${it.name || it.pieces ? `<figcaption>${it.name ? `<b>${e(it.name)}</b>` : ''}${it.pieces ? `<small>${e(it.pieces)}</small>` : ''}</figcaption>` : ''}</figure>`).join('')}</div>${dots}</div>`);
+};
+/** Plain text of a rich value, for an attribute (escaped again where it is written). */
+const ENT: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&nbsp;': ' ' };
+const stripTags = (v: string) => v.replace(/<[^>]*>/g, '').replace(/&(amp|lt|gt|quot|#39|nbsp);/g, (m) => ENT[m]).trim();
+
 const RENDER: { [K in Section['type']]: R<K> } = {
   announcement, hero, slider, benefits, gallery, text: textBlock, offers: offersBlock, reviews, faq, comparison,
   timeline, quiz, objections, mechanism, urgency, form, trust, footer, sticky, thankyou, catalog,
-  video, compare, marquee, imagetext, button, spacer, social,
+  video, compare, marquee, imagetext, button, spacer, social, rail, looks,
 };
 
 export function renderSections(sections: Section[], ctx: BlockCtx): string {

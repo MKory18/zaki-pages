@@ -281,7 +281,7 @@ export function Editor({ id, canPublish }: { id: string; canPublish: boolean }) 
               {(insp === 'content' || current.type === 'thankyou' || current.type === 'sticky') ? <>
                 {current.type === 'offers' && <p className="note">الأسعار والكميات تأتي من نظام الطلبات، وتتغير هناك فقط.</p>}
                 {FIELDS[current.type].map((f) => <FieldControl key={f.k} f={f} value={(current as any)[f.k]} images={images} onChange={(v) => patchSection(current.id, (s) => ({ ...s, [f.k]: v }) as Section)} />)}
-              </> : <StylePanel look={current.look} hasButton={['hero', 'form', 'offers', 'urgency', 'quiz'].includes(current.type)} onChange={(look) => patchSection(current.id, (s) => ({ ...s, look }))} />}
+              </> : <StylePanel look={current.look} hasButton={['hero', 'form', 'offers', 'urgency', 'quiz', 'rail'].includes(current.type)} onChange={(look) => patchSection(current.id, (s) => ({ ...s, look }))} />}
             </div>
           </div> : <div className="empty-side"><span className="es-ic"><PencilLine size={22} /></span><b>اختر قسم لتعدّله</b><p>من القائمة، أو اكبس عليه بالمعاينة.</p><p className="hint">النصوص فيك تكتبها مباشرة فوق المعاينة.</p></div>}
         </aside>

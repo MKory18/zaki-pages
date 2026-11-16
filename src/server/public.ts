@@ -95,8 +95,11 @@ export function brandOf(workspaceId: string): RenderBrand {
 
 export function catalogFor(workspaceId: string, exceptId: string) {
   return all(`SELECT id,slug,name,live FROM pages WHERE workspace_id=? AND status='published' AND id<>? ORDER BY published_at DESC LIMIT 60`, workspaceId, exceptId).map((p) => {
-    const hero = (JSON.parse(p.live ?? '{}').sections ?? []).find((s: any) => s.type === 'hero');
-    return { slug: p.slug as string, name: p.name as string, image: (hero?.image as string) ?? '' };
+    const live = JSON.parse(p.live ?? '{}'), secs: any[] = live.sections ?? [];
+    // A clothes page opens on its rail, not a hero: its first photographed piece, or the share picture.
+    const hero = secs.find((s) => s.type === 'hero');
+    const image = hero ? hero.image ?? '' : secs.find((s) => s.type === 'rail')?.items?.find((x: any) => x.image)?.image || live.seo?.image || '';
+    return { slug: p.slug as string, name: p.name as string, image: String(image) };
   });
 }
 

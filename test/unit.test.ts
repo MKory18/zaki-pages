@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { sanitizeRich } from '../src/shared/rich-text.ts';
 import { contentRefusal, contentSchema, ensureSellingCore, landingSectionSchema, newSection, parseSections, SECTION_TYPES } from '../src/shared/sections.ts';
 import { isValidPhone, phoneForMatching } from '../src/shared/phone-rules.ts';
-import { buildContent, STRUCTURES } from '../src/shared/structures.ts';
+import { buildContent, FIRST_SCREEN, STRUCTURES } from '../src/shared/structures.ts';
 import { DESIGNS } from '../src/shared/designs.ts';
 import { slugProblem, normalizeHost } from '../src/shared/slug.ts';
 import { renderFragment, renderPage, type RenderInput } from '../src/server/render/page.ts';
@@ -71,7 +71,7 @@ test('honesty: reviews have no field for an order id or verified badge', () => {
 });
 
 test('honesty: seeds carry no invented numbers', () => {
-  for (const t of SECTION_TYPES) assert.ok(!/\d/.test(JSON.stringify({ ...newSection(t), id: '', look: {} }).replace(/"(angle|overlay|stars|seconds|minutes|limit|columns|v|aiAvatarY)":\d+(\.\d+)?/g, '')), t);
+  for (const t of SECTION_TYPES) assert.ok(!/\d/.test(JSON.stringify({ ...newSection(t), id: '', look: {} }).replace(/"(angle|overlay|stars|seconds|minutes|limit|columns|v|aiAvatarY)":\d+(\.\d+)?/g, '').replace(/"color":"#[0-9a-fA-F]{6}"/g, '')), t);
 });
 
 test('selling core: form and sticky always come back', () => {
@@ -104,10 +104,11 @@ test('slug and host rules', () => {
 });
 
 test('every structure × design builds a valid page that can take an order', () => {
-  assert.equal(STRUCTURES.length, 10);
-  assert.equal(new Set(STRUCTURES.map((s) => s.id)).size, 10);
+  assert.equal(STRUCTURES.length, 11);
+  assert.equal(new Set(STRUCTURES.map((s) => s.id)).size, 11);
   for (const st of STRUCTURES) {
-    assert.equal(st.sequence[0] === 'hero' || st.sequence[1] === 'hero', true, st.id);
+    assert.equal(FIRST_SCREEN.includes(st.sequence[0]) || FIRST_SCREEN.includes(st.sequence[1]), true, st.id);
+    if (st.design) assert.ok(DESIGNS.some((d) => d.id === st.design), `${st.id} suggests an unknown design`);
     for (const t of ['form', 'sticky', 'footer'] as const) assert.ok(st.sequence.includes(t), `${st.id} lacks ${t}`);
     for (const d of DESIGNS) {
       const c = buildContent(st.id, d.id, product);
@@ -127,8 +128,8 @@ test('design ids are unique and accent stays legible as ink', () => {
   }
 });
 
-test('all 28 section types render in public and preview without throwing', () => {
-  assert.equal(SECTION_TYPES.length, 28);
+test('all 30 section types render in public and preview without throwing', () => {
+  assert.equal(SECTION_TYPES.length, 30);
   const c = buildContent('offer-first', DESIGNS[0].id, product);
   c.sections = SECTION_TYPES.map((t) => newSection(t));
   renderPage(input(c)); renderPage(input(c, 'preview'));
@@ -345,4 +346,86 @@ test('the chat window styles travel with the script, not in every page', async (
   const { readFileSync } = await import('node:fs');
   assert.match(readFileSync('src/island/chat.ts', 'utf8'), /zc-css/, 'the chat injects them once when it opens');
   assert.equal((landingSectionSchema.parse({ id: 'f', type: 'form' }) as { aiChat?: boolean }).aiChat, false, 'off unless a page asks for it');
+});
+
+test('clothes rail: three hoodies by colour, hanger and copy by default, a colour must be a colour', () => {
+  const r = newSection('rail');
+  assert.equal(r.kind, 'hoodie'); assert.equal(r.hanger, 'wood'); assert.equal(r.autoplay, false); assert.equal(r.showPrice, true);
+  assert.equal(r.eyebrow, 'تشكيلة جديدة · ستريت وير');
+  assert.equal(r.caption, 'اضغط على القطعة لتلفّها، واضغط مرة ثانية لتشوفها عن قرب');
+  assert.deepEqual(r.items.map((x) => x.name), ['هودي رمادي', 'هودي كحلي', 'هودي أخضر']);
+  assert.ok(r.items.every((x) => /^#[0-9a-f]{6}$/i.test(x.color) && !x.image && !x.tag), 'colours only: no photo, no typed price');
+  assert.equal(landingSectionSchema.safeParse({ id: 'r', type: 'rail', items: [{ name: 'x', color: 'red;background:url(x)' }] }).success, false);
+  assert.equal(landingSectionSchema.safeParse({ id: 'r', type: 'rail', items: [{ name: 'x', image: 'javascript:alert(1)' }] }).success, false);
+  assert.equal(landingSectionSchema.safeParse({ id: 'r', type: 'rail', hanger: 'gold' }).success, false);
+  assert.equal(newSection('looks').title, 'جرّب اللوك');
+});
+
+test('clothes rail: one piece per item, drawn when there is no photo, tagged with the OMS price, with a close-up to order from', () => {
+  const c = buildContent('fashion', 'street-pastel', product);
+  const html = renderPage(input(c));
+  assert.equal((html.match(/<li class="rl-i"/g) ?? []).length, 3);
+  assert.equal((html.match(/<button type="button" class="rl-p" aria-pressed="false"/g) ?? []).length, 3);
+  assert.equal((html.match(/<svg class="gm"/g) ?? []).length, 6, 'front and back drawn for each of three hoodies');
+  assert.match(html, /style="--c:#1f2a44;--i:1"/);
+  assert.equal((html.match(/<span class="rl-tag">22 د\.أ<\/span>/g) ?? []).length, 3, 'the default offer price, from the OMS');
+  assert.match(html, /<h1 class="rl-h">منتج<\/h1>/, 'with no hero the rail carries the h1');
+  assert.match(html, /class="rl-dlg" role="dialog" aria-modal="true"[^>]*hidden/);
+  assert.match(html, /data-rl-order>اطلب هذا اللون</);
+  assert.match(html, /class="rl-cta" href="#lp-form" data-go>تسوّق التشكيلة/);
+  assert.match(html, /<div class="rl-x" hidden><h3>هودي كحلي<\/h3>/);
+  assert.match(html, /id="f-city"/, 'the order form keeps its city list');
+  assert.match(html, /id="f-notes"/, 'and its notes box, where the chosen colour goes');
+  assert.ok(html.includes('.s.rail:not(.hero):not(.fs){opacity:1;transform:none}'), 'the first screen never waits for the reveal');
+
+  // A photo replaces the drawing; its back waits in the hidden box; a seller's own tag wins; price can be hidden.
+  c.sections = c.sections.map((s) => (s.type === 'rail' ? { ...s, showPrice: false, items: [
+    { ...s.items[0], image: 'https://cdn.example.com/front.png', backImage: 'https://cdn.example.com/back.png', tag: 'جديد', details: 'قطن ثقيل، قبعة مبطّنة' },
+    s.items[1],
+  ] } : s));
+  const two = renderPage(input(c));
+  assert.equal((two.match(/<li class="rl-i"/g) ?? []).length, 2);
+  assert.match(two, /<span class="rl-f"><img src="https:\/\/cdn\.example\.com\/front\.png"[^>]*fetchpriority="high"/);
+  assert.match(two, /<div class="rl-bk"><img src="https:\/\/cdn\.example\.com\/back\.png"[^>]*loading="lazy"/);
+  assert.match(two, /<span class="rl-tag">جديد<\/span>/);
+  assert.ok(!two.includes('<span class="rl-tag">22 د.أ</span>'), 'no offer price on the tags when switched off');
+  assert.match(two, /<ul class="rl-ch"><li>قطن ثقيل<\/li><li>قبعة مبطّنة<\/li><\/ul>/);
+  // Empty in public, framed in the editor, no dialog in the editor.
+  const empty = { ...c, sections: [newSection('rail', { items: [] }), ...c.sections.filter((s) => s.type === 'form' || s.type === 'sticky')] };
+  assert.ok(!renderPage(input(empty)).includes('class="s rail"'));
+  assert.match(renderPage(input(empty, 'preview')), /رف الملابس — أضف قطعة/);
+  assert.ok(!renderPage(input(c, 'preview')).includes('class="rl-dlg"'));
+});
+
+test('looks: a snap carousel of the product photos, the first one in focus', () => {
+  const c = buildContent('fashion', 'street-pastel', { ...product, images: ['/a.jpg', '/b.jpg', '/c.jpg'] });
+  const looks = c.sections.find((s) => s.type === 'looks')!;
+  assert.equal(looks.type === 'looks' && looks.items.length, 3);
+  const html = renderPage(input(c));
+  assert.equal((html.match(/<figure class="lk-i"/g) ?? []).length, 3);
+  assert.match(html, /<figure class="lk-i" data-on><img src="\/a\.jpg"/);
+  assert.equal((html.match(/<div class="lk-d">/g) ?? []).length, 1);
+  assert.match(html, /scroll-snap-type:x mandatory/);
+  const none = buildContent('fashion', 'street-pastel', { ...product, images: [] });
+  assert.ok(!renderPage(input(none)).includes('class="s looks"'), 'no photos, no empty carousel for the visitor');
+});
+
+test('the clothes structure: rail first, then looks, offers and the order form, in its own pastel design', () => {
+  const st = STRUCTURES.find((s) => s.id === 'fashion')!;
+  assert.equal(st.name, 'ملابس — رف وأزياء');
+  assert.deepEqual(st.sequence.slice(0, 3), ['rail', 'looks', 'offers']);
+  const c = buildContent('fashion', st.design!, product);
+  assert.ok(contentSchema.safeParse(c).success);
+  assert.equal(c.theme.design, 'street-pastel');
+  assert.equal(c.theme.mood, 'pastel');
+  const rail = c.sections.find((s) => s.type === 'rail')!;
+  assert.equal(rail.type === 'rail' && rail.title, 'منتج');
+  const ben = c.sections.find((s) => s.type === 'benefits')!;
+  assert.deepEqual(ben.type === 'benefits' && ben.items.map((x) => x.title), ['القماش', 'القصّة والمقاس', 'الدفع عند الاستلام']);
+  assert.ok(ben.type === 'benefits' && ben.items.every((x) => !x.text), 'headings only: the seller writes the claims');
+  const d = DESIGNS.find((x) => x.id === 'street-pastel')!;
+  assert.equal(d.name, 'نسيم'); assert.equal(d.category, 'أزياء'); assert.equal(d.theme.font, 'readex'); assert.equal(d.theme.corners, 'round');
+  const vars = renderFragment(input(c)).vars;
+  assert.match(vars, /--bg:#f5f3fb/);
+  assert.match(vars, /--rb:999px/);
 });

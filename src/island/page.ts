@@ -1,6 +1,7 @@
 // The only JavaScript a shopper downloads. Displays numbers the server returns; computes none.
 import { createEngine, type Px } from './tracking.ts';
 import { mountChat, rememberChat, storedChat, type ChatHandle } from './chat.ts';
+import { mountLooks, mountRails } from './rail.ts';
 
 interface Cfg {
   id: string; slug: string; v: string;
@@ -166,7 +167,7 @@ const sticky = $('#lp-sticky');
 if (sticky && form && 'IntersectionObserver' in window) {
   // Hidden while its twin is on screen: the hero's own button at the top, the form further down.
   const seen = new Set<Element>();
-  const heroBuy = $('.hero .buy');
+  const heroBuy = $('.hero .buy') ?? $('.rail .rl-cta');
   const update = () => (seen.size ? sticky.setAttribute('data-away', '') : sticky.removeAttribute('data-away'));
   const io = new IntersectionObserver((list) => { for (const x of list) x.isIntersecting ? seen.add(x.target) : seen.delete(x.target); update(); }, { threshold: 0.01 });
   io.observe(form);
@@ -424,6 +425,21 @@ $$('[role=timer]').forEach((el) => {
   };
   const t = setInterval(tick, 1000); tick();
 });
+
+// ── clothes rail and looks ──
+// «اطلب هذا اللون»: the colour rides in the order's notes, where the team and the confirming assistant both read it.
+mountRails((colour) => {
+  const ta = $<HTMLTextAreaElement>('#f-notes');
+  if (ta && colour) {
+    const box = ta.closest<HTMLElement>('[data-notes]');
+    if (box?.hidden) { box.hidden = false; $('[data-more]')?.remove(); }
+    const line = `اللون: ${colour}`;
+    ta.value = (/^اللون: .*$/m.test(ta.value) ? ta.value.replace(/^اللون: .*$/m, line) : ta.value ? `${line}\n${ta.value}` : line).slice(0, 500);
+  }
+  atc();
+  if (c.st) void startIntake(''); else goForm();
+});
+mountLooks();
 
 // ── consent, only where the workspace requires it ──
 if (c.cc && !consentOk()) {

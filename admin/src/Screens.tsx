@@ -61,7 +61,7 @@ function Wizard({ onClose, productId: preset = '' }: { onClose: () => void; prod
           })}</div>}
         </>}
       </>}
-      {step === 1 && <div className="struct-grid">{STRUCTURES.map((s) => <button type="button" key={s.id} className={`struct ${structure === s.id ? 'on' : ''}`} onClick={() => setStructure(s.id)}><b>{s.name}</b><small>{s.forWhom}</small></button>)}</div>}
+      {step === 1 && <div className="struct-grid">{STRUCTURES.map((s) => <button type="button" key={s.id} className={`struct ${structure === s.id ? 'on' : ''}`} onClick={() => { setStructure(s.id); if (s.design) { setDesign(s.design); setCat(''); } }}><b>{s.name}</b><small>{s.forWhom}</small></button>)}</div>}
       {step === 2 && <>
         <Field label="اسم الصفحة"><input value={name} maxLength={80} onChange={(e) => setName(e.target.value)} /></Field>
         <div className="chips"><button type="button" className={!cat ? 'on' : ''} onClick={() => setCat('')}>الكل</button>{cats.map((c) => <button type="button" key={c} className={cat === c ? 'on' : ''} onClick={() => setCat(c)}>{c}</button>)}</div>

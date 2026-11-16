@@ -11,6 +11,7 @@ const MOODS: Record<Theme['mood'], Mood> = {
   bold:   { bg: '#ffffff', surface: '#ffffff', text: '#0a0a0a', muted: '#475467', line: '#0a0a0a' },
   blush:  { bg: '#fdf3f6', surface: '#ffffff', text: '#2a1520', muted: '#80626f', line: '#f4dde5' },
   clinic: { bg: '#f2f8fc', surface: '#ffffff', text: '#0f2233', muted: '#5b7083', line: '#dbe8f1' },
+  pastel: { bg: '#f5f3fb', surface: '#ffffff', text: '#16142a', muted: '#68657e', line: '#e5e1f2' },
 };
 
 const HEX6 = /^#[0-9a-fA-F]{6}$/;

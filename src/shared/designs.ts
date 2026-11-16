@@ -39,6 +39,8 @@ export const DESIGNS: Design[] = [
   d('editorial-ink', 'حبر', 'أزياء', 'editorial', 'clean', '#111827', 'readex', 'sharp', 'editorial'),
   d('editorial-clay', 'طين', 'أزياء', 'editorial', 'warm', '#9a3412', 'mada', 'sharp', 'editorial', 'messiri'),
   d('fashion-edit', 'موضة', 'أزياء', 'editorial', 'clean', '#18181b', 'mada', 'sharp', 'editorial', 'changa', { buttonStyle: 'outline', headingScale: 'xl', shadow: 'none' }),
+  // Lavender into mint, one grotesk face, pill buttons and soft shadows: made for the clothes rail.
+  d('street-pastel', 'نسيم', 'أزياء', 'clean', 'pastel', '#5b4bd6', 'readex', 'round', 'productFirst', '', { shadow: 'soft', headingScale: 'l' }),
   d('editorial-sage', 'مريمية', 'البيت والمطبخ', 'editorial', 'mint', '#3f6212', 'mada', 'sharp', 'splitProof', 'messiri'),
   d('kitchen-warm', 'مطبخ دافئ', 'البيت والمطبخ', 'organic', 'warm', '#c2410c', 'lemonada', 'round', 'productFirst', '', { pattern: 'waves', buttonStyle: 'raised' }),
   d('pop-candy', 'حلوى', 'أطفال', 'pop', 'blush', '#ec4899', 'lemonada', 'round', 'productFirst'),
