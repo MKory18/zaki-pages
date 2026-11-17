@@ -1,7 +1,7 @@
 import './zod-config.ts';
 import { StrictMode, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BarChart3, Bell, Bot, Package, ShoppingBag, Moon, Sun, Wand2, Code2, Files, Globe, Image as ImageIcon, LayoutDashboard, LogOut, Palette, PhoneMissed, Radar, ReceiptText, Settings as Cog, Sparkles, UserRound, Users } from 'lucide-react';
+import { BarChart3, Bell, Bot, Package, ShoppingBag, Moon, Sun, Wand2, Code2, Files, Globe, Image as ImageIcon, LayoutDashboard, LogOut, Palette, PhoneMissed, Plug, Radar, ReceiptText, Settings as Cog, Sparkles, UserRound, Users } from 'lucide-react';
 import { api, fmt, navigate } from './api.ts';
 import { Editor } from './Editor.tsx';
 import { Domains, Pages, Pixels, Settings } from './Screens.tsx';
@@ -16,6 +16,7 @@ import { TopPages } from './TopPages.tsx';
 import { Assistant } from './Assistant.tsx';
 import { Products } from './Products.tsx';
 import { Store } from './Store.tsx';
+import { Apps } from './Apps.tsx';
 import './styles.css';
 import logo from './brand/logo.webp';
 
@@ -53,6 +54,7 @@ const NAV: [string, string, typeof Files, Badge, boolean][] = [
   ['/domains', 'النطاقات', Globe, '', false],
   ['/code', 'الكود المخصص', Code2, '', true],
   ['/team', 'الفريق', Users, '', true],
+  ['/apps', 'التطبيقات المربوطة', Plug, '', true],
   ['/settings', 'الإعدادات', Cog, '', false],
   ['/account', 'حسابي والمظهر', Palette, '', false],
 ];
@@ -66,7 +68,11 @@ function App() {
   const [look, setLook] = useState<Look>(() => { try { return normalizeLook(JSON.parse(localStorage.getItem('zp_look') ?? 'null')); } catch { return normalizeLook(null); } });
   const loadHome = useCallback(() => api('/home').then(setHome).catch(() => {}), []);
   // The account's look wins over what this browser remembered.
-  const signedIn = (u: any) => { setUser(u); if (u?.prefs && Object.keys(u.prefs).length) { const l = normalizeLook(u.prefs); applyLook(l); setLook(l); } };
+  const signedIn = (u: any) => {
+    // Sent here by «اربط ← اسمح» to sign in first: back to that consent screen, and nowhere else.
+    const next = new URLSearchParams(location.search).get('next') ?? '';
+    if (u && /^\/oauth\/authorize\?[^\\]*$/.test(next)) { location.assign(next); return; }
+    setUser(u); if (u?.prefs && Object.keys(u.prefs).length) { const l = normalizeLook(u.prefs); applyLook(l); setLook(l); } };
   useEffect(() => { api('/me').then(signedIn).catch(() => setUser(null)); const f = () => setRoute(path()); addEventListener('popstate', f); return () => removeEventListener('popstate', f); }, []);
   useEffect(() => { if (!user) return; loadHome(); const t = setInterval(loadHome, 60_000); return () => clearInterval(t); }, [user, loadHome]);
   if (user === undefined) return <div className="center-msg"><div className="spinner" /></div>;
@@ -105,7 +111,7 @@ function App() {
         })}
         <div className="promo"><Sparkles size={18} /><b>نظام تصميم جديد</b><p>24 خط عربي، و38 تصميم، وصفحات خفيفة حتى على النت الضعيف.</p><button type="button" onClick={() => navigate('/pages')}>جرّبه بصفحة</button></div>
       </nav>
-      <main className="content">{route === '/' ? <Home data={home} reload={loadHome} /> : route === '/pages' ? <Pages /> : route === '/products' ? <Products canEdit={user.role === 'owner' || user.role === 'publisher'} /> : route === '/orders' ? <Orders /> : route === '/store' ? <Store canEdit={user.role === 'owner' || user.role === 'publisher'} /> : route === '/assistant' ? <Assistant canEdit={user.role === 'owner' || user.role === 'publisher'} /> : route === '/leads' ? <Leads /> : route === '/media' ? <MediaLibrary /> : route === '/code' ? <CustomCode /> : route === '/analytics' ? <Analytics /> : route === '/pixels' ? <Pixels /> : route === '/domains' ? <Domains /> : route === '/settings' ? <Settings owner={user.role === 'owner'} /> : route === '/generate' ? <ComingSoon /> : route === '/team' && user.role === 'owner' ? <Team me={user} /> : route === '/account' ? <Account me={user} look={look} onMe={(m) => setUser({ ...user, ...m })} onLook={setLook} /> : <Home data={home} reload={loadHome} />}</main>
+      <main className="content">{route === '/' ? <Home data={home} reload={loadHome} /> : route === '/pages' ? <Pages /> : route === '/products' ? <Products canEdit={user.role === 'owner' || user.role === 'publisher'} /> : route === '/orders' ? <Orders /> : route === '/store' ? <Store canEdit={user.role === 'owner' || user.role === 'publisher'} /> : route === '/assistant' ? <Assistant canEdit={user.role === 'owner' || user.role === 'publisher'} /> : route === '/leads' ? <Leads /> : route === '/media' ? <MediaLibrary /> : route === '/code' ? <CustomCode /> : route === '/analytics' ? <Analytics /> : route === '/pixels' ? <Pixels /> : route === '/domains' ? <Domains /> : route === '/settings' ? <Settings owner={user.role === 'owner'} /> : route === '/generate' ? <ComingSoon /> : route === '/team' && user.role === 'owner' ? <Team me={user} /> : route === '/apps' && user.role === 'owner' ? <Apps /> : route === '/account' ? <Account me={user} look={look} onMe={(m) => setUser({ ...user, ...m })} onLook={setLook} /> : <Home data={home} reload={loadHome} />}</main>
     </div>
     {drawer && <Notifications onClose={() => setDrawer(false)} onRead={loadHome} />}
   </div>;

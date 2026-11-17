@@ -1,0 +1,316 @@
+{
+  "contract": "zakipages-api",
+  "version": "v1",
+  "status": "IMPLEMENTED on branch feat/api-v1-readonly (src/server/oauth.ts, src/server/api-v1.ts, src/server/admin-apps.ts; tests in test/api-v1.test.ts).",
+  "system": {
+    "name": "Zaki Pages",
+    "url": "https://pages.zakiai.io",
+    "role": "Resource server AND authorization server for its own data. Read-only."
+  },
+  "consumers": ["other Zaki systems (the media buyer first); any system the owner registers in «التطبيقات المربوطة»"],
+  "direction": "PULL: the consumer calls Pages. Pages never calls the consumer, except the browser redirect back to the registered redirect_uri during «اربط ← اسمح».",
+  "base_url": "https://pages.zakiai.io/api/v1",
+  "host_rule": "OAuth and /api/v1 answer on the deployment's own host only (PUBLIC_BASE_URL). A customer's custom page domain answers 404.",
+
+  "never": [
+    "customer name (full_name)",
+    "phone or alternative phone, in any form (raw, normalised, hashed)",
+    "address, city, notes",
+    "IP address, user agent, device fingerprint, visitor id",
+    "the encrypted order payload, the hashed matching data sent to ad platforms (match), the OMS receipt",
+    "any abandoned-cart row: leads are counts only",
+    "tokens in URLs, logs or the audit log (only the authorization code appears once, in the redirect back to the app)"
+  ],
+
+  "auth": {
+    "model": "OAuth 2.1 authorization code grant with PKCE (S256 only). Public clients: no client secret; the code_verifier proves the caller.",
+    "ui_name": "«اربط ← اسمح»",
+    "discovery": "GET /.well-known/oauth-authorization-server (RFC 8414); GET /.well-known/oauth-protected-resource (RFC 9728)",
+    "client_registration": {
+      "where": "admin «التطبيقات المربوطة» (owner only). No dynamic registration.",
+      "fields": { "name": "1-60 chars", "redirect_uris": "1-5; https only, except http on localhost / 127.0.0.1 / [::1] for development; no fragment, no user:pass; compared as exact strings" },
+      "client_id": "zpc_ + 24 base64url chars. Public, not a secret.",
+      "limit": "20 apps per workspace"
+    },
+    "flow": [
+      "1. App makes code_verifier (43-128 chars of A-Z a-z 0-9 - . _ ~) and code_challenge = BASE64URL(SHA256(code_verifier)).",
+      "2. Browser → GET /oauth/authorize?response_type=code&client_id=…&redirect_uri=…&scope=…&state=…&code_challenge=…&code_challenge_method=S256",
+      "3. Not signed in → 302 to /admin/?next=<the authorize URL>; after login the admin returns to it.",
+      "4. Only an OWNER of the workspace that registered the app sees the consent screen «<app> بدو يقرا: …» with «اسمح» / «رفض». Others get a refusal page.",
+      "5. «اسمح» (form POST, CSRF token bound to the session and to every request parameter) → 302 redirect_uri?code=…&state=…&iss=https://pages.zakiai.io",
+      "   «رفض» → 302 redirect_uri?error=access_denied&state=…&iss=…",
+      "6. App → POST /oauth/token (form) grant_type=authorization_code, code, redirect_uri, client_id, code_verifier → access + refresh token.",
+      "7. App → GET /api/v1/… with Authorization: Bearer <access_token>.",
+      "8. Before the access token's hour is up: POST /oauth/token grant_type=refresh_token, refresh_token, client_id [, scope narrower]. The answer carries a NEW refresh token; the old one is dead."
+    ],
+    "authorize_errors": {
+      "shown_on_screen_never_redirected": ["unknown client_id (or one from another workspace)", "redirect_uri not registered for the client"],
+      "redirected_to_app": {
+        "invalid_request": "code_challenge_method is not S256, code_challenge is not 43 base64url chars, state over 500 chars",
+        "unsupported_response_type": "response_type is not code",
+        "invalid_scope": "scope empty or not among the three below",
+        "access_denied": "the owner pressed «رفض»"
+      }
+    },
+    "code": { "lifetime_seconds": 90, "single_use": true, "bound_to": ["client_id", "redirect_uri", "code_challenge", "user", "workspace", "scopes"], "on_failure": "a failed exchange (wrong verifier / redirect_uri / client) spends the code", "on_reuse": "refused, and every token the code already produced is revoked" },
+    "access_token": { "format": "zpa_ + 43 base64url chars (32 random bytes), opaque", "lifetime_seconds": 3600, "stored_as": "SHA-256 only", "sent_as": "Authorization: Bearer only. ?access_token= is refused (400)." },
+    "refresh_token": { "format": "zpr_ + 43 base64url chars (32 random bytes), opaque", "lifetime_days": 90, "rotation": "every refresh returns a new refresh token (90 days from then); the old one becomes single-use-spent", "reuse_detection": "presenting a spent refresh token revokes the whole authorization (every access and refresh token of it). Two concurrent refreshes with one token therefore end the connection: refresh from one place.", "bound_to": "client_id (another client's refresh token is invalid_grant)" },
+    "token_endpoint": {
+      "path": "POST /oauth/token",
+      "content_type": "application/x-www-form-urlencoded (each parameter once; max 8 KB)",
+      "response_headers": { "Cache-Control": "no-store", "Pragma": "no-cache" },
+      "success_schema": {
+        "type": "object", "required": ["access_token", "token_type", "expires_in", "refresh_token", "scope"], "additionalProperties": false,
+        "properties": { "access_token": { "type": "string", "pattern": "^zpa_[A-Za-z0-9_-]{43}$" }, "token_type": { "const": "Bearer" }, "expires_in": { "const": 3600 }, "refresh_token": { "type": "string", "pattern": "^zpr_[A-Za-z0-9_-]{43}$" }, "scope": { "type": "string", "description": "space-separated granted scopes" } }
+      },
+      "errors": {
+        "envelope": "RFC 6749 §5.2: { \"error\": <code>, \"error_description\": <English> }",
+        "invalid_request (400)": "not form-encoded, a parameter repeated, a required one missing, malformed code_verifier",
+        "invalid_client (401)": "client_id unknown or the app was deleted",
+        "invalid_grant (400)": "code unknown/expired/used/for another client/redirect_uri mismatch/PKCE failed; refresh token unknown/expired/revoked/spent; the approving owner is no longer an owner",
+        "invalid_scope (400)": "a refresh asked for a scope the authorization does not have",
+        "unsupported_grant_type (400)": "anything but authorization_code or refresh_token",
+        "slow_down (429)": "rate limit; Retry-After header"
+      }
+    },
+    "revocation_endpoint": {
+      "path": "POST /oauth/revoke (RFC 7009)",
+      "content_type": "application/x-www-form-urlencoded",
+      "params": { "token": "required", "token_type_hint": "optional, ignored", "client_id": "required" },
+      "behaviour": "200 with an empty body whether or not the token existed. An access token is revoked alone; a refresh token revokes its whole authorization. A token of another client is left alone (still 200). Unknown client_id → 401 invalid_client."
+    },
+    "admin_revoke": "«إلغاء الربط» (owner only) revokes every authorization of that app in the workspace at once; the next call answers 401 TOKEN_INVALID. «احذف» also deletes the registration: its client_id stops working everywhere.",
+    "grant_validity": "A token works only while: it is unexpired and unrevoked, its authorization is unrevoked, the app is not deleted, and the owner who pressed «اسمح» is still an owner of that workspace.",
+    "audit": "audit_log actions: oauth.client.create, oauth.client.delete, oauth.grant (اسمح), oauth.deny (رفض), oauth.revoke (detail.reason: admin | client | refresh_reuse | code_reuse). Never a token.",
+    "scopes": {
+      "orders.read": "GET /api/v1/orders",
+      "analytics.read": "GET /api/v1/analytics/daily",
+      "leads.read": "GET /api/v1/leads/count"
+    },
+    "workspace": "Every token is bound to the workspace of the owner who approved it; every endpoint reads that workspace only."
+  },
+
+  "rate_limits": {
+    "api": "300 requests per minute per authorization (429 RATE_LIMITED, Retry-After)",
+    "token_endpoint": "60 per minute per IP and 120 per minute per client_id (429 slow_down)",
+    "revoke_endpoint": "60 per minute per IP"
+  },
+
+  "common_headers": {
+    "request": { "Authorization": "Bearer <access_token> (required)", "X-Request-Id": "optional; [A-Za-z0-9._:-], up to 80 chars, echoed back" },
+    "response": { "X-Request-Id": "the caller's, or zp_<uuid>", "Cache-Control": "no-store" }
+  },
+
+  "error_envelope": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "Same shape as the OMS /api/v1 door. message is English for a developer's log; details names a field, never a value.",
+    "type": "object",
+    "required": ["error", "request_id"],
+    "additionalProperties": false,
+    "properties": {
+      "error": {
+        "type": "object", "required": ["code", "message", "details"], "additionalProperties": false,
+        "properties": {
+          "code": { "enum": ["TOKEN_MISSING", "TOKEN_INVALID", "SCOPE_MISSING", "RATE_LIMITED", "VALIDATION_FAILED", "NOT_FOUND", "INTERNAL"] },
+          "message": { "type": "string" },
+          "details": { "type": ["object", "null"] }
+        }
+      },
+      "request_id": { "type": "string" }
+    }
+  },
+  "error_codes": {
+    "TOKEN_MISSING": "401 — no Authorization: Bearer header. WWW-Authenticate: Bearer realm=\"zaki-pages\"",
+    "TOKEN_INVALID": "401 — unknown, expired or revoked access token. WWW-Authenticate: Bearer …, error=\"invalid_token\"",
+    "SCOPE_MISSING": "403 — details.required names the scope. WWW-Authenticate: Bearer …, error=\"insufficient_scope\", scope=\"…\"",
+    "RATE_LIMITED": "429 — details.retry_after seconds; Retry-After header",
+    "VALIDATION_FAILED": "400 — details.field names the parameter (also when access_token is put in the URL)",
+    "NOT_FOUND": "404 — unknown endpoint, or a page_id not in this workspace",
+    "INTERNAL": "500 — nothing internal is echoed"
+  },
+
+  "endpoints": [
+    {
+      "id": "orders.list",
+      "method": "GET",
+      "path": "/api/v1/orders",
+      "scope": "orders.read",
+      "summary": "Every order placed through Pages for the workspace, oldest first, with the ad it came from. Includes orders Pages is still delivering to the OMS and orders Pages held (test phone / duplicate).",
+      "query": {
+        "since": { "type": "string", "format": "ISO 8601 date or date-time (2026-11-01 or 2026-11-01T00:00:00Z)", "required": false, "meaning": "created_at >= since. Omitted: from the first order." },
+        "cursor": { "type": "string", "required": false, "meaning": "next_cursor of the previous page, opaque; keep the same since" },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 100 }
+      },
+      "order": "created_at ascending, then id",
+      "status_freshness": "Each order's status is its state when read. There is no updated_at: to follow confirmations/deliveries, re-read a recent since window (for example the last 14 days) on a schedule.",
+      "response_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "required": ["data", "has_more", "next_cursor", "request_id"],
+        "additionalProperties": false,
+        "properties": {
+          "data": { "type": "array", "items": { "$ref": "#/definitions/order" } },
+          "has_more": { "type": "boolean" },
+          "next_cursor": { "type": ["string", "null"] },
+          "request_id": { "type": "string" }
+        },
+        "definitions": {
+          "order": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "kind", "order_number", "page", "created_at", "status", "pages_status", "oms_state", "hold_reason", "value", "currency", "variant", "attribution", "event_id"],
+            "properties": {
+              "id": { "type": "string", "description": "Pages' own id (uuid). A held order that is later released becomes a new order with a new id." },
+              "kind": { "enum": ["order", "held"] },
+              "order_number": { "type": ["string", "null"], "description": "The OMS order number once the OMS holds the order; null before (sending/queued/failed/rejected) and for held." },
+              "page": {
+                "type": "object", "additionalProperties": false, "required": ["id", "slug", "name"],
+                "properties": { "id": { "type": "string" }, "slug": { "type": ["string", "null"] }, "name": { "type": ["string", "null"] } },
+                "description": "slug and name are null if the page was deleted since."
+              },
+              "created_at": { "type": "string", "format": "date-time" },
+              "status": {
+                "enum": ["held", "sending", "queued", "failed", "rejected", "placed", "confirmed", "shipped", "delivered", "cancelled", "returned"],
+                "description": "One word. held: Pages kept it (test phone or duplicate within the window) and did not send it. sending: being sent now. queued: OMS unreachable, retrying. failed: retries exhausted. rejected: the OMS refused it. placed: in the OMS, no later news. confirmed/shipped/delivered/cancelled/returned: the OMS's last event."
+              },
+              "pages_status": { "enum": ["held", "sending", "sent", "queued", "dead", "rejected"], "description": "Pages' own delivery state, raw." },
+              "oms_state": { "type": ["string", "null"], "enum": ["new", "confirmed", "shipped", "delivered", "cancelled", "returned", null], "description": "The last OMS event Pages received; null for held." },
+              "hold_reason": { "type": ["string", "null"], "enum": ["test", "duplicate", null] },
+              "value": { "type": ["number", "null"], "description": "Goods total as the OMS stored it (delivery fee excluded), including an accepted upsell. null until the OMS holds the order." },
+              "currency": { "type": ["string", "null"] },
+              "variant": { "enum": ["a", "b"], "description": "A/B variant of the page the visitor saw." },
+              "attribution": {
+                "type": "object",
+                "description": "Exactly the attribution object sent to the OMS with the order (src/shared/attribution.ts omsAttribution; contracts/pages-mediabuyer.v1.json). String values only; {} when the visit carried no tags.",
+                "additionalProperties": false,
+                "properties": {
+                  "method": { "const": "url_tags" },
+                  "ad_id": { "type": "string", "pattern": "^\\d{6,25}$" },
+                  "adset_id": { "type": "string", "pattern": "^\\d{6,25}$" },
+                  "campaign_id": { "type": "string", "pattern": "^\\d{6,25}$" },
+                  "ad_name": { "type": "string", "maxLength": 120 },
+                  "utm_source": { "type": "string", "maxLength": 40 },
+                  "utm_medium": { "type": "string", "maxLength": 60 },
+                  "fbclid": { "type": "string", "maxLength": 200 },
+                  "fbc": { "type": "string", "maxLength": 200 },
+                  "fbp": { "type": "string", "maxLength": 200 },
+                  "landing_url": { "type": "string", "maxLength": 300, "description": "origin + path, never a query string" },
+                  "utm_campaign": { "type": "string", "maxLength": 100 },
+                  "utm_term": { "type": "string", "maxLength": 100 },
+                  "utm_content": { "type": "string", "maxLength": 100 },
+                  "gclid": { "type": "string" }, "ttclid": { "type": "string" }, "sccid": { "type": "string" }, "ttp": { "type": "string" }, "scid": { "type": "string" }, "ga": { "type": "string" },
+                  "c": { "type": "string", "maxLength": 100 },
+                  "landing_ref": { "type": "string", "maxLength": 200 }
+                }
+              },
+              "event_id": { "type": ["string", "null"], "description": "The Purchase event id the browser pixel and every server conversion used (ev-<uuid>); <order_number>:Purchase for orders older than event ids; null for held." }
+            }
+          }
+        }
+      },
+      "example": {
+        "data": [{
+          "id": "6f1c…", "kind": "order", "order_number": "ZK-10233", "page": { "id": "9a2e…", "slug": "honey-offer", "name": "عسل" },
+          "created_at": "2026-11-17T09:12:44.120Z", "status": "confirmed", "pages_status": "sent", "oms_state": "confirmed", "hold_reason": null,
+          "value": 22, "currency": "JOD", "variant": "a",
+          "attribution": { "ad_id": "120200000000001", "campaign_id": "120200000000003", "method": "url_tags", "utm_source": "facebook", "fbclid": "IwAR…", "fbc": "fb.1.1763370000000.IwAR…", "landing_url": "https://pages.zakiai.io/lp/honey-offer", "utm_content": "120200000000001", "utm_campaign": "120200000000003" },
+          "event_id": "ev-0b7d…"
+        }],
+        "has_more": true, "next_cursor": "MTc2MzM3MDc2NDEyMC42ZjFj…", "request_id": "zp_…"
+      }
+    },
+    {
+      "id": "analytics.daily",
+      "method": "GET",
+      "path": "/api/v1/analytics/daily",
+      "scope": "analytics.read",
+      "summary": "Per UTC day per page (A/B variants summed): visits, unique visitors, form starts, orders, value, OMS outcomes, conversion.",
+      "query": {
+        "from": { "type": "string", "format": "YYYY-MM-DD (UTC)", "default": "to minus 29 days" },
+        "to": { "type": "string", "format": "YYYY-MM-DD (UTC)", "default": "today" },
+        "page_id": { "type": "string", "required": false, "meaning": "one page; 404 NOT_FOUND if not in this workspace" }
+      },
+      "limits": "to >= from; at most 366 days per call. Days and pages with no activity are omitted.",
+      "response_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "required": ["from", "to", "currency", "data", "totals", "request_id"],
+        "additionalProperties": false,
+        "properties": {
+          "from": { "type": "string" }, "to": { "type": "string" },
+          "currency": { "type": ["string", "null"], "description": "the workspace's most recent order currency" },
+          "data": { "type": "array", "items": { "$ref": "#/definitions/day" } },
+          "totals": { "$ref": "#/definitions/metrics" },
+          "request_id": { "type": "string" }
+        },
+        "definitions": {
+          "metrics": {
+            "type": "object",
+            "properties": {
+              "views": { "type": "integer", "description": "page views counted by the page's own script (bots excluded)" },
+              "unique_visitors": { "type": "integer", "description": "first view of a visitor on that page that day" },
+              "views_server": { "type": "integer", "description": "page loads seen by the server (includes visitors whose browser blocks scripts)" },
+              "form_starts": { "type": "integer", "description": "InitiateCheckout: the visitor started filling the order form" },
+              "orders": { "type": "integer", "description": "orders the OMS accepted (held and failed orders not counted)" },
+              "revenue": { "type": "number", "description": "goods value of those orders" },
+              "confirmed": { "type": "integer" }, "delivered": { "type": "integer" }, "cancelled": { "type": "integer" }, "returned": { "type": "integer" },
+              "conversion_rate": { "type": ["number", "null"], "description": "orders / unique_visitors, 4 decimals; null when no visitors" }
+            }
+          },
+          "day": {
+            "allOf": [{ "$ref": "#/definitions/metrics" }],
+            "type": "object",
+            "required": ["day", "page", "views", "unique_visitors", "views_server", "form_starts", "orders", "revenue", "confirmed", "delivered", "cancelled", "returned", "conversion_rate"],
+            "properties": { "day": { "type": "string", "format": "date" }, "page": { "type": "object", "required": ["id", "slug", "name"] } }
+          }
+        }
+      },
+      "notes": "OMS outcomes (confirmed…returned) are counted on the day the order was placed, not the day the event arrived."
+    },
+    {
+      "id": "leads.count",
+      "method": "GET",
+      "path": "/api/v1/leads/count",
+      "scope": "leads.read",
+      "summary": "Abandoned carts (a visitor typed a phone and did not order): numbers only.",
+      "query": {
+        "since": { "type": "string", "format": "ISO 8601 date or date-time", "required": false, "meaning": "carts first seen at or after since" },
+        "page_id": { "type": "string", "required": false }
+      },
+      "response_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "required": ["since", "total", "by_status", "synced_to_oms", "pending_sync", "sync_failing", "recovered", "request_id"],
+        "additionalProperties": false,
+        "properties": {
+          "since": { "type": ["string", "null"] },
+          "total": { "type": "integer" },
+          "by_status": { "type": "object", "additionalProperties": false, "required": ["new", "contacted", "closed"], "properties": { "new": { "type": "integer" }, "contacted": { "type": "integer" }, "closed": { "type": "integer" } } },
+          "synced_to_oms": { "type": "integer", "description": "handed to the OMS's abandoned carts at least once" },
+          "pending_sync": { "type": "integer", "description": "new carts whose latest version the OMS does not have yet (waiting the quiet period, or retrying)" },
+          "sync_failing": { "type": "integer", "description": "the last attempt to hand the latest version to the OMS failed" },
+          "recovered": { "type": "integer", "description": "the visitor ordered after the cart reached the OMS" },
+          "request_id": { "type": "string" }
+        }
+      },
+      "notes": "A cart that becomes an order before it reaches the OMS is deleted, so it is not counted."
+    }
+  ],
+
+  "admin_ui": {
+    "screen": "«التطبيقات المربوطة» (/admin/apps), owner only, in the sidebar",
+    "shows": "each app: name, client_id, scopes it may read, connected at, last used (to the minute), «إلغاء الربط», «احذف»; a form to register an app; the discovery URL",
+    "admin_api": ["GET /admin-api/apps", "POST /admin-api/apps {name, redirectUris[]}", "POST /admin-api/apps/:id/revoke", "DELETE /admin-api/apps/:id"]
+  },
+
+  "security": [
+    "PKCE S256 only; plain is refused",
+    "exact-string redirect_uri match, compared in constant time; https only except loopback",
+    "code, access and refresh tokens are ≥32 random bytes; only their SHA-256 is stored",
+    "constant-time comparison of PKCE challenge, redirect_uri, client binding and CSRF token",
+    "consent screen: X-Frame-Options DENY, CSP frame-ancestors 'none', no script, form-action limited to self + the app's origin, Cache-Control no-store, Referrer-Policy no-referrer",
+    "consent POST: session cookie (SameSite=Lax) + HMAC CSRF token bound to the session and to every parameter, 10 minute life; a foreign Origin is refused",
+    "iss parameter on every authorization response (RFC 9207)",
+    "no CORS: the API is for servers"
+  ]
+}

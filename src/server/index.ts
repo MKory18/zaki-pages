@@ -16,6 +16,9 @@ import './chat-routes.ts';
 import './admin-assistant.ts';
 import './admin-products.ts';
 import './admin-store.ts';
+import './admin-apps.ts';
+import { oauthApp } from './oauth.ts';
+import { apiV1 } from './api-v1.ts';
 import { startJobs } from './services.ts';
 
 function bootstrap() {
@@ -58,6 +61,9 @@ app.get('/admin/*', (c) => {
   return c.html(readFileSync('dist/admin/index.html', 'utf8'));
 });
 
+// Read-only API for other Zaki systems, and the OAuth that hands out its tokens: before the public pages.
+app.route('/api/v1', apiV1);
+app.route('/', oauthApp);
 app.route('/', publicApp);
 app.get('/', (c) => c.redirect('/admin/'));
 
