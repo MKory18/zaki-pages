@@ -5,6 +5,7 @@ import { all, run, type Row } from './db.ts';
 import { decrypt } from './secrets.ts';
 import { config } from './config.ts';
 import { oms, OmsDown, OmsRejected } from './oms.ts';
+import { omsAttribution, type OmsAttribution } from '../shared/attribution.ts';
 
 export const quietMs = () => Number(process.env.ZP_LEAD_QUIET_MS ?? 15 * 60_000);
 const backoff = (n: number) => Math.min(6 * 3600_000, 60_000 * 2 ** Math.min(n, 12));
@@ -39,8 +40,12 @@ export async function drainCarts(limit = 25): Promise<number> {
     const product = l.product_id ? await oms.product(l.product_id).catch(() => null) : null;
     let name = '', phone = '';
     try { name = decrypt(l.name_enc); phone = decrypt(l.phone_enc); } catch { continue; }
+    // The same optional object an order carries (contract «pages.abandoned-cart-with-attribution»), cleaned again on the way out.
+    let attribution: OmsAttribution = {};
+    try { attribution = omsAttribution(JSON.parse(l.attribution ?? '{}')); } catch { /* a cart with no ad */ }
     try {
       await oms.putCart({
+        ...(Object.keys(attribution).length ? { attribution } : {}),
         externalId: l.id, landingPageId: l.page_id, landingPageName: l.page_name, landingPageUrl: `${config.publicBase}/lp/${l.slug}`,
         productId: l.product_id ?? null, productName: product?.name ?? '', customerName: name, phone, city: l.city ?? '',
         country: product?.country ?? '', firstSeenAt: new Date(l.created_at).toISOString(), lastSeenAt: new Date(l.updated_at).toISOString(),

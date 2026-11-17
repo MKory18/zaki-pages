@@ -18,6 +18,7 @@ import type { PageContent } from '../shared/sections.ts';
 import { escapeHtml } from '../shared/rich-text.ts';
 import { chatEnabled, openChat } from './chat.ts';
 import { cartBecameOrder } from './carts.ts';
+import { omsAttribution } from '../shared/attribution.ts';
 
 export const manifest: Record<string, string> = existsSync('dist/public/manifest.json') ? JSON.parse(readFileSync('dist/public/manifest.json', 'utf8')) : { lp: 'missing.js', preview: 'missing.js' };
 
@@ -120,7 +121,7 @@ function chooseVariant(c: Context, page: Row): { variant: 'a' | 'b'; content: Pa
 export async function buildPublicHtml(page: Row, content: PageContent, canonical = `${config.publicBase}/lp/${page.slug}`, known: { product?: Awaited<ReturnType<typeof oms.product>>; customCode?: { head: string; foot: string } } = {}): Promise<string> {
   const product = known.product !== undefined ? known.product : page.product_id ? await oms.product(page.product_id).catch(() => null) : null;
   const geo = product ? await oms.geo(product.country).catch(() => null) : null;
-  return renderPage({ mode: 'public', page: page as any, variant: 'a', content, product, geo, brand: brandOf(page.workspace_id), catalog: catalogFor(page.workspace_id, page.id), pixels: pixelsForPage(page.workspace_id, page.id), canonical, islandSrc: `/a/${manifest.lp}`, customCode: known.customCode ?? customCodeFor(page) });
+  return renderPage({ mode: 'public', page: page as any, variant: 'a', content, product, geo, brand: brandOf(page.workspace_id), catalog: catalogFor(page.workspace_id, page.id), pixels: pixelsForPage(page.workspace_id, page.id), canonical, islandSrc: `/a/${manifest.lp}`, customCode: known.customCode ?? customCodeFor(page), attrDays: config.attributionCookieDays });
 }
 
 async function servePage(c: Context, page: Row, canonical: string) {
@@ -172,7 +173,8 @@ const orderBody = z.object({
   website: z.string().max(0),
   ms: z.number().optional(),
   variant: z.enum(['a', 'b']).default('a'),
-  attr: z.record(z.string().max(40), z.string().max(300)).default({}),
+  // Read, never validated here: a bad tag is dropped by omsAttribution and can never refuse an order.
+  attr: z.unknown().optional(),
 });
 const IDEM = /^[A-Za-z0-9-]{16,64}$/;
 
@@ -192,7 +194,6 @@ export function cityInAddress(address: string, regions: { name: string }[]): str
   for (const r of regions) { const k = arKey(r.name); if (k.length >= 2 && a.includes(k) && k.length > arKey(best).length) best = r.name; }
   return best;
 }
-const ATTR_KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'fbclid', 'gclid', 'ttclid', 'sccid', 'fbp', 'fbc', 'ttp', 'scid', 'ga', 'c', 'landing_ref'];
 
 function publishedBySlug(slug: string): Row | undefined {
   return /^[a-z0-9-]{2,60}$/.test(slug) ? get(`SELECT * FROM pages WHERE slug=? AND status='published'`, slug) : undefined;
@@ -275,8 +276,8 @@ publicApp.post('/lp-api/order/:slug', async (c) => {
     if (!v.city) v.city = cityInAddress(v.address, (await oms.geo(product.country).catch(() => null))?.regions ?? []);
   } else if (v.city.length < 2) return c.json({ error: 'يرجى التأكد من صحة بيانات الطلب.', fieldErrors: { city: 'يرجى اختيار المدينة.' } }, 400);
 
-  const attribution: Record<string, string> = {};
-  for (const k of ATTR_KEYS) if (v.attr[k]) attribution[k] = v.attr[k];
+  // The ad this visit came from (the island's zp_attr cookie, or this visit's tags), shaped for the OMS.
+  const attribution = omsAttribution(v.attr, `${config.publicBase}/lp/${page.slug}`);
   const ua = c.req.header('user-agent') ?? '';
   const settings = workspaceSettings(page.workspace_id);
   const matchPhone = phoneForMatching(v.phone, product.country);
@@ -344,7 +345,7 @@ publicApp.post('/lp-api/upsell/:slug/:number', async (c) => {
   }
 });
 
-const leadBody = z.object({ key: z.string().regex(IDEM), name: z.string().trim().max(80).default(''), phone: z.string().trim().min(6).max(25), city: z.string().trim().max(60).default('') });
+const leadBody = z.object({ key: z.string().regex(IDEM), name: z.string().trim().max(80).default(''), phone: z.string().trim().min(6).max(25), city: z.string().trim().max(60).default(''), attr: z.unknown().optional() });
 
 publicApp.post('/lp-api/lead/:slug', async (c) => {
   const rl = rateLimit(`lead:${clientIp(c)}`, 40, 600_000);
@@ -356,9 +357,11 @@ publicApp.post('/lp-api/lead/:slug', async (c) => {
   const b = parsed.data;
   if (!product || !isValidPhone(b.phone, product.country)) return c.body(null, 204);
   const now = Date.now(), phone = phoneForMatching(b.phone, product.country);
-  run(`INSERT INTO leads(id,workspace_id,page_id,session_key,name_enc,phone_enc,phone_hash,city,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)
-       ON CONFLICT(page_id,session_key) DO UPDATE SET name_enc=excluded.name_enc, phone_enc=excluded.phone_enc, phone_hash=excluded.phone_hash, city=excluded.city, updated_at=excluded.updated_at WHERE status='new'`,
-    uid(), page.workspace_id, page.id, b.key, encrypt(b.name), encrypt(phone), sha256(phone), b.city, now, now);
+  // The cart keeps the ad it came from (contract «pages.abandoned-cart-with-attribution»), so a recovered cart keeps it too.
+  const attribution = JSON.stringify(omsAttribution(b.attr, `${config.publicBase}/lp/${page.slug}`));
+  run(`INSERT INTO leads(id,workspace_id,page_id,session_key,name_enc,phone_enc,phone_hash,city,attribution,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(page_id,session_key) DO UPDATE SET name_enc=excluded.name_enc, phone_enc=excluded.phone_enc, phone_hash=excluded.phone_hash, city=excluded.city, attribution=excluded.attribution, updated_at=excluded.updated_at WHERE status='new'`,
+    uid(), page.workspace_id, page.id, b.key, encrypt(b.name), encrypt(phone), sha256(phone), b.city, attribution, now, now);
   return c.body(null, 204);
 });
 

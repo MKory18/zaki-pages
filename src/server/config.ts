@@ -18,8 +18,12 @@ export const config = {
   production: process.env.NODE_ENV === 'production',
   dataDir: process.env.DATA_DIR ?? 'data',
   appKey: need('APP_ENCRYPTION_KEY', 32),
-  omsBase: need('OMS_BASE_URL').replace(/\/$/, ''),
-  omsKey: need('OMS_API_KEY'),
+  // OMS_API_BASE is the name the media-buyer contract uses (contracts/pages-mediabuyer.v1.json); either works.
+  omsBase: (process.env.OMS_BASE_URL || process.env.OMS_API_BASE || need('OMS_BASE_URL')).replace(/\/$/, ''),
+  /** The environment's OMS token. Optional: the owner can paste the system token in «الإعدادات» instead (oms-token.ts). */
+  omsKey: process.env.OMS_API_KEY ?? '',
+  /** How long the ad a visitor came from is remembered (the `zp_attr` cookie), in days. Not a secret. */
+  attributionCookieDays: Math.min(90, Math.max(1, Math.floor(Number(process.env.ATTRIBUTION_COOKIE_DAYS) || 7))),
   omsWebhookSecret: need('OMS_WEBHOOK_SECRET', 16),
   trustProxy: process.env.TRUST_PROXY === 'true',
   trustProxyHops: Math.min(8, Math.max(1, Number(process.env.TRUST_PROXY_HOPS ?? 1))),

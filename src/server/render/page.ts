@@ -34,6 +34,8 @@ export interface RenderInput {
   previewSrc?: string;
   /** The owner's own snippets, written into the live page only. */
   customCode?: { head: string; foot: string };
+  /** ATTRIBUTION_COOKIE_DAYS: how long the island keeps the ad a visitor came from (the zp_attr cookie). */
+  attrDays?: number;
 }
 
 function ctxFor(i: RenderInput): BlockCtx {
@@ -83,6 +85,7 @@ export function renderPage(i: RenderInput): string {
     ty: { t: thanksOn?.title ?? 'تم تسجيل طلبك بنجاح', m: thanksOn?.message ?? 'سنتواصل معك قريبًا لتأكيد الطلب.' },
     up: { t: thanks?.upsellTitle ?? 'لحظة! عرض خاص قبل ما نجهّز طلبك', x: thanks?.upsellText ?? '', i: thanks?.upsellImage || p?.images?.[0] || '', y: thanks?.upsellYes ?? 'أيوه، بدي العرض', n: thanks?.upsellNo ?? 'لا شكرًا' },
     cc: !!i.brand.consentRequired,
+    ad: i.attrDays ?? 7,
     st: i.page.kind === 'store',
   } : null;
   const faces = fontFaces(fontsUsed(i.content.theme, f.html));

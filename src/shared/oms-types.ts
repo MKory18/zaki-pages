@@ -1,5 +1,6 @@
 // Mirrors contracts/oms-lp.v1.md. The landing system never computes money:
 // every number shown or sent comes from these shapes.
+import type { OmsAttribution } from './attribution.ts';
 export interface OmsOffer {
   id: string;
   name: string;
@@ -66,8 +67,10 @@ export interface OmsOrderInput {
   notes?: string;
   campaign?: string;
   deviceClass?: string | null;
-  /** The visit's ad parameters and Meta cookies (utm_*, fbclid, fbc, fbp, …). The OMS maps them (§4). */
-  attribution?: Record<string, string>;
+  /** The visit's ad: the contract's keys (contracts/pages-mediabuyer.v1.json: method, ad_id, adset_id, campaign_id,
+   *  ad_name, utm_source, utm_medium, fbclid, fbc, fbp, landing_url) plus the earlier ones (utm_*, c, …), always built
+   *  by `omsAttribution` (src/shared/attribution.ts). The OMS maps them (§4). */
+  attribution?: OmsAttribution;
   /** The id of the Purchase event this system sends for the order, browser and server alike. */
   event_id?: string;
   /** The visitor's browser, as sent to Meta with that event. */

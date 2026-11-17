@@ -4,7 +4,8 @@ import { streamSSE } from 'hono/streaming';
 import { get, rateLimit } from './db.ts';
 import { hasAiKey } from './ai-key.ts';
 import { oms } from './oms.ts';
-import { ATTR_KEYS } from './store.ts';
+import { config } from './config.ts';
+import { omsAttribution } from '../shared/attribution.ts';
 import { clientIp, publicApp, sameOrigin } from './public.ts';
 import { ChatBusy, ChatDuplicate, chatView, closeChat, ENDED, MAX_LEN, MAX_USER_MSGS, openIntake, runTurn, sessionFor, shownState } from './chat.ts';
 
@@ -60,9 +61,8 @@ publicApp.post('/lp-api/store-chat/:slug', async (c) => {
   const product = await oms.product(page.product_id).catch(() => null);
   if (!product || product.status !== 'ACTIVE' || !product.storeActive) return c.json({ error: 'هذا المنتج غير متاح للطلب حاليًا' }, 409);
   const b = await c.req.json().catch(() => ({})) as { offerId?: unknown; attr?: unknown };
-  const raw = (b.attr && typeof b.attr === 'object' ? b.attr : {}) as Record<string, unknown>;
-  const attribution: Record<string, string> = {};
-  for (const k of ATTR_KEYS) if (typeof raw[k] === 'string' && raw[k]) attribution[k] = String(raw[k]).slice(0, 300);
+  // The ad this visit came from, shaped for the OMS; kept with the session for the order, never shown to the model.
+  const attribution = omsAttribution(b.attr, `${config.publicBase}/lp/${page.slug}`) as Record<string, string>;
   const chat = await openIntake(page, product, typeof b.offerId === 'string' ? b.offerId.slice(0, 64) : '', { ip, ua: (c.req.header('user-agent') ?? '').slice(0, 300), attribution });
   c.header('Cache-Control', 'no-store');
   return c.json(chat);

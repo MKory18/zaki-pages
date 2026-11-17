@@ -1,6 +1,7 @@
 // The only module that talks to the OMS (contracts/oms-lp.v1.md).
 import { config } from './config.ts';
 import { get, run } from './db.ts';
+import { omsToken, scrubToken } from './oms-token.ts';
 import type { ChatAction, ChatOrder, OmsError, OmsGeo, OmsOrderCreated, OmsOrderInput, OmsProduct, OmsQuote, OmsOfferSwap } from '../shared/oms-types.ts';
 
 const BASE = '/api/v1/landing';
@@ -12,7 +13,7 @@ export class OmsRejected extends Error {
 }
 
 async function call<T>(method: string, path: string, body?: unknown, extra: Record<string, string> = {}, timeoutMs = 7000): Promise<T> {
-  const headers: Record<string, string> = { authorization: `Bearer ${config.omsKey}`, ...extra };
+  const headers: Record<string, string> = { authorization: `Bearer ${omsToken().token}`, ...extra };
   if (body !== undefined) headers['content-type'] = 'application/json';
   let res: Response;
   try {
@@ -30,6 +31,26 @@ async function call<T>(method: string, path: string, body?: unknown, extra: Reco
   if (typeof json.error === 'string') throw new OmsRejected(res.status, json as unknown as OmsError);
   if (res.status === 404) throw new OmsRejected(404, { error: 'Not found' });
   throw new OmsDown(`status ${res.status}: ${(json.error as { code?: string } | undefined)?.code ?? 'unknown'}`);
+}
+
+/**
+ * «اختبر الربط»: one call to the OMS health door (it checks the token and its products.read scope) with this token.
+ * The answer is told by its status alone, never by its body, and never carries the token.
+ */
+export async function pingOms(token: string): Promise<{ ok: true; ms: number } | { ok: false; error: string }> {
+  const t = Date.now();
+  let res: Response;
+  try {
+    res = await fetch(`${config.omsBase}${BASE}/health`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(6000), redirect: 'manual' });
+  } catch (e) {
+    return { ok: false, error: scrubToken(`ما قدرنا نوصل لنظام الطلبات (${e instanceof Error && e.name === 'TimeoutError' ? 'ما ردّ بالوقت' : 'العنوان ما ردّ'})`, token) };
+  }
+  await res.body?.cancel().catch(() => {});
+  if (res.ok) return { ok: true, ms: Date.now() - t };
+  if (res.status === 401) return { ok: false, error: 'التوكن انتهى أو انسحب: اعمل توكن جديد من نظام الطلبات «الإعدادات ← توكنات الأنظمة» والصقه هون' };
+  if (res.status === 403) return { ok: false, error: 'التوكن شغّال بس ناقصه صلاحية: لازم يكون لـ«نظام صفحات الهبوط» مع قراءة المنتجات وإنشاء طلب' };
+  if (res.status === 429) return { ok: false, error: 'نظام الطلبات عم يقول تجارب كتير، جرّب بعد دقيقة' };
+  return { ok: false, error: `نظام الطلبات ردّ بخطأ (${res.status})` };
 }
 
 const mem = new Map<string, { at: number; v: unknown }>();
