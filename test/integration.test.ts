@@ -114,6 +114,10 @@ test('create from a structure; publishing makes it public; a draft edit does not
   assert.ok(!/script-src[^;]*unsafe/.test(csp), csp);
   const html = await page.text();
   assert.match(html, /22 د\.أ/);
+  // The OMS regions are taps, not a select; the order below posts one of them (the island reads the checked radio).
+  assert.match(html, /<fieldset class="fld cg" data-f="city">/);
+  assert.match(html, /<input type="radio" name="city" value="عمّان" required/);
+  assert.ok(!html.includes('<select id="f-city"'));
 
   const content = pub.content; content.seo.title = 'عنوان مسودة لا يظهر';
   const save = await j(await admin(`/pages/${pageId}/draft`, { method: 'PUT', body: JSON.stringify({ content, baseRev: rev }) }));
@@ -1173,7 +1177,7 @@ test('a page can ask for «العنوان» alone: no city list, and a city the 
   assert.equal((await admin(`/pages/${c.id}/draft`, { method: 'PUT', body: JSON.stringify({ content: d.content, baseRev: d.rev }) })).status, 200);
   assert.equal((await admin(`/pages/${c.id}/publish`, { method: 'POST' })).status, 200);
   const html = await (await fetch(`${BASE}/lp/${c.slug}`)).text();
-  assert.ok(html.includes('data-addr-only') && !html.includes('id="f-city"') && html.includes('<textarea id="f-address"'), 'one address box, no city list');
+  assert.ok(html.includes('data-addr-only') && !html.includes('id="f-city"') && !html.includes('name="city"') && html.includes('<textarea id="f-address"'), 'one address box, no city list');
 
   const named = await j(await post(c.slug, form({ city: '', address: 'اربد، شارع الجامعة قرب الدوار' })));
   assert.equal((await mockOrder(named.orderNumber)).payload.city, 'إربد', 'the city the address names, written as the OMS writes it');

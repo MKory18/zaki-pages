@@ -133,7 +133,8 @@ function setOffer(id: string) {
 let qseq = 0, lastCod: number | null = null;
 async function quote() {
   if (!form) return;
-  const city = (form.elements.namedItem('city') as HTMLInputElement | null)?.value ?? '';
+  // A text box, or the governorate taps: a RadioNodeList, whose value is the checked one ('' when none).
+  const city = (form.elements.namedItem('city') as { value: string } | null)?.value ?? '';
   const totalEl = $('#lp-total'), delEl = $('#lp-del');
   const o = curOffer();
   if (!city) {
