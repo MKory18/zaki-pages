@@ -41,7 +41,28 @@ const REGIONS: Record<string, { id: string; name: string; fee: number }[]> = {
 };
 export const BLACKLIST = new Set(['0790000000']);
 
-interface Stored { orderNumber: string; total: number; net: number; fee: number; included: boolean; token: string; productId: string; payload: any; at: number; addOns: string[]; swapTo: string | null; swapped: boolean; status?: string; log?: string[] }
+// §4: the ad an order came from, mapped and cleaned the way the real door does (the OMS's v1/landing-attribution.ts).
+// A bad value is dropped, never a reason to refuse the order. The real door seals fbc/fbp; this double keeps them plain.
+const META_SOURCES = new Set(['facebook', 'fb', 'instagram', 'ig', 'meta']);
+const META_COOKIE = /^fb\.\d+\.\d+\.\S+$/;
+const clean = (v: unknown, max: number, shape?: RegExp): string | null => {
+  if (typeof v !== 'string') return null;
+  const s = v.trim();
+  // eslint-disable-next-line no-control-regex
+  return !s || s.length > max || /[\u0000-\u001f\u007f]/.test(s) || (shape && !shape.test(s)) ? null : s;
+};
+function adOf(b: any) {
+  const a: Record<string, unknown> = b.attribution && typeof b.attribution === 'object' && !Array.isArray(b.attribution) ? b.attribution : {};
+  const source = clean(a.utm_source, 100);
+  return {
+    adId: clean(a.utm_content, 100), metaCampaignId: clean(a.utm_campaign, 100), refCode: clean(a.utm_term, 100),
+    adSourceType: clean(a.fbclid, 2048) || (source && META_SOURCES.has(source.toLowerCase())) ? 'meta' : null,
+    externalLandingPageId: clean(b.landingPageId, 64), fbc: clean(a.fbc, 500, META_COOKIE), fbp: clean(a.fbp, 200, META_COOKIE),
+    clientUserAgent: clean(b.client_user_agent, 512), lpPurchaseEventId: clean(b.event_id, 100),
+  };
+}
+
+interface Stored { orderNumber: string; total: number; net: number; fee: number; included: boolean; token: string; productId: string; payload: any; ad: ReturnType<typeof adOf>; at: number; addOns: string[]; swapTo: string | null; swapped: boolean; status?: string; log?: string[] }
 export const orders: Stored[] = [];
 const byIdem = new Map<string, unknown>();
 const phoneSlot = new Map<string, number>();
@@ -131,7 +152,7 @@ api.post('/orders', async (c) => {
     postOrderWindowMinutes: 15, total: q.net, currency: p.currency, recommendations: [],
     cod: q.cod, deliveryFee: q.deliveryFee, deliveryIncluded: q.deliveryIncluded, feeKnown: q.feeKnown, feeExact: q.feeExact,
   };
-  orders.push({ orderNumber, total: q.net, net: q.net, fee: q.deliveryFee, included: q.deliveryIncluded, token, productId: p.id, payload: b, at: Date.now(), addOns: [], swapTo: po?.id ?? null, swapped: false });
+  orders.push({ orderNumber, total: q.net, net: q.net, fee: q.deliveryFee, included: q.deliveryIncluded, token, productId: p.id, payload: b, ad: adOf(b), at: Date.now(), addOns: [], swapTo: po?.id ?? null, swapped: false });
   byIdem.set(key, receipt);
   return c.json(receipt, 201);
 });

@@ -1127,7 +1127,7 @@ test('store page: from an ad, «اطلب الآن» opens the assistant, which t
   assert.ok(!/name="phone"/.test(html), 'no order form on a store page');
   assert.equal((await fetch(`${BASE}/lp-api/store-chat/${slug}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 404, 'only store pages open an ordering chat');
 
-  const r = await fetch(`${BASE}/lp-api/store-chat/${made.slug}`, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': 'Mozilla/5.0 (iPhone) Mobile', ...ipHdr() }, body: JSON.stringify({ offerId: 'of-h2', attr: { utm_source: 'facebook', fbclid: 'ad123', evil: 'x' } }) });
+  const r = await fetch(`${BASE}/lp-api/store-chat/${made.slug}`, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': 'Mozilla/5.0 (iPhone) Mobile', ...ipHdr() }, body: JSON.stringify({ offerId: 'of-h2', attr: { utm_source: 'facebook', fbclid: 'ad123', utm_content: '123', utm_campaign: '120210000000000009', utm_term: '120210000000000555', fbc: 'fb.1.1763380000000.ad123', fbp: 'fb.1.1763380000000.77', evil: 'x' } }) });
   const ch = { ...(await j(r)), orderNumber: '' };
   const v = await j(await chatGet(ch, ch.token));
   assert.match(v.messages[0].text, /عسل السدر الجبلي/);
@@ -1151,6 +1151,11 @@ test('store page: from an ad, «اطلب الآن» opens the assistant, which t
   assert.equal(o.payload.landingPageId, made.id);
   assert.equal(o.payload.attribution.utm_source, 'facebook');
   assert.ok(!('evil' in o.payload.attribution), 'only known attribution keys travel');
+  // The ad the chat's visitor came from reaches the OMS exactly as a form order's does (contract §4).
+  assert.deepEqual(o.ad, {
+    adId: '123', metaCampaignId: '120210000000000009', refCode: '120210000000000555', adSourceType: 'meta', externalLandingPageId: made.id,
+    fbc: 'fb.1.1763380000000.ad123', fbp: 'fb.1.1763380000000.77', clientUserAgent: 'Mozilla/5.0 (iPhone) Mobile', lpPurchaseEventId: placed.eventId,
+  });
 
   const again = await say(ch, 'إي ثبتوه', { tools: [{ name: 'place_order', input: { full_name: 'سامي علي', phone, city: 'عمّان', address: 'شارع المدينة 5', offer_id: 'of-h2', customer_words: 'إي ثبتوه' } }] }, { text: 'طلبك مثبّت.' });
   assert.equal(evs(again, 'placed').length, 0, 'one chat, one order');
@@ -1179,4 +1184,64 @@ test('a page can ask for «العنوان» alone: no city list, and a city the 
   const r = await post(slug, form({ city: '' }));
   assert.equal(r.status, 400, 'a page with the city list still needs a city');
   assert.ok((await j(r)).fieldErrors.city);
+});
+
+// Contract §4: the ad an order came from travels with it, and the OMS maps it (the mock maps it the way the real door does).
+const AD_ATTR = { utm_source: 'facebook', utm_campaign: '120210000000000009', utm_content: '123', utm_term: '120210000000000555', fbclid: 'IwAR1', fbc: 'fb.1.1763380000000.IwAR1', fbp: 'fb.1.1763380000000.42' };
+
+test('the ad an order came from reaches the OMS: ad, campaign, ad set, Meta cookies, browser and the Purchase event id', async () => {
+  const o = await j(await post(slug, form({ attr: AD_ATTR })));
+  assert.match(o.eventId, /^ev-/, 'the event id is chosen before the push');
+  const sent = await mockOrder(o.orderNumber);
+  assert.deepEqual(sent.ad, {
+    adId: '123', metaCampaignId: '120210000000000009', refCode: '120210000000000555', adSourceType: 'meta', externalLandingPageId: pageId,
+    fbc: AD_ATTR.fbc, fbp: AD_ATTR.fbp, clientUserAgent: 'Mozilla/5.0 (iPhone) Mobile', lpPurchaseEventId: o.eventId,
+  });
+  assert.equal(sent.payload.campaign, undefined, 'the OMS campaign short code is still only the page link’s ?c=');
+  // The OMS is told the very id the Purchase conversion carries, and that event names the order.
+  await waitFor(async () => graphCalls.some((c) => c.url.startsWith('/123456789012345/events') && c.body.data?.[0].event_id === o.eventId));
+  const capi = graphCalls.find((c) => c.url.startsWith('/123456789012345/events') && c.body.data?.[0].event_id === o.eventId)!;
+  assert.equal(capi.body.data[0].event_name, 'Purchase');
+  assert.equal(capi.body.data[0].custom_data.order_id, o.orderNumber);
+  assert.equal(capi.body.data[0].user_data.fbc, AD_ATTR.fbc);
+
+  const g = await j(await post(slug, form({ attr: { utm_source: 'google', utm_campaign: 'spring', utm_content: 'banner-2' } })));
+  assert.deepEqual((await mockOrder(g.orderNumber)).ad, {
+    adId: 'banner-2', metaCampaignId: 'spring', refCode: null, adSourceType: null, externalLandingPageId: pageId,
+    fbc: null, fbp: null, clientUserAgent: 'Mozilla/5.0 (iPhone) Mobile', lpPurchaseEventId: g.eventId,
+  }, 'not from Meta: no source type, the utm values still kept');
+});
+
+test('an order that waited in the outbox carries the same ad and the same event id when it finally goes', async () => {
+  const count = (await mockOrders()).length;
+  await fetch(`${MOCK}/__mock/down`, { method: 'POST', body: JSON.stringify({ down: true }) });
+  const r = await post(slug, form({ attr: AD_ATTR }));
+  assert.equal(r.status, 202);
+  await fetch(`${MOCK}/__mock/down`, { method: 'POST', body: JSON.stringify({ down: false }) });
+  await waitFor(async () => (await mockOrders()).length === count + 1);
+  const sent = (await mockOrders()).at(-1);
+  assert.equal(sent.ad.adId, '123'); assert.equal(sent.ad.adSourceType, 'meta'); assert.equal(sent.ad.fbc, AD_ATTR.fbc);
+  assert.match(sent.ad.lpPurchaseEventId, /^ev-/);
+  await waitFor(async () => graphCalls.some((c) => c.url.startsWith('/123456789012345/events') && c.body.data?.[0].event_id === sent.ad.lpPurchaseEventId));
+  const capi = graphCalls.find((c) => c.url.startsWith('/123456789012345/events') && c.body.data?.[0].event_id === sent.ad.lpPurchaseEventId)!;
+  assert.equal(capi.body.data[0].custom_data.order_id, sent.orderNumber, 'the conversion sent after the outbox uses the id the OMS was told');
+});
+
+test('backfill list: the owner gets the recent orders’ ad ids, with no customer detail', async () => {
+  const o = await j(await post(slug, form({ full_name: 'سليم الحسن', phone: '0791112233', attr: AD_ATTR })));
+  const { days, orders } = await j(await admin('/orders/attribution'));
+  assert.equal(days, 7);
+  const row = orders.find((x: any) => x.orderNumber === o.orderNumber);
+  assert.deepEqual(row, { orderNumber: o.orderNumber, createdAt: row.createdAt, page: slug, adSourceType: 'meta', adId: '123', metaCampaignId: '120210000000000009', adsetId: '120210000000000555', campaignCode: '', hasFbc: true, hasFbp: true, hasUserAgent: true, eventId: o.eventId });
+  const csv = await admin('/orders/attribution?format=csv');
+  assert.match(csv.headers.get('content-type')!, /text\/csv/);
+  const text = await csv.text();
+  assert.ok(text.startsWith('orderNumber,createdAt,page,adSourceType,adId,metaCampaignId,adsetId,campaignCode,hasFbc,hasFbp,hasUserAgent,eventId'));
+  assert.ok(text.includes(o.orderNumber));
+  for (const secret of ['سليم', '0791112233', '791112233', 'شارع المدينة', AD_ATTR.fbc, AD_ATTR.fbp, 'iPhone']) assert.ok(!text.includes(secret) && !JSON.stringify(orders).includes(secret), secret);
+  // The owner's list, not a publisher's.
+  const email = `pub-${randomUUID().slice(0, 6)}@x.co`;
+  assert.equal((await admin('/users', { method: 'POST', body: JSON.stringify({ email, password: 'password-1234', role: 'publisher' }) })).status, 200);
+  const pub = (await fetch(`${BASE}/admin-api/login`, { method: 'POST', headers: { 'content-type': 'application/json', ...ipHdr() }, body: JSON.stringify({ email, password: 'password-1234' }) })).headers.get('set-cookie')!.split(';')[0];
+  assert.equal((await fetch(`${BASE}/admin-api/orders/attribution`, { headers: { cookie: pub } })).status, 403);
 });
