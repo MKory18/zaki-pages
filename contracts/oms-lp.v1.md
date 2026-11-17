@@ -67,7 +67,10 @@
 ```json
 { "productId": "…", "offerId": "…", "landingPageId": "…",
   "full_name": "…", "phone": "…", "alt_phone": "…", "address": "…", "city": "…", "notes": "…",
-  "campaign": "SUMMER1", "deviceClass": "mobile" }
+  "campaign": "SUMMER1", "deviceClass": "mobile",
+  "attribution": { "utm_source": "facebook", "utm_campaign": "120210000000000009", "utm_content": "120210000000000123",
+                   "utm_term": "120210000000000555", "fbclid": "…", "fbc": "fb.1.…", "fbp": "fb.1.…", "c": "SUMMER1" },
+  "event_id": "ev-…", "client_user_agent": "Mozilla/5.0 …" }
 ```
 
 النجاح 201 (و200 عند الإعادة):
@@ -86,7 +89,27 @@
 منتج غير نشط أو متجر موقوف: 409.
 `city` قد يكون فارغًا من هذا الباب فقط، حين تطلب الصفحة «العنوان» وحده بلا قائمة مدن: يُنشأ الطلب بلا منطقة، مع سطر في سجله يطلب من الفريق تحديدها وقت التأكيد، والرد `feeKnown: false`. المدينة غير الفارغة تبقى واحدة من مناطق `GET /geo` وإلا 400 مع `fieldErrors.city`. الصفحات ترسل مدينة إذا ورد اسمها في العنوان.
 
-حقول الإسناد (`utm_*` و`fbclid`) تبقى في نظام الصفحات. تخزينها في OMS يغيّر إنشاء الطلب ويحتاج قرارًا منفصلًا.
+### الإسناد الإعلاني
+
+`attribution` و`event_id` و`client_user_agent` اختيارية كلها. الصفحات ترسل `attribution` (معاملات الرابط وكوكيز ميتا) مع كل طلب، وOMS يكتبها بجانب الطلب بعد إنشائه، فلا تتغير طريقة إنشاء الطلب:
+
+| من الصفحات | في OMS |
+|---|---|
+| `attribution.utm_content` | `Order.adId` (رقم الإعلان) |
+| `attribution.utm_campaign` | `Order.metaCampaignId` (رقم حملة ميتا). ليس `campaignId`، فذاك مربوط بحملات OMS ويبقى يُحسب من `campaign` كما كان |
+| `attribution.utm_term` | `Order.refCode` (رقم المجموعة الإعلانية) |
+| `fbclid` موجود، أو `utm_source` من facebook / fb / instagram / ig / meta (بأي حالة أحرف) | `Order.adSourceType = "meta"`، وإلا يبقى فارغًا وتُحفظ قيم utm مع ذلك |
+| `landingPageId` | `Order.externalLandingPageId` (`landingPageId` في OMS مربوط بصفحات OMS) |
+| `attribution.fbc` و`attribution.fbp` | `Order.fbcEnc` و`Order.fbpEnc`، مشفّرة |
+| `client_user_agent` | `Order.clientUserAgent` |
+| `event_id` | `Order.lpPurchaseEventId` |
+
+`event_id` هو رقم حدث Purchase الذي ترسله الصفحات لهذا الطلب من المتصفح ومن الخادم. تختاره الصفحات قبل إرسال الطلب، والطلبات الأقدم رقمها `<orderNumber>:Purchase`. أحداث OMS نفسها (ConfirmedOrder وDeliveredOrder) تبقى بأرقامها، وتضيف `fbc` و`fbp` و`client_user_agent` إلى `user_data` عند وجودها.
+
+القيمة الطويلة أو غير الصالحة (فوق الحد، فيها حرف تحكم، أو كوكي ليس بشكل `fb.<n>.<time>.<value>`) تُهمل ولا يُرفض الطلب بسببها. الحدود: الأرقام 100 حرف، `fbc` 500، `fbp` 200، `client_user_agent` 512، `event_id` 100. لا تُكتب أي من هذه القيم في السجلات.
+
+OMS قبل هذا التعديل يتجاهل الحقول التي لا يعرفها (zod يحذفها)، فالصفحات الجديدة تعمل معه، والصفحات القديمة تعمل مع OMS الجديد.
+لا يوجد في OMS باب لتعديل إسناد طلب موجود، فالطلبات الأقدم لا تُحدَّث تلقائيًا. قائمتها للمالك: `GET /admin-api/orders/attribution?days=7&format=csv`.
 
 ## 5. العرض بعد الطلب
 

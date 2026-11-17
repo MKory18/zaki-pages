@@ -699,6 +699,35 @@ adminApp.get('/orders', (c) => {
   });
   return c.json({ orders, held });
 });
+/**
+ * The ad each recent order came from, for a backfill into the OMS by hand (contract §4): orders sent before the OMS
+ * kept attribution reached it with no ad. The OMS has no door to change an order's attribution, so this only LISTS
+ * them. Owner only; no name, phone, address or cookie value — the click ids are said present or absent.
+ */
+adminApp.get('/orders/attribution', need('owner'), (c) => {
+  const days = Math.min(30, Math.max(1, Number(c.req.query('days')) || 7));
+  const rows = all(`SELECT o.order_number, o.created_at, o.attribution, o.match, o.event_id, p.slug FROM orders o JOIN pages p ON p.id=o.page_id
+    WHERE o.workspace_id=? AND o.status='sent' AND o.order_number IS NOT NULL AND o.created_at>=? ORDER BY o.created_at`, c.get('user').workspace_id, Date.now() - days * 864e5)
+    .map((o) => {
+      const a = JSON.parse(o.attribution ?? '{}') as Record<string, string>;
+      const m = JSON.parse(o.match ?? '{}') as { ua?: string };
+      const source = (a.utm_source ?? '').trim().toLowerCase();
+      return {
+        orderNumber: o.order_number, createdAt: new Date(o.created_at).toISOString(), page: o.slug,
+        adSourceType: a.fbclid || ['facebook', 'fb', 'instagram', 'ig', 'meta'].includes(source) ? 'meta' : '',
+        adId: a.utm_content ?? '', metaCampaignId: a.utm_campaign ?? '', adsetId: a.utm_term ?? '', campaignCode: a.c ?? '',
+        hasFbc: !!a.fbc, hasFbp: !!a.fbp, hasUserAgent: !!m.ua, eventId: o.event_id ?? `${o.order_number}:Purchase`,
+      };
+    })
+    .filter((r) => r.adId || r.metaCampaignId || r.adsetId || r.adSourceType || r.hasFbc || r.hasFbp);
+  if (c.req.query('format') !== 'csv') return c.json({ days, orders: rows });
+  const cols = Object.keys(rows[0] ?? { orderNumber: '' }) as (keyof (typeof rows)[number])[];
+  // A utm value is whatever a visitor's link said: one starting like a formula is kept as text in a spreadsheet.
+  const cell = (v: unknown) => { const s = /^[=+\-@\t\r]/.test(String(v)) ? `'${v}` : String(v); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  c.header('Content-Type', 'text/csv; charset=utf-8');
+  c.header('Content-Disposition', `attachment; filename="attribution-${days}d.csv"`);
+  return c.body([cols.join(','), ...rows.map((r) => cols.map((k) => cell(r[k])).join(','))].join('\n'));
+});
 adminApp.post('/held/:id/release', need('editor'), async (c) => {
   const u = c.get('user');
   const h = get('SELECT * FROM held_orders WHERE id=? AND workspace_id=?', c.req.param('id'), u.workspace_id);

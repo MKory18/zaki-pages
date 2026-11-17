@@ -86,6 +86,8 @@ addColumn('users', 'prefs', `TEXT NOT NULL DEFAULT '{}'`);
 addColumn('users', 'last_seen_at', 'INTEGER');
 addColumn('stats_daily', 'visitors', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('orders', 'visitor', 'TEXT');
+// The Purchase event id, chosen before the OMS push so the OMS is told it (contract §4). NULL on older orders: theirs is `<orderNumber>:Purchase`.
+addColumn('orders', 'event_id', 'TEXT');
 // Visits and orders split by one coarse fact at a time: country, device, system, app, weekday-hour.
 db.exec(`CREATE TABLE IF NOT EXISTS stats_dim (page_id TEXT NOT NULL, day TEXT NOT NULL, dim TEXT NOT NULL, key TEXT NOT NULL, views INTEGER NOT NULL DEFAULT 0, ics INTEGER NOT NULL DEFAULT 0, orders INTEGER NOT NULL DEFAULT 0, revenue REAL NOT NULL DEFAULT 0, PRIMARY KEY(page_id, day, dim, key));`);
 

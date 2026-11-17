@@ -66,7 +66,12 @@ export interface OmsOrderInput {
   notes?: string;
   campaign?: string;
   deviceClass?: string | null;
+  /** The visit's ad parameters and Meta cookies (utm_*, fbclid, fbc, fbp, …). The OMS maps them (§4). */
   attribution?: Record<string, string>;
+  /** The id of the Purchase event this system sends for the order, browser and server alike. */
+  event_id?: string;
+  /** The visitor's browser, as sent to Meta with that event. */
+  client_user_agent?: string;
 }
 
 export interface OmsPostOrderOffer {

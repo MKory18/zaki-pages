@@ -102,8 +102,11 @@ export async function releaseHeld(h: Row): Promise<PlaceResult> {
   return result;
 }
 
+/** An order placed before event ids were chosen up front keeps the id it always had: its number. */
+const legacyEventId = (orderNumber: string) => `${orderNumber}:Purchase`;
+
 function recordSent(orderId: string, page: Row, variant: string, source: string, r: OmsOrderCreated) {
-  const eventId = `${r.orderNumber}:Purchase`;
+  const eventId = (get('SELECT event_id FROM orders WHERE id=?', orderId)?.event_id as string | null) ?? legacyEventId(r.orderNumber);
   const receipt = { ...r, eventId };
   tx(() => {
     // Customer data is dropped the moment the OMS owns the order.
@@ -130,11 +133,16 @@ export async function placeOrder(p: PlaceInput): Promise<PlaceResult> {
   if (p.test) return holdOrder(p, 'test', matchJson);
   if (p.dedupe && p.dedupeWindowMs && get(`SELECT 1 x FROM orders WHERE dedupe=? AND created_at>? AND status IN ('sent','queued','sending')`, p.dedupe, Date.now() - p.dedupeWindowMs)) return holdOrder(p, 'duplicate', matchJson);
   const id = uid();
-  run(`INSERT INTO orders(id,workspace_id,page_id,variant,idem,status,payload,country,match,attribution,dedupe,created_at)
-       VALUES(?,?,?,?,?,'sending',?,?,?,?,?,?)`, id, p.page.workspace_id, p.page.id, p.variant, p.idem,
-    encrypt(JSON.stringify(p.input)), p.country, matchJson, JSON.stringify(p.input.attribution ?? {}), p.dedupe ?? null, Date.now());
+  // The Purchase event id is chosen BEFORE the push, so the OMS is told it with the order (contract §4): the browser
+  // pixel and every server conversion use this same id. The visitor's browser goes too, as Meta reads it.
+  const eventId = `ev-${uid()}`;
+  const ua = (JSON.parse(matchJson) as { ua?: string }).ua;
+  const input: OmsOrderInput = { ...p.input, event_id: eventId, ...(ua ? { client_user_agent: ua } : {}) };
+  run(`INSERT INTO orders(id,workspace_id,page_id,variant,idem,status,payload,country,match,attribution,dedupe,event_id,created_at)
+       VALUES(?,?,?,?,?,'sending',?,?,?,?,?,?,?)`, id, p.page.workspace_id, p.page.id, p.variant, p.idem,
+    encrypt(JSON.stringify(input)), p.country, matchJson, JSON.stringify(p.input.attribution ?? {}), p.dedupe ?? null, eventId, Date.now());
   try {
-    const r = await oms.createOrder(p.input, p.idem);
+    const r = await oms.createOrder(input, p.idem);
     return { kind: 'sent', receipt: recordSent(id, p.page, p.variant, p.source, r) };
   } catch (e) {
     if (e instanceof OmsRejected) {
@@ -177,7 +185,7 @@ export function enqueueConversions(orderId: string, trigger: 'created' | 'confir
     .filter((p) => !p.page_ids || (JSON.parse(p.page_ids) as string[]).includes(o.page_id));
   for (const p of pixels) {
     // One id per order, the same one the browser sends, so each platform merges the two instead of counting twice.
-    const eventId = `${o.order_number}:Purchase`;
+    const eventId = o.event_id ?? legacyEventId(o.order_number);
     run(`INSERT OR IGNORE INTO conversions(id,order_id,pixel_row,event_name,event_id,event_time,value,currency,next_at) VALUES(?,?,?,?,?,?,?,?,?)`,
       uid(), orderId, p.id, p.order_event, eventId, Math.floor(Date.now() / 1000), value, currency, Date.now());
   }
@@ -192,21 +200,21 @@ function conversionRequest(c: Row, m: Record<string, string | undefined>, source
       url: `${config.tiktokEventsBase}/event/track/`, headers: { 'Access-Token': token },
       body: {
         event_source: 'web', event_source_id: c.pixel_id, ...(c.capi_test_code ? { test_event_code: c.capi_test_code } : {}),
-        data: [{ event: TIKTOK_EVENT[c.event_name], event_time: c.event_time, event_id: c.event_id, user: { phone: m.pht, ttclid: m.ttclid, ttp: m.ttp, ip: m.ip, user_agent: m.ua }, properties: { value: c.value, currency: c.currency, content_type: 'product' }, page: { url: sourceUrl } }],
+        data: [{ event: TIKTOK_EVENT[c.event_name], event_time: c.event_time, event_id: c.event_id, user: { phone: m.pht, ttclid: m.ttclid, ttp: m.ttp, ip: m.ip, user_agent: m.ua }, properties: { value: c.value, currency: c.currency, content_type: 'product', order_id: c.order_number }, page: { url: sourceUrl } }],
       },
     };
   }
   if (c.platform === 'SNAPCHAT') {
     return {
       url: `${config.snapEventsBase}/${c.pixel_id}/events?access_token=${encodeURIComponent(token)}`,
-      body: { data: [{ event_name: SNAP_EVENT[c.event_name], event_time: c.event_time, event_id: c.event_id, action_source: 'WEB', event_source_url: sourceUrl, user_data: { ph: [m.ph], client_ip_address: m.ip, client_user_agent: m.ua, sc_click_id: m.sccid, sc_cookie1: m.scid }, custom_data: { value: c.value, currency: c.currency, order_id: c.event_id.split(':')[0] } }] },
+      body: { data: [{ event_name: SNAP_EVENT[c.event_name], event_time: c.event_time, event_id: c.event_id, action_source: 'WEB', event_source_url: sourceUrl, user_data: { ph: [m.ph], client_ip_address: m.ip, client_user_agent: m.ua, sc_click_id: m.sccid, sc_cookie1: m.scid }, custom_data: { value: c.value, currency: c.currency, order_id: c.order_number } }] },
     };
   }
   if (c.platform === 'GOOGLE') {
     const clientId = /^GA\d\.\d\.(.+)$/.exec(m.ga ?? '')?.[1] ?? `${parseInt(sha256(c.event_id).slice(0, 8), 16)}.${c.event_time}`;
     return {
       url: `${config.googleCollectBase}/mp/collect?measurement_id=${encodeURIComponent(c.pixel_id)}&api_secret=${encodeURIComponent(token)}`,
-      body: { client_id: clientId, events: [{ name: GOOGLE_EVENT[c.event_name], params: { value: c.value, currency: c.currency, transaction_id: c.event_id.split(':')[0] } }] },
+      body: { client_id: clientId, events: [{ name: GOOGLE_EVENT[c.event_name], params: { value: c.value, currency: c.currency, transaction_id: c.order_number } }] },
     };
   }
   return {
@@ -215,7 +223,7 @@ function conversionRequest(c: Row, m: Record<string, string | undefined>, source
       data: [{
         event_name: c.event_name, event_time: c.event_time, event_id: c.event_id, action_source: 'website', event_source_url: sourceUrl,
         user_data: { ph: [m.ph], fn: m.fn ? [m.fn] : undefined, ln: m.ln ? [m.ln] : undefined, ct: m.ct ? [m.ct] : undefined, country: m.country ? [m.country] : undefined, client_ip_address: m.ip, client_user_agent: m.ua, fbp: m.fbp, fbc: m.fbc },
-        custom_data: { value: c.value, currency: c.currency },
+        custom_data: { value: c.value, currency: c.currency, order_id: c.order_number },
       }],
       access_token: token,
       ...(c.capi_test_code ? { test_event_code: c.capi_test_code } : {}),
@@ -224,7 +232,7 @@ function conversionRequest(c: Row, m: Record<string, string | undefined>, source
 }
 
 export async function drainConversions(): Promise<number> {
-  const due = all(`SELECT c.*, o.match, o.page_id, p.platform, p.pixel_id, p.capi_token, p.capi_test_code FROM conversions c JOIN orders o ON o.id=c.order_id JOIN pixels p ON p.id=c.pixel_row WHERE c.status='pending' AND c.next_at<=? LIMIT 50`, Date.now());
+  const due = all(`SELECT c.*, o.match, o.page_id, o.order_number, p.platform, p.pixel_id, p.capi_token, p.capi_test_code FROM conversions c JOIN orders o ON o.id=c.order_id JOIN pixels p ON p.id=c.pixel_row WHERE c.status='pending' AND c.next_at<=? LIMIT 50`, Date.now());
   let sent = 0;
   for (const c of due) {
     try {
