@@ -1,6 +1,7 @@
 // The chat's model, through any OpenAI-compatible endpoint (/chat/completions with tools, streamed).
 // Plain fetch: no SDK. The key stays on the server.
 import { config } from './config.ts';
+import { aiKey, scrubKey } from './ai-key.ts';
 
 export type LlmMessage =
   | { role: 'system' | 'user'; content: string }
@@ -12,17 +13,18 @@ export interface LlmReply { content: string; toolCalls: LlmToolCall[]; finish: s
 
 export class LlmError extends Error {}
 
-let model: { id: string; at: number } | null = null;
-/** AI_MODEL if set; otherwise the first model the endpoint lists, read once an hour. */
-export async function modelId(): Promise<string> {
+let model: { id: string; at: number; key: string } | null = null;
+/** AI_MODEL if set; otherwise the first model the endpoint lists, read once an hour (again when the key changes).
+ *  `key` overrides the saved/environment key, for testing one before it is saved. */
+export async function modelId(key = aiKey().key): Promise<string> {
   if (config.aiModel) return config.aiModel;
-  if (model && Date.now() - model.at < 3600_000) return model.id;
-  const r = await fetch(`${config.aiBase}/models`, { headers: { authorization: `Bearer ${config.aiKey}` }, signal: AbortSignal.timeout(10_000) });
+  if (model && model.key === key && Date.now() - model.at < 3600_000) return model.id;
+  const r = await fetch(`${config.aiBase}/models`, { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(10_000) });
   if (!r.ok) throw new LlmError(`models ${r.status}`);
   const j = await r.json() as { data?: { id: string }[] };
   const id = j.data?.[0]?.id;
   if (!id) throw new LlmError('no model listed; set AI_MODEL');
-  model = { id, at: Date.now() };
+  model = { id, at: Date.now(), key };
   return id;
 }
 
@@ -52,17 +54,33 @@ function thinkFilter() {
   };
 }
 
+/** One tiny request with this key: the model's name, the time it took and its word, or why it failed (never the key). */
+export async function pingModel(key: string) {
+  const t = Date.now();
+  try {
+    const model = await modelId(key);
+    const r = await complete([{ role: 'system', content: 'Reply with one short Arabic word.' }, { role: 'user', content: 'مرحبا' }], [], () => {}, { key, timeoutMs: 30_000 });
+    return { ok: true as const, model, ms: Date.now() - t, reply: r.content.slice(0, 120) };
+  } catch (e) {
+    return { ok: false as const, error: e instanceof LlmError ? scrubKey(e.message, key) : 'ما قدرنا نوصل للموديل' };
+  }
+}
+
 /** One streamed completion. Text goes to onText as it arrives; tool calls come back whole. */
-export async function complete(messages: LlmMessage[], tools: LlmTool[], onText: (t: string) => void): Promise<LlmReply> {
-  const body = JSON.stringify({ model: await modelId(), messages, tools, tool_choice: 'auto', stream: true, temperature: 0.4, max_tokens: 2000 });
+export async function complete(messages: LlmMessage[], tools: LlmTool[], onText: (t: string) => void, opts: { maxTokens?: number; temperature?: number; timeoutMs?: number; key?: string } = {}): Promise<LlmReply> {
+  const key = opts.key ?? aiKey().key;
+  // No tools, no tool_choice: some OpenAI-compatible servers refuse a tool_choice with an empty list.
+  const body = JSON.stringify({ model: await modelId(key), messages, ...(tools.length ? { tools, tool_choice: 'auto' } : {}), stream: true, temperature: opts.temperature ?? 0.4, max_tokens: opts.maxTokens ?? 2000 });
   let res: Response | null = null;
   for (let attempt = 0; attempt < 2 && !res; attempt++) {
     try {
       const r = await fetch(`${config.aiBase}/chat/completions`, {
-        method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${config.aiKey}`, accept: 'text/event-stream' }, body, signal: AbortSignal.timeout(90_000),
+        method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${key}`, accept: 'text/event-stream' }, body, signal: AbortSignal.timeout(opts.timeoutMs ?? 90_000),
       });
       if (r.ok && r.body) res = r;
-      else if (r.status < 500 && r.status !== 429) throw new LlmError(`model refused ${r.status}: ${(await r.text()).slice(0, 200)}`);
+      // A refused key is reported by its status alone: such answers often quote part of the key back.
+      else if (r.status === 401 || r.status === 403) throw new LlmError(`model refused ${r.status}: the key was not accepted`);
+      else if (r.status < 500 && r.status !== 429) throw new LlmError(`model refused ${r.status}: ${scrubKey(await r.text(), key).slice(0, 200)}`);
     } catch (e) { if (e instanceof LlmError || attempt === 1) throw e; }
     if (!res && attempt === 0) await new Promise((ok) => setTimeout(ok, 800));
   }

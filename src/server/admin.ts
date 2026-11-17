@@ -21,6 +21,8 @@ import { contentRefusal, contentSchema, starterSections, themeSchema, type PageC
 import { buildContent, STRUCTURES } from '../shared/structures.ts';
 import { DESIGNS, designById } from '../shared/designs.ts';
 import { normalizeHost, slugProblem, suggestSlug } from '../shared/slug.ts';
+import { aiKey, aiKeyProblem, clearAiKey, envAiKeySet, saveAiKey } from './ai-key.ts';
+import { pingModel } from './chat-llm.ts';
 
 type Env = { Variables: { user: Row } };
 export const adminApp = new Hono<Env>();
@@ -535,6 +537,36 @@ adminApp.put('/settings', need('owner'), async (c) => {
   purgePage();
   audit(u.workspace_id, u.email, 'settings.update');
   return c.json(s);
+});
+
+// ── the model's API key: write-only. The API says whether one is saved and where the key in use comes from, never the key. ──
+const aiKeyView = () => { const { source } = aiKey(); return { set: source === 'settings', source, envSet: envAiKeySet() }; };
+adminApp.get('/settings/ai-key', (c) => c.json(aiKeyView()));
+adminApp.put('/settings/ai-key', need('owner'), async (c) => {
+  const u = c.get('user');
+  const b = await c.req.json().catch(() => ({})) as { key?: unknown };
+  const key = typeof b.key === 'string' ? b.key.trim() : '';
+  const problem = aiKeyProblem(key);
+  if (problem) return c.json({ error: problem }, 400);
+  saveAiKey(key);
+  audit(u.workspace_id, u.email, 'settings.ai_key', undefined, { saved: true });
+  return c.json(aiKeyView());
+});
+adminApp.delete('/settings/ai-key', need('owner'), (c) => {
+  const u = c.get('user');
+  clearAiKey();
+  audit(u.workspace_id, u.email, 'settings.ai_key', undefined, { saved: false });
+  return c.json(aiKeyView());
+});
+/** «اختبر»: the key just typed (not saved yet), or the one in use. */
+adminApp.post('/settings/ai-key/test', need('owner'), async (c) => {
+  if (!rateLimit(`ai_key_test:${c.get('user').workspace_id}`, 20, 600_000).ok) return c.json({ ok: false, error: 'تجارب كتير ورا بعض، استنى شوي' }, 429);
+  const b = await c.req.json().catch(() => ({})) as { key?: unknown };
+  const typed = typeof b.key === 'string' ? b.key.trim() : '';
+  if (typed && aiKeyProblem(typed)) return c.json({ ok: false, error: aiKeyProblem(typed) });
+  const key = typed || aiKey().key;
+  if (!key) return c.json({ ok: false, error: 'ما في مفتاح لنجرّبه' });
+  return c.json(await pingModel(key));
 });
 
 // ── team ────────────────────────────────────────────────────────────────

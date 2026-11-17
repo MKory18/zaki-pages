@@ -6,18 +6,22 @@ import { adminApp } from './admin.ts';
 import { all, audit, get, rateLimit, type Row } from './db.ts';
 import { config } from './config.ts';
 import { profileOf, profileSchema, saveProfile, SandboxRefused } from './assistant.ts';
-import { ChatBusy, chatView, ENDED, MAX_LEN, openSandbox, runTurn } from './chat.ts';
-import { complete, LlmError, modelId } from './chat-llm.ts';
+import { ChatBusy, chatView, ENDED, MAX_LEN, openSandbox, runTurn, shownState, unblockChat } from './chat.ts';
+import { LlmError, pingModel } from './chat-llm.ts';
 import { OmsDown, OmsRejected } from './oms.ts';
+import { aiKey, hasAiKey } from './ai-key.ts';
+
+const NO_KEY = 'ما في مفتاح للموديل: حطّه من «الإعدادات» ← «مفتاح الذكاء الاصطناعي»، أو ضيف AI_API_KEY بإعدادات التطبيق بـ Coolify';
 
 const RANK: Record<string, number> = { viewer: 0, editor: 1, publisher: 2, owner: 3 };
 const atLeast = (role: string) => async (c: Context<any>, next: Next) => (RANK[c.get('user').role] >= RANK[role] ? next() : c.json({ error: 'ليس لديك صلاحية لهذا الإجراء' }, 403));
 const ws = (c: Context<any>): string => c.get('user').workspace_id;
 
-adminApp.get('/assistant', (c) => c.json({
-  profile: profileOf(ws(c)),
-  status: { configured: !!config.aiKey, base: config.aiBase, model: config.aiModel || null },
-}));
+adminApp.get('/assistant', (c) => {
+  const { key, source } = aiKey();
+  // Where the key comes from, never the key: «الإعدادات» (saved, encrypted) or the app's environment (Coolify).
+  return c.json({ profile: profileOf(ws(c)), status: { configured: !!key, keySource: key ? source : null, base: config.aiBase, model: config.aiModel || null } });
+});
 
 adminApp.put('/assistant', atLeast('publisher'), async (c) => {
   const parsed = profileSchema.safeParse(await c.req.json().catch(() => ({})));
@@ -29,22 +33,16 @@ adminApp.put('/assistant', atLeast('publisher'), async (c) => {
 
 /** One tiny request, to see the key, the address and the model answer. */
 adminApp.post('/assistant/ping', atLeast('editor'), async (c) => {
-  if (!config.aiKey) return c.json({ ok: false, error: 'ما في مفتاح: ضيف AI_API_KEY بإعدادات التطبيق بـ Coolify' });
-  const t = Date.now();
-  try {
-    const model = await modelId();
-    const r = await complete([{ role: 'system', content: 'Reply with one short Arabic word.' }, { role: 'user', content: 'مرحبا' }], [], () => {});
-    return c.json({ ok: true, model, ms: Date.now() - t, reply: r.content.slice(0, 120) });
-  } catch (e) {
-    return c.json({ ok: false, error: e instanceof LlmError ? e.message : 'ما قدرنا نوصل للموديل' });
-  }
+  const { key } = aiKey();
+  if (!key) return c.json({ ok: false, error: NO_KEY });
+  return c.json(await pingModel(key));
 });
 
 // ── test chat ──
 const sandboxOf = (c: Context<any>): Row | undefined => get('SELECT * FROM chat_sessions WHERE id=? AND workspace_id=? AND sandbox=1', c.req.param('id'), ws(c));
 
 adminApp.post('/assistant/test', atLeast('editor'), async (c) => {
-  if (!config.aiKey) return c.json({ error: 'ما في مفتاح للموديل: ضيف AI_API_KEY بإعدادات التطبيق بـ Coolify' }, 409);
+  if (!hasAiKey()) return c.json({ error: NO_KEY }, 409);
   const b = await c.req.json().catch(() => ({})) as { productId?: unknown; pageId?: unknown };
   const pageId = typeof b.pageId === 'string' ? b.pageId : '';
   if (!pageId && (typeof b.productId !== 'string' || !b.productId)) return c.json({ error: 'اختار منتج أو صفحة' }, 400);
@@ -57,14 +55,14 @@ adminApp.post('/assistant/test', atLeast('editor'), async (c) => {
 
 adminApp.get('/assistant/test/:id', (c) => {
   const s = sandboxOf(c);
-  return s ? c.json({ ...chatView(s), sandboxOrder: JSON.parse(s.order_json) }) : c.json({ error: 'المحادثة غير موجودة' }, 404);
+  return s ? c.json({ ...chatView(s), blocked: !!s.blocked_at, sandboxOrder: JSON.parse(s.order_json) }) : c.json({ error: 'المحادثة غير موجودة' }, 404);
 });
 
 adminApp.post('/assistant/test/:id/messages', atLeast('editor'), async (c) => {
   if (!rateLimit(`assistant_test:${ws(c)}`, 120, 600_000).ok) return c.json({ error: 'رسائل كتير ورا بعض، استنى شوي' }, 429);
   const s = sandboxOf(c);
   if (!s) return c.json({ error: 'المحادثة غير موجودة' }, 404);
-  if (ENDED.has(s.state)) return c.json({ error: 'هالمحادثة انتهت، ابدأ وحدة جديدة', state: s.state }, 410);
+  if (ENDED.has(shownState(s))) return c.json({ error: s.blocked_at ? 'المحادثة محظورة: فكّ الحظر أو ابدأ وحدة جديدة' : 'هالمحادثة انتهت، ابدأ وحدة جديدة', state: shownState(s) }, 410);
   const b = await c.req.json().catch(() => null) as { text?: unknown } | null;
   const text = typeof b?.text === 'string' ? b.text.trim() : '';
   if (!text || text.length > MAX_LEN) return c.json({ error: 'اكتب رسالة' }, 400);
@@ -83,15 +81,18 @@ adminApp.post('/assistant/test/:id/messages', atLeast('editor'), async (c) => {
 const STATES = ['ACTIVE', 'WAITING_FOR_CUSTOMER', 'CONFIRMED', 'REJECTED', 'CALLBACK_REQUESTED', 'HUMAN_HANDOFF', 'EXPIRED', 'CLOSED', 'FAILED'];
 adminApp.get('/chats', (c) => {
   const state = c.req.query('state');
-  const rows = all(`SELECT s.id, s.order_number, s.state, s.outcome, s.details, s.user_msgs, s.created_at, s.updated_at, s.order_json, p.name page_name, p.slug
-    FROM chat_sessions s LEFT JOIN pages p ON p.id=s.page_id WHERE s.workspace_id=? AND s.sandbox=0 ${state && STATES.includes(state) ? 'AND s.state=?' : ''}
-    ORDER BY s.created_at DESC LIMIT 200`, ...[ws(c), ...(state && STATES.includes(state) ? [state] : [])]);
+  // BLOCKED is not a state: the conversation keeps its own, and the flag says the assistant stopped.
+  const where = state === 'BLOCKED' ? 'AND s.blocked_at>0' : state && STATES.includes(state) ? 'AND s.state=?' : '';
+  const rows = all(`SELECT s.id, s.order_number, s.state, s.outcome, s.details, s.user_msgs, s.created_at, s.updated_at, s.order_json, s.blocked_at, p.name page_name, p.slug
+    FROM chat_sessions s LEFT JOIN pages p ON p.id=s.page_id WHERE s.workspace_id=? AND s.sandbox=0 ${where}
+    ORDER BY s.created_at DESC LIMIT 200`, ...[ws(c), ...(where.includes('?') ? [state!] : [])]);
   const counts = Object.fromEntries(all(`SELECT state, COUNT(*) n FROM chat_sessions WHERE workspace_id=? AND sandbox=0 AND created_at>? GROUP BY state`, ws(c), Date.now() - 30 * 864e5).map((r) => [r.state, r.n]));
+  const blocked = get(`SELECT COUNT(*) n FROM chat_sessions WHERE workspace_id=? AND sandbox=0 AND blocked_at>0`, ws(c))!.n;
   return c.json({
-    counts,
+    counts, blocked: Number(blocked),
     chats: rows.map((r) => {
       const o = JSON.parse(r.order_json);
-      return { id: r.id, orderNumber: r.order_number, state: r.state, outcome: r.outcome, details: r.details ?? '', messages: r.user_msgs, createdAt: r.created_at, updatedAt: r.updated_at, page: r.page_name ?? '', slug: r.slug ?? '', customer: o.customer?.name ?? '', cod: o.cod, currency: o.currency };
+      return { id: r.id, orderNumber: r.order_number, state: r.state, outcome: r.outcome, details: r.details ?? '', blocked: !!r.blocked_at, messages: r.user_msgs, createdAt: r.created_at, updatedAt: r.updated_at, page: r.page_name ?? '', slug: r.slug ?? '', customer: o.customer?.name ?? '', cod: o.cod, currency: o.currency };
     }),
   });
 });
@@ -109,5 +110,14 @@ adminApp.get('/chats/:id', (c) => {
     if (m.role === 'system') out.push({ kind: 'note', text: api.content, at: m.at });
     return out;
   });
-  return c.json({ id: s.id, orderNumber: s.order_number, state: s.state, outcome: s.outcome, details: s.details ?? '', sandbox: !!s.sandbox, order: JSON.parse(s.order_json), messages: msgs });
+  return c.json({ id: s.id, orderNumber: s.order_number, state: s.state, outcome: s.outcome, details: s.details ?? '', sandbox: !!s.sandbox, blocked: !!s.blocked_at, offtopic: Number(s.offtopic ?? 0), order: JSON.parse(s.order_json), messages: msgs });
+});
+
+/** A blocked conversation goes on: the off-topic count starts from zero. The order was never touched. Test chats too. */
+adminApp.post('/chats/:id/unblock', atLeast('publisher'), (c) => {
+  const s = get('SELECT * FROM chat_sessions WHERE id=? AND workspace_id=?', c.req.param('id'), ws(c));
+  if (!s) return c.json({ error: 'المحادثة غير موجودة' }, 404);
+  if (!s.blocked_at) return c.json({ ok: true, already: true });
+  unblockChat(s, c.get('user').email);
+  return c.json({ ok: true });
 });

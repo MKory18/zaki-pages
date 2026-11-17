@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Copy, ExternalLink, MessagesSquare, Package, PencilLine, Plus, ShoppingBag, Sparkles, Wrench, X } from 'lucide-react';
 import { api, fmt, navigate, when } from './api.ts';
-import { STATE_AR } from './Assistant.tsx';
+import { BLOCKED_AR, STATE_AR, UnblockButton } from './Assistant.tsx';
 
 interface StorePage { id: string; name: string; slug: string; status: string; productId: string; image: string; url: string; views: number; chats: number; orders: number; confirmed: number }
-interface StoreOrder { chatId: string; orderNumber: string; state: string; page: string; customer: string; city: string; cod: number; currency: string; details: string; at: number }
+interface StoreOrder { chatId: string; orderNumber: string; state: string; page: string; customer: string; city: string; cod: number; currency: string; details: string; blocked: boolean; at: number }
 const pct = (a: number, b: number) => (b ? `${Math.round((a / b) * 100)}%` : '—');
 
 /** Product pages for ad traffic: «اطلب الآن» opens the assistant, which takes the order in the chat. */
@@ -47,12 +47,13 @@ export function Store({ canEdit }: { canEdit: boolean }) {
       : <table className="tbl as-tbl"><thead><tr><th>الوقت</th><th>الطلب</th><th>الزبون</th><th>المدينة</th><th>المبلغ</th><th>الصفحة</th><th>الحالة</th></tr></thead><tbody>
         {data.orders.map((o) => <tr key={o.chatId} tabIndex={0} onClick={async () => setChat(await api(`/chats/${o.chatId}`))}>
           <td>{when(o.at)}</td><td dir="ltr">{o.orderNumber}</td><td>{o.customer}{o.details && <small className="as-details">📝 {o.details}</small>}</td><td>{o.city}</td>
-          <td>{fmt(o.cod)} {o.currency}</td><td>{o.page}</td><td><span className={`as-state ${o.state === 'CONFIRMED' ? 'ok' : ''}`}>{STATE_AR[o.state] ?? o.state}</span></td></tr>)}
+          <td>{fmt(o.cod)} {o.currency}</td><td>{o.page}</td><td><span className={`as-state ${o.state === 'CONFIRMED' ? 'ok' : ''}`}>{STATE_AR[o.state] ?? o.state}</span>{o.blocked && <> <span className="as-state bad">{BLOCKED_AR}</span></>}</td></tr>)}
       </tbody></table>}
     {picking && <ProductPicker onClose={() => setPicking(false)} onCreated={(r) => { setPicking(false); void load(); setMsg('انعملت الصفحة وانشرت. انسخ رابطها وحطه بالإعلان.'); void copy(r.url); }} />}
     {chat && <div className="as-drawer" role="dialog" aria-modal="true" aria-label={`محادثة الطلب ${chat.orderNumber}`} onClick={(e) => e.target === e.currentTarget && setChat(null)}>
       <div className="as-drawer-p">
-        <div className="as-drawer-h"><div><b dir="ltr">{chat.orderNumber}</b> <small className="muted">{chat.order?.customer?.name} · {chat.order?.customer?.city}</small></div>
+        <div className="as-drawer-h"><div><b dir="ltr">{chat.orderNumber}</b> <small className="muted">{chat.order?.customer?.name} · {chat.order?.customer?.city}</small>
+          {chat.blocked && <> <span className="as-state bad">{BLOCKED_AR}</span>{canEdit && <UnblockButton chatId={chat.id} onDone={async () => { setChat(await api(`/chats/${chat.id}`)); void load(); }} />}</>}</div>
           <button type="button" className="tb-btn" aria-label="إغلاق" onClick={() => setChat(null)}><X size={18} /></button></div>
         <div className="as-log">{chat.messages.map((m: any, i: number) => m.kind === 'tool' ? <div key={i} className="as-tool flat"><Wrench size={13} /> <span dir="ltr">{m.text.slice(0, 160)}</span></div>
           : m.kind === 'result' || m.kind === 'note' ? null : <div key={i} className={`as-b ${m.kind === 'user' ? 'u' : 'a'}`}><p>{m.text}</p></div>)}</div>

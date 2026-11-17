@@ -15,6 +15,7 @@ import { fontFaces, themeVars as vars } from '../src/server/render/theme.ts';
 import { themeSchema } from '../src/shared/sections.ts';
 import { existsSync } from 'node:fs';
 import { isPrivateAddress } from '../src/server/net-guard.ts';
+import { INTAKE_PROMPT, SYSTEM_PROMPT, TOPIC_PROMPT } from '../src/server/chat-prompt.ts';
 
 const product: OmsProduct = {
   id: 'p', sku: 's', name: 'منتج', description: '', images: ['/x.png'], basePrice: 15, currency: 'JOD', minorUnit: 3, country: 'JO', storeName: 'متجر', status: 'ACTIVE', storeActive: true, availableStock: 5,
@@ -374,7 +375,7 @@ test('clothes rail: one piece per item, drawn when there is no photo, tagged wit
   assert.match(html, /data-rl-order>اطلب هذا اللون</);
   assert.match(html, /class="rl-cta" href="#lp-form" data-go>تسوّق التشكيلة/);
   assert.match(html, /<div class="rl-x" hidden><h3>هودي كحلي<\/h3>/);
-  assert.match(html, /id="f-city"/, 'the order form keeps its city list');
+  assert.match(html, /<input type="radio" name="city"/, 'the order form keeps its city list');
   assert.match(html, /id="f-notes"/, 'and its notes box, where the chosen colour goes');
   assert.ok(html.includes('.s.rail:not(.hero):not(.fs){opacity:1;transform:none}'), 'the first screen never waits for the reveal');
 
@@ -428,4 +429,33 @@ test('the clothes structure: rail first, then looks, offers and the order form, 
   const vars = renderFragment(input(c)).vars;
   assert.match(vars, /--bg:#f5f3fb/);
   assert.match(vars, /--rb:999px/);
+});
+
+test('the assistant says it is an automated assistant when asked, in the order chat and the store chat; and stays on topic', () => {
+  for (const p of [SYSTEM_PROMPT, `${SYSTEM_PROMPT}\n\n${INTAKE_PROMPT}`]) {
+    assert.match(p, /If asked, say plainly that you are an AI virtual assistant \(مساعدة آلية\)/);
+    assert.match(p, /Stay on the order and the store's products/);
+  }
+  assert.match(TOPIC_PROMPT, /exactly one word: ON or OFF/);
+  assert.match(TOPIC_PROMPT, /asking whether the assistant is a bot, greetings, thanks/, 'greetings, thanks and asking about the bot are on topic');
+  assert.match(TOPIC_PROMPT, /complaints about the order/);
+  assert.match(TOPIC_PROMPT, /When unsure, answer ON\./);
+});
+
+test('governorates: one tap per region in a labelled group, a text box with no list, address-only untouched', () => {
+  const c = buildContent('offer-first', DESIGNS[0].id, product);
+  const regions = Array.from({ length: 14 }, (_, i) => ({ id: `r${i}`, name: `R${i} <b>` }));
+  for (const mode of ['public', 'preview'] as const) {
+    const html = renderPage({ ...input(c, mode), geo: { country: 'SY', regions } });
+    assert.ok(!html.includes('<select id="f-city"') && !html.includes('select name="city"'), `${mode}: no select`);
+    assert.equal((html.match(/<input type="radio" name="city" value="R\d+ &lt;b&gt;" required aria-describedby="e-city">/g) ?? []).length, 14, `${mode}: one escaped radio per region`);
+    assert.match(html, /<fieldset class="fld cg" data-f="city"><legend>المدينة \/ المحافظة<\/legend><div class="cgg">/, `${mode}: a named group`);
+    assert.match(html, /<div class="err" id="e-city"><\/div><\/fieldset>/, `${mode}: error slot the island fills`);
+  }
+  const none = renderPage({ ...input(c), geo: { country: 'SY', regions: [] } });
+  assert.match(none, /<input id="f-city" name="city" maxlength="60"/, 'no regions: a text box');
+  assert.ok(!none.includes('type="radio" name="city"'));
+  const addr = { ...c, sections: c.sections.map((s) => (s.type === 'form' ? { ...s, cityField: 'address' as const } : s)) };
+  const a = renderPage({ ...input(addr), geo: { country: 'SY', regions } });
+  assert.ok(a.includes('data-addr-only') && !a.includes('name="city"') && a.includes('<textarea id="f-address"'), 'address-only: one box, no list');
 });

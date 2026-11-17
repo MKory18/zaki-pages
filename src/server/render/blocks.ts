@@ -228,6 +228,16 @@ function field(id: string, label: string, control: string): string {
   return `<div class="fld" data-f="${id}"><label for="f-${id}">${label}</label>${control}<div class="err" id="e-${id}"></div></div>`;
 }
 
+/**
+ * The governorate: one tap per region (radios, so arrow keys and screen readers work natively) when the OMS
+ * has a list, else a text box. The island reads `form.elements.city` — a RadioNodeList's `.value` is the checked one.
+ */
+function cityField(regions: { name: string }[]): string {
+  if (!regions.length) return field('city', 'المدينة / المحافظة', `<input id="f-city" name="city" maxlength="60" autocomplete="address-level1">`);
+  const taps = regions.map((x) => `<label class="cgo"><input type="radio" name="city" value="${e(x.name)}" required aria-describedby="e-city"><span>${e(x.name)}</span></label>`).join('');
+  return `<fieldset class="fld cg" data-f="city"><legend>المدينة / المحافظة</legend><div class="cgg">${taps}</div><div class="err" id="e-city"></div></fieldset>`;
+}
+
 const form: R<'form'> = (s, c) => {
   // A store page takes the order in the chat: the form's place holds the button that opens it.
   if (c.store) {
@@ -254,15 +264,12 @@ const form: R<'form'> = (s, c) => {
       }).join('')}</fieldset>`;
     }
   }
-  const regions = c.geo?.regions ?? [];
-  const city = regions.length
-    ? `<select id="f-city" name="city" autocomplete="address-level1"><option value="">اختر المدينة أو المحافظة</option>${regions.map((x) => `<option>${e(x.name)}</option>`).join('')}</select>`
-    : `<input id="f-city" name="city" maxlength="60" autocomplete="address-level1">`;
+  const city = cityField(c.geo?.regions ?? []);
   // «خانة العنوان بس»: one box for the whole address, no city list; the team sets the region when confirming.
   const addressOnly = s.cityField === 'address';
   const where = addressOnly
     ? field('address', 'العنوان', `<textarea id="f-address" name="address" autocomplete="street-address" maxlength="200" rows="2" placeholder="المدينة، المنطقة، الشارع، أقرب معلم"></textarea>`)
-    : `${field('city', 'المدينة / المحافظة', city)}${field('address', 'العنوان', `<input id="f-address" name="address" autocomplete="street-address" maxlength="200">`)}`;
+    : `${city}${field('address', 'العنوان', `<input id="f-address" name="address" autocomplete="street-address" maxlength="200">`)}`;
   const opt = (mode: string) => (mode === 'optional' ? ' <small>(اختياري)</small>' : '');
   const name = field('full_name', 'الاسم الكامل', `<input id="f-full_name" name="full_name" autocomplete="name" maxlength="80" data-first>`);
   const phone = field('phone', 'رقم الهاتف', `<input id="f-phone" name="phone" type="tel" inputmode="tel" dir="ltr" autocomplete="tel" maxlength="25" placeholder="${r?.example ?? '07xxxxxxxx'}">`);
@@ -272,7 +279,7 @@ const form: R<'form'> = (s, c) => {
     : field('notes', 'ملاحظات', `<textarea id="f-notes" name="notes" maxlength="500"></textarea>`)) : '';
   const initial = sel?.price ?? c.product?.basePrice ?? 0;
   const inner = isPreview(c)
-    ? `<div class="card">${picker}${name}${phone}${addressOnly ? where : field('city', 'المدينة / المحافظة', city)}<button class="btn wide" type="button"${ed(c, 'submitLabel')}>${e(s.submitLabel)}</button></div>`
+    ? `<div class="card">${picker}${name}${phone}${addressOnly ? where : city}<button class="btn wide" type="button"${ed(c, 'submitLabel')}>${e(s.submitLabel)}</button></div>`
     : `<form id="lp-form" class="card ${s.formStyle}" novalidate data-alt="${s.altPhone}"${addressOnly ? ' data-addr-only' : ''} data-notes-mode="${s.notes}" data-submit="${e(s.submitLabel)}">
 ${picker}<div class="row2">${name}${phone}</div>${alt}${where}${notes}
 <div class="hp" aria-hidden="true"><input name="website" tabindex="-1" autocomplete="off"></div>

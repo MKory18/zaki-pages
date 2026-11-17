@@ -2,11 +2,11 @@
 // browser that placed the order; changing an id or an order number in the page reaches nothing.
 import { streamSSE } from 'hono/streaming';
 import { get, rateLimit } from './db.ts';
-import { config } from './config.ts';
+import { hasAiKey } from './ai-key.ts';
 import { oms } from './oms.ts';
 import { ATTR_KEYS } from './store.ts';
 import { clientIp, publicApp, sameOrigin } from './public.ts';
-import { ChatBusy, ChatDuplicate, chatView, closeChat, ENDED, MAX_LEN, MAX_USER_MSGS, openIntake, runTurn, sessionFor } from './chat.ts';
+import { ChatBusy, ChatDuplicate, chatView, closeChat, ENDED, MAX_LEN, MAX_USER_MSGS, openIntake, runTurn, sessionFor, shownState } from './chat.ts';
 
 const CID = /^[A-Za-z0-9-]{8,64}$/;
 
@@ -24,7 +24,8 @@ publicApp.post('/lp-api/chat/:id/messages', async (c) => {
   if (!rl.ok) { c.header('Retry-After', String(rl.retryAfter)); return c.json({ error: `رسائل كتير ورا بعض، جرّب بعد ${rl.retryAfter} ثانية` }, 429); }
   const s = sessionFor(c.req.param('id'), c.req.header('x-chat-token'));
   if (!s) return c.json({ error: 'المحادثة غير موجودة' }, 404);
-  if (ENDED.has(s.state)) return c.json({ error: s.state === 'EXPIRED' ? 'انتهت مدة هالمحادثة. فريقنا رح يتواصل معك لتأكيد الطلب.' : 'هالمحادثة انسكّرت.', state: s.state }, 410);
+  const shown = shownState(s);
+  if (ENDED.has(shown)) return c.json({ error: shown === 'EXPIRED' ? 'انتهت مدة هالمحادثة. فريقنا رح يتواصل معك لتأكيد الطلب.' : 'هالمحادثة انسكّرت.', state: shown }, 410);
   if (s.user_msgs >= MAX_USER_MSGS) return c.json({ error: 'وصلنا لحد الرسائل بهالمحادثة. فريقنا رح يتواصل معك.' }, 429);
   const b = await c.req.json().catch(() => null) as { text?: unknown; cid?: unknown } | null;
   const text = typeof b?.text === 'string' ? b.text.trim() : '';
@@ -52,7 +53,7 @@ publicApp.post('/lp-api/store-chat/:slug', async (c) => {
   if (!sameOrigin(c)) return c.json({ error: 'طلب غير مسموح' }, 403);
   const ip = clientIp(c);
   if (!rateLimit(`store_chat:${ip}`, 20, 600_000).ok) return c.json({ error: 'محاولات كثيرة جدًا، جرّب بعد شوي' }, 429);
-  if (!config.aiKey) return c.json({ error: 'المحادثة مش متاحة هلأ' }, 503);
+  if (!hasAiKey()) return c.json({ error: 'المحادثة مش متاحة هلأ' }, 503);
   const slug = c.req.param('slug');
   const page = /^[a-z0-9-]{2,60}$/.test(slug) ? get(`SELECT * FROM pages WHERE slug=? AND status='published' AND kind='store'`, slug) : undefined;
   if (!page?.product_id) return c.json({ error: 'الصفحة غير موجودة' }, 404);
