@@ -461,8 +461,8 @@ test('governorates: one tap per region in a labelled group, a text box with no l
   assert.ok(a.includes('data-addr-only') && !a.includes('name="city"') && a.includes('<textarea id="f-address"'), 'address-only: one box, no list');
 });
 
-// ── ad attribution (contracts/pages-mediabuyer.v1.json, a verbatim copy of the media buyer's proposal,
-//    iahmed30004000-wq/zaki-mediabuyer PR #52) ──
+// ── ad attribution (contracts/pages-mediabuyer.v1.json: the media buyer's proposal, iahmed30004000-wq/zaki-mediabuyer
+//    PR #52, plus the earlier keys added as optional fields by the owner's decision of 17/11; Pages is the source of truth) ──
 
 /** A small draft-07 checker: the keywords the contract's request schema uses, and nothing else. */
 type Schema = { type?: string | string[]; required?: string[]; properties?: Record<string, Schema>; additionalProperties?: boolean; enum?: unknown[]; pattern?: string; maxLength?: number };
@@ -506,7 +506,7 @@ test('attribution: the checker itself accepts the contract example and refuses w
   assert.ok(check(orderSchema, {}).some((e) => e.includes('required')));
 });
 
-test('attribution: the order payload validates against the contract schema; the only extra keys are the earlier ones the OMS branch reads', () => {
+test('attribution: the whole order payload, earlier keys included, validates strictly against the contract schema', () => {
   const a = omsAttribution(fromAd);
   assert.deepEqual(check(orderSchema, { attribution: contractView(a) }), [], 'the contract keys alone validate strictly');
   assert.deepEqual(contractView(a), {
@@ -514,9 +514,10 @@ test('attribution: the order payload validates against the contract schema; the 
     utm_source: 'fb', utm_medium: 'Facebook_Mobile_Feed', fbclid: 'IwAR0example', fbc: 'fb.1.1762200000000.IwAR0example', fbp: 'fb.1.1762200000000.1234567890',
     landing_url: 'https://pages.zakiai.io/lp/kamaa-eye-water',
   });
-  // The whole object, checked as sent: every complaint is about a key PR #1 already sent and the OMS branch reads.
-  const extra = check(orderSchema, { attribution: a }).map((e) => /^\$\.attribution\.(\w+): not allowed$/.exec(e)?.[1] ?? e);
-  assert.ok(extra.length > 0 && extra.every((k) => (LEGACY_KEYS as readonly string[]).includes(k)), extra.join('; '));
+  // The whole object, checked as sent: the earlier keys PR #1 sent (and the OMS branch reads) are optional fields of the contract now (owner, 17/11).
+  assert.deepEqual(check(orderSchema, { attribution: a }), [], 'the whole object validates strictly');
+  const props = Object.keys((orderSchema as any).properties.attribution.properties);
+  for (const k of LEGACY_KEYS) assert.ok(props.includes(k), `${k} is an optional field of the contract`);
   for (const k of ['utm_content', 'utm_campaign', 'utm_term'] as const) assert.equal(a[k], fromAd[k], `${k} still goes, unchanged`);
   // A page with no tags at all: an object the contract accepts as is.
   const none = omsAttribution(undefined, 'https://pages.zakiai.io/lp/honey');
