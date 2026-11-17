@@ -1,6 +1,7 @@
 // Store product pages: «اطلب الآن» opens the assistant, which takes the order in the chat (intake mode)
 // and places it through the same pipeline as the landing form: same checks, OMS pricing, pixels, Telegram.
 import { audit, bumpDims, get, run, uid, type Row } from './db.ts';
+import { fbcOf } from './capi-outcome.ts';
 import { oms } from './oms.ts';
 import { placeOrder, type PlaceResult } from './services.ts';
 import { notifyOrder } from './telegram.ts';
@@ -53,7 +54,7 @@ export async function placeChatOrder(s: Row, f: IntakeFields): Promise<PlaceResu
       address: f.address, city: f.city, notes: [f.notes, s.details ? `تفاصيل: ${s.details}` : ''].filter(Boolean).join(' — ') || undefined,
       campaign: a.c, deviceClass: deviceClass(visit.ua ?? ''), attribution: a,
     },
-    match: { phone: f.phone, city: f.city, country: product.country, ip: visit.ip ?? 'local', ua: visit.ua ?? '', name: f.full_name, fbp: a.fbp, fbc: a.fbc, ttclid: a.ttclid, ttp: a.ttp, sccid: a.sccid, scid: a.scid, ga: a.ga },
+    match: { phone: f.phone, city: f.city, country: product.country, ip: visit.ip ?? 'local', ua: visit.ua ?? '', name: f.full_name, fbp: a.fbp, fbc: fbcOf(a), ttclid: a.ttclid, ttp: a.ttp, sccid: a.sccid, scid: a.scid, ga: a.ga },
     source: a.utm_source ?? '',
   });
   if (result.kind === 'sent' || result.kind === 'queued') {

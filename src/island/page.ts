@@ -1,5 +1,6 @@
 // The only JavaScript a shopper downloads. Displays numbers the server returns; computes none.
-import { createEngine, type Px } from './tracking.ts';
+import { createCustom, createEngine, metaLoaded, type Params, type Px } from './tracking.ts';
+import { fired as fxFired, newFunnelId, shouldFire, type FunnelData, type FunnelEvent, type FunnelState } from '../shared/funnel.ts';
 import { mountChat, rememberChat, storedChat, type ChatHandle } from './chat.ts';
 import { mountLooks, mountRails } from './rail.ts';
 import { attrCookie, captureAttribution, DEFAULT_ATTR_DAYS, readAttrCookie } from '../shared/attribution.ts';
@@ -8,7 +9,7 @@ interface Cfg {
   id: string; slug: string; v: string;
   p: { id: string; name: string; base: number } | null;
   cur: string; lab: string; min: number;
-  o: { id: string; n: string; pr: number; d: boolean }[];
+  o: { id: string; n: string; pr: number; d: boolean; q?: number }[];
   ph: { d?: string; r?: string; f?: boolean; e: string };
   px: Px[];
   wa: { on: boolean; l: string; m: string; n: string };
@@ -35,6 +36,7 @@ function consentOk(): boolean {
   try { return localStorage.getItem('lp_consent') === '1'; } catch { return false; }
 }
 const track = createEngine(c.px, consentOk);
+const custom = createCustom(c.px, consentOk);
 
 // ── attribution: the ad this visit came from (src/shared/attribution.ts has the rules) ──
 // Kept in a first-party cookie (zp_attr, c.ad days, this host only) so a visitor who comes back later still
@@ -63,12 +65,47 @@ const attrOut = () => ({ ...attr, ...Object.fromEntries(([['fbp', '_fbp'], ['fbc
 const seenKey = `lp_seen_${c.id}`, now = new Date(), dayKey = now.toISOString().slice(0, 10);
 let isNew = 0;
 try { if (localStorage.getItem(seenKey) !== dayKey) { localStorage.setItem(seenKey, dayKey); isNew = 1; } } catch { isNew = 1; }
-function beacon(t: string) {
-  const body = JSON.stringify({ p: c.id, v: c.v, t, u: attr.utm_source || '', w: now.getDay(), h: now.getHours(), n: t === 'view' ? isNew : 0 });
+function beacon(t: string, extra: Record<string, unknown> = {}) {
+  const body = JSON.stringify({ p: c.id, v: c.v, t, u: attr.utm_source || '', w: now.getDay(), h: now.getHours(), n: t === 'view' ? isNew : 0, ...extra });
   if (!navigator.sendBeacon?.('/lp-api/e', body)) fetch('/lp-api/e', { method: 'POST', body, keepalive: true }).catch(() => {});
 }
 beacon('view');
 track('PageView');
+
+/**
+ * The order's Purchase in the browser, and a beacon saying which pixels fired it (and on which Meta's library
+ * never loaded, which an ad blocker does), so «البكسل» can set the browser's count beside the server's.
+ */
+function purchase(a: Params) {
+  const sent = track('Purchase', a);
+  if (!a.eventId || !sent.length) return;
+  const meta = sent.filter((p) => p.platform === 'META').map((p) => p.pixelId);
+  const t0 = Date.now();
+  const report = () => {
+    const blocked = meta.length && !metaLoaded() ? meta : [];
+    beacon('px', { e: a.eventId, x: sent.map((p) => p.pixelId).filter((id) => !blocked.includes(id)), k: blocked });
+  };
+  if (!meta.length || metaLoaded()) return report();
+  const iv = window.setInterval(() => { if (metaLoaded() || Date.now() - t0 > 4000) { clearInterval(iv); report(); } }, 250);
+}
+
+// ── the order-form funnel: Meta custom events, browser and server with one event id (src/shared/funnel.ts) ──
+const fxKey = `lp_fx_${c.id}`;
+let fxState: FunnelState = (() => { try { return JSON.parse(ss.get(fxKey) || '{}') as FunnelState; } catch { return {}; } })();
+const hasMeta = c.px.some((p) => p.platform === 'META');
+/** Fires one meaning once per session (OfferSelected: once per offer change). Returns the event id, or '' when it did not fire. */
+function fx(name: FunnelEvent, data: FunnelData, key = '', viaServer = true): string {
+  if (!hasMeta || !consentOk() || !shouldFire(fxState, name, key)) return '';
+  const id = newFunnelId();
+  fxState = fxFired(fxState, name, key);
+  ss.set(fxKey, JSON.stringify(fxState));
+  custom(name, data as Record<string, unknown>, id);
+  if (viaServer) {
+    const a = attrOut();
+    fetch(`/lp-api/fx/${c.slug}`, { method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'omit', keepalive: true, body: JSON.stringify({ e: name, id, d: data, attr: { fbp: a.fbp, fbc: a.fbc } }) }).catch(() => {});
+  }
+  return id;
+}
 if (c.p) track('ViewContent', { ids: [c.p.id], name: c.p.name, value: c.p.base, currency: c.cur });
 
 // ── smooth jump to the form ──
@@ -95,7 +132,7 @@ document.addEventListener('click', (ev) => {
 let intakeBusy = false;
 /** An order placed in the chat counts as a sale on the ad platforms, with the same event id the server sends. */
 function onPlaced(d: { orderNumber?: string; total?: number; currency?: string; eventId?: string }) {
-  if (d.orderNumber && d.total != null) track('Purchase', { ids: c.p ? [c.p.id] : undefined, name: c.p?.name, value: d.total, currency: d.currency, orderId: d.orderNumber, eventId: d.eventId });
+  if (d.orderNumber && d.total != null) purchase({ ids: c.p ? [c.p.id] : undefined, name: c.p?.name, value: d.total, currency: d.currency, orderId: d.orderNumber, eventId: d.eventId });
 }
 async function startIntake(offerId: string) {
   // The same visitor comes back to the same conversation; a new one only for a new visit.
@@ -141,6 +178,7 @@ function setOffer(id: string) {
     const sp = $('#lp-sp'); if (sp) sp.textContent = money(o.pr);
   }
   void quote();
+  if (o) fx('OfferSelected', { offer_id: o.id, offer_name: o.n, ...(o.q ? { qty: o.q } : {}), value: o.pr, currency: c.cur }, o.id);
 }
 
 // ── server-computed quote: the total the customer will actually pay ──
@@ -234,7 +272,10 @@ function saveLead() {
   const sig = JSON.stringify(body);
   if (sig === leadSent) return;
   leadSent = sig;
-  fetch(`/lp-api/lead/${c.slug}`, { method: 'POST', headers: { 'content-type': 'application/json' }, keepalive: true, body: sig }).catch(() => { leadSent = ''; });
+  // The first save of the session is the AbandonedCart: the browser fires it, the server sends its copy with the cart.
+  const o = curOffer();
+  const fxId = fx('AbandonedCart', { value: o?.pr ?? c.p?.base, currency: c.cur, ...(o ? { offer_id: o.id } : {}) }, '', false);
+  fetch(`/lp-api/lead/${c.slug}`, { method: 'POST', headers: { 'content-type': 'application/json' }, keepalive: true, body: JSON.stringify({ ...body, offerId: offer || undefined, ...(fxId ? { fx: fxId } : {}) }) }).catch(() => { leadSent = ''; });
 }
 const LEAD_FIELDS = new Set(['full_name', 'phone', 'city']);
 
@@ -243,13 +284,20 @@ if (form) {
   form.addEventListener('change', (ev) => {
     const t = ev.target as HTMLInputElement;
     if (t.name === 'offer') { setOffer(t.value); atc(); }
-    if (t.name === 'city') { setErr('city', ''); void quote(); }
+    if (t.name === 'city') {
+      setErr('city', ''); void quote();
+      // A governorate tap or a pick from the list says which; typed text only says that one was given.
+      if (t.type === 'radio' || t.tagName === 'SELECT') fx('GovernorateSelected', { governorate: t.value });
+      else if (t.value.trim().length >= 2) fx('GovernorateSelected', {});
+    }
     if (LEAD_FIELDS.has(t.name)) saveLead();
   });
   form.addEventListener('input', (ev) => {
     const t = ev.target as HTMLInputElement;
     if (!t.name || t.name === 'offer') return;
     setErr(t.name, ''); ic();
+    // FormStart: the first typing in the form, the moment InitiateCheckout marks (which stays as it is).
+    fx('FormStart', { value: intent().value, currency: c.cur });
     if (LEAD_FIELDS.has(t.name)) { clearTimeout(leadTimer); leadTimer = window.setTimeout(saveLead, 1200); }
   });
   $('[data-more]', form)?.addEventListener('click', (ev) => {
@@ -312,7 +360,7 @@ function placed(j: any, v: (n: string) => string) {
     form!.appendChild(b); form!.scrollIntoView({ behavior: 'smooth', block: 'center' });
     return;
   }
-  if (j.orderNumber && j.total != null) track('Purchase', { ids: c.p ? [c.p.id] : undefined, name: c.p?.name, value: j.total, currency: j.currency, orderId: j.orderNumber, eventId: j.eventId });
+  if (j.orderNumber && j.total != null) purchase({ ids: c.p ? [c.p.id] : undefined, name: c.p?.name, value: j.total, currency: j.currency, orderId: j.orderNumber, eventId: j.eventId });
   const num = j.orderNumber as string | undefined;
   const digitsWa = c.wa.n.replace(/\D/g, '');
   const waBtn = c.wa.on && num && digitsWa.length >= 8

@@ -132,6 +132,18 @@ addColumn('leads', 'oms_recovered_at', 'INTEGER');
 addColumn('leads', 'attribution', 'TEXT');
 // The owner's own description of each product, for the assistant, whatever page sells it.
 db.exec(`CREATE TABLE IF NOT EXISTS product_info (workspace_id TEXT NOT NULL, product_id TEXT NOT NULL, info TEXT NOT NULL, updated_by TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(workspace_id, product_id));`);
+// Every server conversion call and what the platform answered (proof the events reach Meta). No customer data:
+// ids, the HTTP status, Meta's events_received and fbtrace_id, and an error with any token scrubbed out.
+db.exec(`
+CREATE TABLE IF NOT EXISTS capi_log (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT NOT NULL, pixel_row TEXT NOT NULL, platform TEXT NOT NULL, pixel_id TEXT NOT NULL,
+  event_name TEXT NOT NULL, event_id TEXT NOT NULL, order_id TEXT, order_number TEXT, sent_at INTEGER NOT NULL, day TEXT NOT NULL, http_status INTEGER NOT NULL DEFAULT 0,
+  events_received INTEGER, fbtrace_id TEXT, error_code INTEGER, error_subcode INTEGER, error_message TEXT, ok INTEGER NOT NULL DEFAULT 0, test INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS capi_log_px ON capi_log(pixel_row, sent_at DESC);
+CREATE INDEX IF NOT EXISTS capi_log_ev ON capi_log(event_id, pixel_row);
+CREATE TABLE IF NOT EXISTS pixel_daily (pixel_row TEXT NOT NULL, day TEXT NOT NULL, event_name TEXT NOT NULL, browser INTEGER NOT NULL DEFAULT 0, browser_blocked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(pixel_row, day, event_name));
+`);
+// The pixels whose browser Purchase for this order was already counted in pixel_daily (a repeat beacon counts once).
+addColumn('orders', 'px_seen', 'TEXT');
 
 export function tx<T>(fn: () => T): T {
   db.exec('BEGIN IMMEDIATE');
