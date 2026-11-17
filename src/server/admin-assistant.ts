@@ -7,17 +7,21 @@ import { all, audit, get, rateLimit, type Row } from './db.ts';
 import { config } from './config.ts';
 import { profileOf, profileSchema, saveProfile, SandboxRefused } from './assistant.ts';
 import { ChatBusy, chatView, ENDED, MAX_LEN, openSandbox, runTurn, shownState, unblockChat } from './chat.ts';
-import { complete, LlmError, modelId } from './chat-llm.ts';
+import { LlmError, pingModel } from './chat-llm.ts';
 import { OmsDown, OmsRejected } from './oms.ts';
+import { aiKey, hasAiKey } from './ai-key.ts';
+
+const NO_KEY = 'ما في مفتاح للموديل: حطّه من «الإعدادات» ← «مفتاح الذكاء الاصطناعي»، أو ضيف AI_API_KEY بإعدادات التطبيق بـ Coolify';
 
 const RANK: Record<string, number> = { viewer: 0, editor: 1, publisher: 2, owner: 3 };
 const atLeast = (role: string) => async (c: Context<any>, next: Next) => (RANK[c.get('user').role] >= RANK[role] ? next() : c.json({ error: 'ليس لديك صلاحية لهذا الإجراء' }, 403));
 const ws = (c: Context<any>): string => c.get('user').workspace_id;
 
-adminApp.get('/assistant', (c) => c.json({
-  profile: profileOf(ws(c)),
-  status: { configured: !!config.aiKey, base: config.aiBase, model: config.aiModel || null },
-}));
+adminApp.get('/assistant', (c) => {
+  const { key, source } = aiKey();
+  // Where the key comes from, never the key: «الإعدادات» (saved, encrypted) or the app's environment (Coolify).
+  return c.json({ profile: profileOf(ws(c)), status: { configured: !!key, keySource: key ? source : null, base: config.aiBase, model: config.aiModel || null } });
+});
 
 adminApp.put('/assistant', atLeast('publisher'), async (c) => {
   const parsed = profileSchema.safeParse(await c.req.json().catch(() => ({})));
@@ -29,22 +33,16 @@ adminApp.put('/assistant', atLeast('publisher'), async (c) => {
 
 /** One tiny request, to see the key, the address and the model answer. */
 adminApp.post('/assistant/ping', atLeast('editor'), async (c) => {
-  if (!config.aiKey) return c.json({ ok: false, error: 'ما في مفتاح: ضيف AI_API_KEY بإعدادات التطبيق بـ Coolify' });
-  const t = Date.now();
-  try {
-    const model = await modelId();
-    const r = await complete([{ role: 'system', content: 'Reply with one short Arabic word.' }, { role: 'user', content: 'مرحبا' }], [], () => {});
-    return c.json({ ok: true, model, ms: Date.now() - t, reply: r.content.slice(0, 120) });
-  } catch (e) {
-    return c.json({ ok: false, error: e instanceof LlmError ? e.message : 'ما قدرنا نوصل للموديل' });
-  }
+  const { key } = aiKey();
+  if (!key) return c.json({ ok: false, error: NO_KEY });
+  return c.json(await pingModel(key));
 });
 
 // ── test chat ──
 const sandboxOf = (c: Context<any>): Row | undefined => get('SELECT * FROM chat_sessions WHERE id=? AND workspace_id=? AND sandbox=1', c.req.param('id'), ws(c));
 
 adminApp.post('/assistant/test', atLeast('editor'), async (c) => {
-  if (!config.aiKey) return c.json({ error: 'ما في مفتاح للموديل: ضيف AI_API_KEY بإعدادات التطبيق بـ Coolify' }, 409);
+  if (!hasAiKey()) return c.json({ error: NO_KEY }, 409);
   const b = await c.req.json().catch(() => ({})) as { productId?: unknown; pageId?: unknown };
   const pageId = typeof b.pageId === 'string' ? b.pageId : '';
   if (!pageId && (typeof b.productId !== 'string' || !b.productId)) return c.json({ error: 'اختار منتج أو صفحة' }, 400);

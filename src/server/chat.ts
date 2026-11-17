@@ -4,6 +4,7 @@
 import { z } from 'zod';
 import { complete, type LlmMessage } from './chat-llm.ts';
 import { config } from './config.ts';
+import { hasAiKey } from './ai-key.ts';
 import { all, audit, get, run, uid, type Row } from './db.ts';
 import { hmac, safeEqual, sha256 } from './secrets.ts';
 import { oms, OmsRejected } from './oms.ts';
@@ -43,7 +44,7 @@ export const chatToken = (id: string) => hmac(config.appKey, `chat:${id}`);
 
 /** On where the page's form asks for it, or everywhere once the owner puts the assistant in charge of all pages. */
 export function chatEnabled(content: PageContent | null | undefined, workspaceId: string): boolean {
-  if (!config.aiKey) return false;
+  if (!hasAiKey()) return false;
   return profileOf(workspaceId).allPages || !!content?.sections.some((s) => s.type === 'form' && s.enabled && (s as { aiChat?: boolean }).aiChat);
 }
 

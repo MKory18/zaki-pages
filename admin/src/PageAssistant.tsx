@@ -45,7 +45,7 @@ export function PageAssistant({ value, onPatch, onTest, onProduct }: { value: Pa
   const active = !!value.aiChat || forced;
   const name = value.aiName?.trim() || g?.name || 'المساعد';
   const title = forced ? 'مشغّل لكل الصفحات من صفحة «المساعد الذكي»'
-    : g && !g.configured ? 'مفتاح الموديل ناقص (AI_API_KEY)، فالمحادثة ما رح تفتح لحد ما ينضاف'
+    : g && !g.configured ? 'مفتاح الموديل ناقص (بينحط من «الإعدادات»)، فالمحادثة ما رح تفتح لحد ما ينضاف'
     : active ? `بعد ما الزبون يضغط على زر الطلب، بتفتح محادثة مع ${name} لتأكيد الطلب` : 'شغّل محادثة تأكيد الطلب بالذكاء الاصطناعي بهالصفحة';
   return <>
     <span className="ai-group">

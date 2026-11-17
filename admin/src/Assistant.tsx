@@ -4,7 +4,7 @@ import { api, when } from './api.ts';
 import { Field, ImageInput, Toggle } from './Fields.tsx';
 
 interface Profile { name: string; subtitle: string; avatar: string; avatarY: number; welcome: string; quick: string[]; persona: string; allPages: boolean }
-interface Status { configured: boolean; base: string; model: string | null }
+interface Status { configured: boolean; keySource: 'settings' | 'env' | null; base: string; model: string | null }
 type Tab = 'profile' | 'test' | 'chats';
 
 export const STATE_AR: Record<string, string> = {
@@ -79,9 +79,9 @@ function ProfileTab({ status, profile, onSaved, canEdit }: { status: Status; pro
   return <div className="as-grid">
     <div className="as-col">
       <section className="card">
-        <div className="card-h"><div><h3><PlugZap size={17} /> الاتصال بالموديل</h3><small>المفتاح والعنوان بإعدادات التطبيق بـ Coolify، مش هون.</small></div></div>
+        <div className="card-h"><div><h3><PlugZap size={17} /> الاتصال بالموديل</h3><small>المفتاح بينحط من «الإعدادات» (المالك بس)، أو من Coolify كـ AI_API_KEY. العنوان بـ Coolify.</small></div></div>
         <dl className="as-kv">
-          <dt>المفتاح <code dir="ltr">AI_API_KEY</code></dt><dd>{status.configured ? <span className="as-ok"><CheckCircle2 size={15} /> موجود</span> : <span className="as-bad"><CircleAlert size={15} /> ناقص: المحادثة مطفية بكل الصفحات</span>}</dd>
+          <dt>المفتاح</dt><dd>{status.configured ? <span className="as-ok"><CheckCircle2 size={15} /> موجود — {status.keySource === 'settings' ? 'من الإعدادات' : 'من Coolify'}</span> : <span className="as-bad"><CircleAlert size={15} /> ناقص: المحادثة مطفية بكل الصفحات</span>}</dd>
           <dt>العنوان <code dir="ltr">AI_BASE_URL</code></dt><dd dir="ltr">{status.base}</dd>
         </dl>
         <div className="row wrap">
@@ -219,7 +219,7 @@ function TestTab({ status, profile, initialPage, canEdit }: { status: Status; pr
     } catch (e) { add({ kind: 'note', text: (e as Error).message }); } finally { setBusy(false); }
   };
 
-  if (!status.configured) return <div className="empty"><CircleAlert size={28} /><b>المفتاح ناقص</b><p>ضيف <code dir="ltr">AI_API_KEY</code> بإعدادات تطبيق Zaki Pages بـ Coolify واعمل Redeploy، وبعدين جرّب هون.</p></div>;
+  if (!status.configured) return <div className="empty"><CircleAlert size={28} /><b>المفتاح ناقص</b><p>المالك بيحط مفتاح الموديل من «الإعدادات» ← «مفتاح الذكاء الاصطناعي» (أو <code dir="ltr">AI_API_KEY</code> بـ Coolify)، وبعدين جرّب هون.</p></div>;
   return <div className="as-grid">
     <div className="as-col">
       <section className="card as-test">

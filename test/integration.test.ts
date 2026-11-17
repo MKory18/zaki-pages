@@ -25,6 +25,7 @@ const env = {
 type Reply = { text?: string; tools?: { name: string; input: object }[] };
 const claudeScript: Reply[] = [];
 const claudeCalls: any[] = [];
+const DB_AI_KEY = 'zk-db-key-saved-from-the-settings-screen';
 const topicScript: string[] = [];
 const topicCalls: any[] = [];
 function claudeSse(r: Reply): string {
@@ -64,7 +65,8 @@ before(async () => {
   graph = createServer((req, res) => { let b = ''; req.on('data', (d) => (b += d)); req.on('end', () => {
     if (req.url!.startsWith('/ai/')) {
       const key = String(req.headers.authorization ?? '').replace(/^Bearer /, '');
-      if (key !== 'zk-test-key-never-leaves-the-server') { res.writeHead(401); res.end('{"error":"auth"}'); return; }
+      // The environment's key, or the one the owner saves in «الإعدادات». A refusal quotes the key back, as some servers do.
+      if (key !== 'zk-test-key-never-leaves-the-server' && key !== DB_AI_KEY) { res.writeHead(401); res.end(JSON.stringify({ error: `Incorrect API key provided: ${key}` })); return; }
       if (req.url === '/ai/v1/models') { res.end(JSON.stringify({ object: 'list', data: [{ id: 'glm-test', object: 'model' }] })); return; }
       const body = JSON.parse(b || '{}');
       // The small request that labels a customer message ON or OFF topic: its own queue, ON unless a test says otherwise.
@@ -1351,4 +1353,88 @@ test('backfill list: the owner gets the recent orders’ ad ids, with no custome
   assert.equal((await admin('/users', { method: 'POST', body: JSON.stringify({ email, password: 'password-1234', role: 'publisher' }) })).status, 200);
   const pub = (await fetch(`${BASE}/admin-api/login`, { method: 'POST', headers: { 'content-type': 'application/json', ...ipHdr() }, body: JSON.stringify({ email, password: 'password-1234' }) })).headers.get('set-cookie')!.split(';')[0];
   assert.equal((await fetch(`${BASE}/admin-api/orders/attribution`, { headers: { cookie: pub } })).status, 403);
+});
+
+// ── the model's key from «الإعدادات» ──
+test('AI key: write-only, owner-only, wins over the environment, and deleting it falls back to the environment', async () => {
+  const view = await j(await admin('/settings/ai-key'));
+  assert.deepEqual(view, { set: false, source: 'env', envSet: true });
+  for (const who of ['publisher@x.co', 'editor@x.co']) {
+    const r = await fetch(`${BASE}/admin-api/settings/ai-key`, { method: 'PUT', headers: { cookie: await loginAs(who), 'content-type': 'application/json' }, body: JSON.stringify({ key: DB_AI_KEY }) });
+    assert.equal(r.status, 403, `${who} cannot set it`);
+  }
+  assert.equal((await admin('/settings/ai-key', { method: 'PUT', body: JSON.stringify({ key: 'short' }) })).status, 400);
+  assert.equal((await admin('/settings/ai-key', { method: 'PUT', body: JSON.stringify({ key: 'has a space inside' }) })).status, 400);
+  // «اختبر» on a key typed but not saved: a refusal never carries the key back, even when the server quoted it.
+  const wrong = 'zk-wrong-key-typed-by-mistake-123';
+  const bad = await j(await admin('/settings/ai-key/test', { method: 'POST', body: JSON.stringify({ key: wrong }) }));
+  assert.equal(bad.ok, false);
+  assert.ok(!JSON.stringify(bad).includes(wrong) && !JSON.stringify(bad).includes('mistake'), JSON.stringify(bad));
+  const good = await j(await admin('/settings/ai-key/test', { method: 'POST', body: JSON.stringify({ key: DB_AI_KEY }) }));
+  assert.equal(good.ok, true);
+  assert.equal((await j(await admin('/settings/ai-key'))).set, false, 'testing saves nothing');
+
+  const saved = await admin('/settings/ai-key', { method: 'PUT', body: JSON.stringify({ key: `  ${DB_AI_KEY}  ` }) });
+  assert.equal(saved.status, 200);
+  const savedView = await j(saved);
+  assert.deepEqual(savedView, { set: true, source: 'settings', envSet: true });
+  const reads = [savedView, await j(await admin('/settings/ai-key')), await j(await admin('/settings')), await j(await admin('/assistant'))];
+  for (const r of reads) assert.ok(!JSON.stringify(r).includes(DB_AI_KEY) && !JSON.stringify(r).includes(DB_AI_KEY.slice(-4)), 'the key never comes back, not even its last characters');
+  assert.equal(reads[3].status.keySource, 'settings');
+  assert.equal(reads[3].status.configured, true);
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(join(dir, 'zaki-pages.db'));
+  db.exec('PRAGMA busy_timeout=5000');
+  const stored = db.prepare(`SELECT value FROM app_secrets WHERE name='ai_api_key'`).get() as { value: string };
+  const audits = JSON.stringify(db.prepare(`SELECT * FROM audit_log WHERE action='settings.ai_key'`).all());
+  db.close();
+  assert.match(stored.value, /^v1:/, 'kept encrypted');
+  assert.ok(!stored.value.includes(DB_AI_KEY));
+  assert.ok(audits.includes('settings.ai_key') && !audits.includes(DB_AI_KEY), 'the audit says it changed, not what it is');
+
+  // The saved key wins: the chat's requests carry it.
+  const ch = await newChat();
+  await say(ch, 'مرحبا', { text: 'أهلين' });
+  assert.equal(claudeCalls.at(-1)._key, DB_AI_KEY);
+  assert.equal(topicCalls.at(-1)._key, DB_AI_KEY, 'the topic label too');
+  const ping = await j(await admin('/assistant/ping', { method: 'POST' }));
+  assert.equal(ping.ok, true);
+
+  // Deleted: back to the environment's key.
+  assert.deepEqual(await j(await admin('/settings/ai-key', { method: 'DELETE' })), { set: false, source: 'env', envSet: true });
+  assert.equal((await j(await admin('/assistant'))).status.keySource, 'env');
+  await say(ch, 'وين صار طلبي؟', { text: 'عم نجهزه.' });
+  assert.equal(claudeCalls.at(-1)._key, 'zk-test-key-never-leaves-the-server');
+  assert.equal((await fetch(`${BASE}/admin-api/settings/ai-key`, { method: 'DELETE', headers: { cookie: await loginAs('publisher@x.co') } })).status, 403);
+});
+
+test('AI key: with no key in the environment, the chat stays off until the owner saves one, then runs on it', async () => {
+  const PORT2 = 4911, BASE2 = `http://localhost:${PORT2}`;
+  const dir2 = mkdtempSync(join(tmpdir(), 'zp2-'));
+  const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/server/index.ts'], { env: { ...env, PORT: String(PORT2), PUBLIC_BASE_URL: BASE2, DATA_DIR: dir2, AI_API_KEY: '' }, stdio: 'inherit' });
+  procs.push(p);
+  try {
+    await waitFor(async () => (await fetch(`${BASE2}/health`)).ok, 15000);
+    const login = await fetch(`${BASE2}/admin-api/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'o@x.co', password: 'password-1234' }) });
+    const ck = login.headers.get('set-cookie')!.split(';')[0];
+    const adm = (path: string, init: RequestInit = {}) => fetch(`${BASE2}/admin-api${path}`, { ...init, headers: { 'content-type': 'application/json', cookie: ck } });
+    assert.deepEqual(await j(await adm('/settings/ai-key')), { set: false, source: 'none', envSet: false });
+    assert.equal((await j(await adm('/assistant'))).status.configured, false);
+    const c = await j(await adm('/pages', { method: 'POST', body: JSON.stringify({ name: 'عسل', slug: 'honey-key', productId: 'prod-honey', structure: 'offer-first', design: 'cod-clean' }) }));
+    const d = await j(await adm(`/pages/${c.id}`));
+    d.content.sections = d.content.sections.map((s: any) => (s.type === 'form' ? { ...s, aiChat: true } : s));
+    assert.equal((await adm(`/pages/${c.id}/draft`, { method: 'PUT', body: JSON.stringify({ content: d.content, baseRev: d.rev }) })).status, 200);
+    assert.equal((await adm(`/pages/${c.id}/publish`, { method: 'POST' })).status, 200);
+    const order = (body: object) => fetch(`${BASE2}/lp-api/order/${c.slug}`, { method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': randomUUID(), 'user-agent': 'Mozilla/5.0 (iPhone) Mobile', ...ipHdr() }, body: JSON.stringify(body) });
+    const before = await j(await order(form()));
+    assert.ok(before.orderNumber && !before.chat, 'no key: the order goes through, with no chat');
+    assert.equal((await adm('/settings/ai-key', { method: 'PUT', body: JSON.stringify({ key: DB_AI_KEY }) })).status, 200);
+    assert.equal((await j(await adm('/assistant'))).status.keySource, 'settings');
+    const after = await j(await order(form()));
+    assert.ok(after.chat?.id, 'with the saved key the chat opens');
+    claudeScript.length = 0; claudeScript.push({ text: 'أهلين فيك' });
+    const r = await fetch(`${BASE2}/lp-api/chat/${after.chat.id}/messages`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-chat-token': after.chat.token, ...ipHdr() }, body: JSON.stringify({ text: 'مرحبا', cid: randomUUID() }) });
+    assert.match(await r.text(), /أهلين فيك/);
+    assert.equal(claudeCalls.at(-1)._key, DB_AI_KEY);
+  } finally { p.kill(); }
 });
