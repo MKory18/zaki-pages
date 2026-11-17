@@ -11,6 +11,20 @@ export const STATE_AR: Record<string, string> = {
   INITIALIZING: 'عم تبلّش', ACTIVE: 'مفتوحة', WAITING_FOR_CUSTOMER: 'بانتظار الزبون', PROCESSING: 'عم ترد', CONFIRMATION_PENDING: 'عم تأكد',
   CONFIRMED: 'تأكد الطلب', REJECTED: 'انلغى', CALLBACK_REQUESTED: 'طلب اتصال', HUMAN_HANDOFF: 'طلب موظف', EXPIRED: 'انتهت', CLOSED: 'انسكّرت', FAILED: 'فشلت',
 };
+/** Ten off-topic messages in a row stop the assistant; the conversation keeps its own state underneath. */
+export const BLOCKED_AR = 'محظورة — خارج الموضوع';
+export function StateTag({ state, blocked }: { state: string; blocked?: boolean }) {
+  return blocked ? <span className="as-state bad">{BLOCKED_AR}</span> : <span className={`as-state ${STATE_TONE[state] ?? ''}`}>{STATE_AR[state] ?? state}</span>;
+}
+/** «فك الحظر»: the count starts from zero and the assistant answers the customer again. The order was never touched. */
+export function UnblockButton({ chatId, onDone }: { chatId: string; onDone: () => void }) {
+  const [busy, setBusy] = useState(false); const [err, setErr] = useState('');
+  return <span className="row wrap">
+    <button type="button" className="btn ghost small" disabled={busy} onClick={async () => { setBusy(true); setErr(''); try { await api(`/chats/${chatId}/unblock`, 'POST'); onDone(); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); } }}>
+      <RotateCcw size={14} /> {busy ? 'عم يفك…' : 'فك الحظر'}</button>
+    {err && <span className="err-text">{err}</span>}
+  </span>;
+}
 const STATE_TONE: Record<string, string> = { CONFIRMED: 'ok', REJECTED: 'bad', HUMAN_HANDOFF: 'warn', CALLBACK_REQUESTED: 'warn', EXPIRED: 'mute', CLOSED: 'mute', FAILED: 'bad' };
 const TOOL_AR: Record<string, string> = {
   get_order_details: 'قرأ الطلب', get_product_information: 'قرأ معلومات المنتج', update_delivery_address: 'عدّل العنوان', update_order_quantity: 'بدّل العرض',
@@ -40,7 +54,7 @@ export function Assistant({ canEdit }: { canEdit: boolean }) {
     </div>
     {err && <p className="err-text">{err}</p>}
     {!profile || !status ? !err && <div className="spinner" /> : tab === 'profile' ? <ProfileTab status={status} profile={profile} onSaved={setProfile} canEdit={canEdit} />
-      : tab === 'test' ? <TestTab status={status} profile={profile} initialPage={testPage} /> : <ChatsTab />}
+      : tab === 'test' ? <TestTab status={status} profile={profile} initialPage={testPage} canEdit={canEdit} /> : <ChatsTab canEdit={canEdit} />}
   </div>;
 }
 
@@ -144,7 +158,8 @@ async function readSSE(body: ReadableStream<Uint8Array>, on: (ev: string, data: 
 
 type Line = { kind: 'user' | 'assistant' | 'tool' | 'note' | 'card'; text: string; ok?: boolean; detail?: string };
 
-function TestTab({ status, profile, initialPage }: { status: Status; profile: Profile; initialPage: string }) {
+function TestTab({ status, profile, initialPage, canEdit }: { status: Status; profile: Profile; initialPage: string; canEdit: boolean }) {
+  const [blocked, setBlocked] = useState(false);
   const [products, setProducts] = useState<{ id: string; name: string; status: string }[] | null>(null);
   const [productId, setProductId] = useState('');
   // A landing page brings its own product and its own assistant (name, photo, welcome, instructions).
@@ -169,7 +184,7 @@ function TestTab({ status, profile, initialPage }: { status: Status; profile: Pr
     try {
       const r = await api<{ id: string }>('/assistant/test', 'POST', pageId ? { pageId } : { productId });
       const v = await api<any>(`/assistant/test/${r.id}`);
-      setId(r.id); setLines(v.messages.map((m: any) => ({ kind: m.role, text: m.text }))); setQuick(v.quick); setOrder(v.sandboxOrder); setState(v.state); setAgent(v.agent); setDetails('');
+      setId(r.id); setLines(v.messages.map((m: any) => ({ kind: m.role, text: m.text }))); setQuick(v.quick); setOrder(v.sandboxOrder); setState(v.state); setBlocked(!!v.blocked); setAgent(v.agent); setDetails('');
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   };
   useEffect(() => { if (initialPage && status.configured && !autoStarted.current) { autoStarted.current = true; void start(); } }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -200,7 +215,7 @@ function TestTab({ status, profile, initialPage }: { status: Status; profile: Pr
         else if (ev === 'error') add({ kind: 'note', text: d.message });
         else if (ev === 'done') setState(d.state);
       });
-      const v = await api<any>(`/assistant/test/${id}`); setOrder(v.sandboxOrder); setState(v.state);
+      const v = await api<any>(`/assistant/test/${id}`); setOrder(v.sandboxOrder); setState(v.state); setBlocked(!!v.blocked);
     } catch (e) { add({ kind: 'note', text: (e as Error).message }); } finally { setBusy(false); }
   };
 
@@ -215,7 +230,8 @@ function TestTab({ status, profile, initialPage }: { status: Status; profile: Pr
           {!pageId && <select value={productId} onChange={(e) => setProductId(e.target.value)} aria-label="المنتج" disabled={!products}>
             {(products ?? []).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>}
           <button type="button" className="btn primary" disabled={(!pageId && !productId) || busy} onClick={start}>{id ? <><RotateCcw size={15} /> محادثة جديدة</> : <><Sparkles size={15} /> ابدأ تجربة</>}</button>
-          {state && <span className={`as-state ${STATE_TONE[state] ?? ''}`}>{STATE_AR[state] ?? state}</span>}
+          {state && <StateTag state={state} blocked={blocked} />}
+          {blocked && canEdit && <UnblockButton chatId={id} onDone={async () => { const v = await api<any>(`/assistant/test/${id}`); setState(v.state); setBlocked(!!v.blocked); setLines((x) => [...x, { kind: 'note', text: 'انفك الحظر: المساعد رح يرد من جديد.' }]); }} />}
         </div>
         <p className="hint">تجربة على طلب تمريني بمنتج حقيقي وأسعار حقيقية من نظام الطلبات. ما بينكتب أي طلب، وما بيوصل شي للتلجرام.</p>
         {err && <p className="err-text">{err}</p>}
@@ -256,12 +272,13 @@ function TestTab({ status, profile, initialPage }: { status: Status; profile: Pr
 }
 
 // ── the log of real conversations ──
-function ChatsTab() {
-  const [data, setData] = useState<{ counts: Record<string, number>; chats: any[] } | null>(null);
+function ChatsTab({ canEdit }: { canEdit: boolean }) {
+  const [data, setData] = useState<{ counts: Record<string, number>; blocked: number; chats: any[] } | null>(null);
   const [filter, setFilter] = useState('');
   const [open, setOpen] = useState<any>(null);
   const [err, setErr] = useState('');
-  useEffect(() => { setData(null); api(`/chats${filter ? `?state=${filter}` : ''}`).then(setData).catch((e) => setErr(e.message)); }, [filter]);
+  const load = () => api(`/chats${filter ? `?state=${filter}` : ''}`).then(setData).catch((e) => setErr(e.message));
+  useEffect(() => { setData(null); void load(); }, [filter]); // eslint-disable-line react-hooks/exhaustive-deps
   const show = async (chatId: string) => { try { setOpen(await api(`/chats/${chatId}`)); } catch (e) { setErr((e as Error).message); } };
   const total = data ? Object.values(data.counts).reduce((a, b) => a + b, 0) : 0;
   return <div className="as-chats">
@@ -272,7 +289,7 @@ function ChatsTab() {
       <div className="warn"><small>بدها موظف أو اتصال</small><b>{(data.counts.HUMAN_HANDOFF ?? 0) + (data.counts.CALLBACK_REQUESTED ?? 0)}</b></div>
     </div>}
     <div className="seg wide as-filter" role="radiogroup" aria-label="الحالة">
-      {[['', 'الكل'], ['CONFIRMED', 'تأكدت'], ['HUMAN_HANDOFF', 'طلب موظف'], ['CALLBACK_REQUESTED', 'طلب اتصال'], ['REJECTED', 'انلغت'], ['WAITING_FOR_CUSTOMER', 'بانتظار الزبون']].map(([k, l]) =>
+      {[['', 'الكل'], ['CONFIRMED', 'تأكدت'], ['HUMAN_HANDOFF', 'طلب موظف'], ['CALLBACK_REQUESTED', 'طلب اتصال'], ['REJECTED', 'انلغت'], ['WAITING_FOR_CUSTOMER', 'بانتظار الزبون'], ...(data?.blocked || filter === 'BLOCKED' ? [['BLOCKED', `محظورة (${data?.blocked ?? 0})`]] : [])].map(([k, l]) =>
         <button key={k} type="button" role="radio" aria-checked={filter === k} className={filter === k ? 'on' : ''} onClick={() => setFilter(k)}>{l}</button>)}
     </div>
     {err && <p className="err-text">{err}</p>}
@@ -280,13 +297,15 @@ function ChatsTab() {
       : <table className="tbl as-tbl"><thead><tr><th>الوقت</th><th>الطلب</th><th>الزبون</th><th>الصفحة</th><th>رسائل</th><th>الحالة</th></tr></thead><tbody>
         {data.chats.map((c) => <tr key={c.id} onClick={() => show(c.id)} tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && show(c.id)}>
           <td>{when(c.createdAt)}</td><td dir="ltr">{c.orderNumber}</td><td>{c.customer}{c.details && <small className="as-details">📝 {c.details}</small>}</td><td>{c.page}</td><td>{c.messages}</td>
-          <td><span className={`as-state ${STATE_TONE[c.state] ?? ''}`}>{STATE_AR[c.state] ?? c.state}</span></td></tr>)}
+          <td><StateTag state={c.state} blocked={c.blocked} /></td></tr>)}
       </tbody></table>}
     {open && <div className="as-drawer" role="dialog" aria-modal="true" aria-label={`محادثة الطلب ${open.orderNumber}`} onClick={(e) => e.target === e.currentTarget && setOpen(null)}>
       <div className="as-drawer-p">
-        <div className="as-drawer-h"><div><b dir="ltr">{open.orderNumber}</b> <span className={`as-state ${STATE_TONE[open.state] ?? ''}`}>{STATE_AR[open.state] ?? open.state}</span>
+        <div className="as-drawer-h"><div><b dir="ltr">{open.orderNumber}</b> <StateTag state={open.state} />{open.blocked && <> <StateTag state="" blocked /></>}
           <small className="muted">{open.order?.customer?.name} · {open.order?.customer?.city} · {open.order?.cod} {open.order?.currency}</small>
-          {open.details && <small className="as-details">📝 {open.details}</small>}</div>
+          {open.details && <small className="as-details">📝 {open.details}</small>}
+          {open.blocked && <small className="muted">المساعد وقف يرد بعد 10 رسائل ورا بعض خارج الموضوع. الطلب ما تغيّر.</small>}
+          {open.blocked && canEdit && <UnblockButton chatId={open.id} onDone={async () => { setOpen(await api(`/chats/${open.id}`)); void load(); }} />}</div>
           <button type="button" className="tb-btn" aria-label="إغلاق" onClick={() => setOpen(null)}><X size={18} /></button></div>
         <div className="as-log">
           {open.messages.map((m: any, i: number) => m.kind === 'tool' ? <div key={i} className="as-tool flat"><Wrench size={13} /> <span dir="ltr">{m.text}</span></div>

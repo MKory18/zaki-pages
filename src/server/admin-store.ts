@@ -44,7 +44,7 @@ adminApp.get('/store', (c) => {
     const s = get(`SELECT COUNT(*) chats, SUM(order_id<>'') orders, SUM(state='CONFIRMED') confirmed FROM chat_sessions WHERE page_id=? AND sandbox=0 AND created_at>?`, pageId, since);
     return { views: Number(v), chats: Number(s?.chats ?? 0), orders: Number(s?.orders ?? 0), confirmed: Number(s?.confirmed ?? 0) };
   };
-  const orders = all(`SELECT s.id, s.order_number, s.state, s.order_json, s.details, s.created_at, p.name page_name FROM chat_sessions s JOIN pages p ON p.id=s.page_id
+  const orders = all(`SELECT s.id, s.order_number, s.state, s.order_json, s.details, s.blocked_at, s.created_at, p.name page_name FROM chat_sessions s JOIN pages p ON p.id=s.page_id
     WHERE s.workspace_id=? AND p.kind='store' AND s.sandbox=0 AND s.order_id<>'' ORDER BY s.created_at DESC LIMIT 200`, ws(c));
   const open = get(`SELECT COUNT(*) n FROM chat_sessions s JOIN pages p ON p.id=s.page_id WHERE s.workspace_id=? AND p.kind='store' AND s.sandbox=0 AND s.mode='intake' AND s.created_at>?`, ws(c), since)!.n;
   return c.json({
@@ -53,7 +53,7 @@ adminApp.get('/store', (c) => {
       let image = ''; try { const hero = (JSON.parse(p.live ?? p.draft).sections ?? []).find((s: any) => s.type === 'hero'); image = hero?.image ?? ''; } catch { /* */ }
       return { id: p.id, name: p.name, slug: p.slug, status: p.status, productId: p.product_id, image, url: `${config.publicBase}/lp/${p.slug}`, ...stat(p.id) };
     }),
-    orders: orders.map((o) => { const j = JSON.parse(o.order_json); return { chatId: o.id, orderNumber: o.order_number, state: o.state, page: o.page_name, customer: j.customer?.name ?? '', city: j.customer?.city ?? '', cod: j.cod, currency: j.currency, details: o.details ?? '', at: o.created_at }; }),
+    orders: orders.map((o) => { const j = JSON.parse(o.order_json); return { chatId: o.id, orderNumber: o.order_number, state: o.state, page: o.page_name, customer: j.customer?.name ?? '', city: j.customer?.city ?? '', cod: j.cod, currency: j.currency, details: o.details ?? '', blocked: !!o.blocked_at, at: o.created_at }; }),
   });
 });
 

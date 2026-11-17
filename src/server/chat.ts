@@ -8,7 +8,7 @@ import { all, audit, get, run, uid, type Row } from './db.ts';
 import { hmac, safeEqual, sha256 } from './secrets.ts';
 import { oms, OmsRejected } from './oms.ts';
 import { esc, notifyText } from './telegram.ts';
-import { INTAKE_PROMPT, INTAKE_TOOLS, TOOLS } from './chat-prompt.ts';
+import { INTAKE_PROMPT, INTAKE_TOOLS, TOOLS, TOPIC_PROMPT } from './chat-prompt.ts';
 import { draftOrder, placeChatOrder, type Visit } from './store.ts';
 import type { OmsProduct } from '../shared/oms-types.ts';
 import { doorFor, pageInfoOf, pageNotesOf, productInfoOf, profileFor, profileOf, SandboxRefused, sandboxOrder, systemPromptFor, welcomeOf } from './assistant.ts';
@@ -30,6 +30,13 @@ const MAX_ROUNDS = 6;
 
 const BLANK = 'عذرًا، ما وصلني الرد منيح. فيك تعيد رسالتك؟ وإذا بتحب بحوّلك لحدا من الفريق.';
 const SYSTEM_NOTE = '(رسالة من النظام)';
+
+/** This many off-topic customer messages in a row close the conversation; one on-topic message starts the count again. */
+export const OFFTOPIC_LIMIT = 10;
+/** The last thing a blocked conversation says, once. Neutral: the order stays exactly as it was. */
+export const BLOCKED_LINE = 'شكرًا إلك 🙏 هالمحادثة انسكّرت هون، وفريقنا بيتواصل معك إذا في شي بخصوص طلبك.';
+/** What the customer's screen is told: a blocked conversation is simply closed. */
+export const shownState = (s: Row): string => (s.blocked_at ? 'CLOSED' : s.state);
 
 /** Bound to the session id with the server key: re-issued to the same browser on a repeated order press, never stored. */
 export const chatToken = (id: string) => hmac(config.appKey, `chat:${id}`);
@@ -154,9 +161,9 @@ export function chatView(s: Row) {
   const p = profileFor(s.workspace_id, s.page_id, !!s.sandbox);
   return {
     agent: { name: p.name, subtitle: p.subtitle, avatar: p.avatar, avatarY: p.avatarY },
-    state: s.state, expiresAt: s.expires_at, order: publicOrder(JSON.parse(s.order_json)),
+    state: shownState(s), expiresAt: s.expires_at, order: publicOrder(JSON.parse(s.order_json)),
     messages: msgs.map((m) => ({ role: m.role === 'user' ? 'user' : 'assistant', text: m.shown, at: m.at })),
-    quick: last?.role === 'assistant' && !ENDED.has(s.state) && last.quick ? JSON.parse(last.quick) : [],
+    quick: last?.role === 'assistant' && !ENDED.has(shownState(s)) && last.quick ? JSON.parse(last.quick) : [],
   };
 }
 
@@ -176,20 +183,63 @@ export async function runTurn(s: Row, text: string, cid: string, emit: Emit): Pr
   // One turn at a time per conversation; a stuck lock frees itself after two minutes.
   if (run('UPDATE chat_sessions SET busy_until=? WHERE id=? AND busy_until<?', now + 120_000, s.id, now).changes === 0) throw new ChatBusy();
   try {
+    if (current(s.id).blocked_at) return; // blocked while this message waited
+    // What the assistant said last, read before this message lands: it is what a short reply answers.
+    const lastSaid = get(`SELECT shown FROM chat_messages WHERE session_id=? AND role='assistant' AND shown IS NOT NULL ORDER BY id DESC LIMIT 1`, s.id)?.shown ?? '';
     let userMsgId: number;
     try { userMsgId = addMsg(s.id, { role: 'user', content: text }, text, [], cid); } catch { throw new ChatDuplicate(); }
     run('UPDATE chat_sessions SET user_msgs=user_msgs+1, updated_at=? WHERE id=?', Date.now(), s.id);
     if (OPEN.has(s.state)) { setState(s.id, 'PROCESSING'); s.state = 'PROCESSING'; }
     const addon = addonOf(s);
-    if (current(s.id).mode !== 'intake') await noticeOutsideChange(s, addon, emit);
+    const [topic] = await Promise.all([topicOf(s, lastSaid, text), current(s.id).mode !== 'intake' ? noticeOutsideChange(s, addon, emit) : null]);
     const ctx: Ctx = { s, addon, userText: text, userMsgId, emit, close: false };
+    if (countTopic(s.id, topic) >= OFFTOPIC_LIMIT) { block(ctx); return; }
     await converse(ctx);
     if (ctx.close && OPEN.has(current(s.id).state)) setState(s.id, 'CLOSED');
   } finally {
     run(`UPDATE chat_sessions SET busy_until=0, state=CASE WHEN state IN ('PROCESSING','CONFIRMATION_PENDING') THEN 'WAITING_FOR_CUSTOMER' ELSE state END, updated_at=? WHERE id=?`, Date.now(), s.id);
     const after = current(s.id);
-    emit('done', { state: after.state });
+    emit('done', { state: shownState(after) });
   }
+}
+
+// ── staying on topic: the model labels each customer message in its own small request ──
+/** 'on', 'off', or null when the model could not tell (then the count stays where it is). */
+async function topicOf(s: Row, lastSaid: string, text: string): Promise<'on' | 'off' | null> {
+  let product = '';
+  try { product = (JSON.parse(s.order_json) as ChatOrder).items[0]?.name ?? ''; } catch { /* no product name */ }
+  try {
+    const r = await complete([
+      { role: 'system', content: TOPIC_PROMPT },
+      { role: 'user', content: `Product: ${product}\nThe assistant's last message: «${lastSaid.slice(0, 500)}»\nThe customer's message: «${text}»` },
+    ], [], () => {}, { maxTokens: 400, temperature: 0, timeoutMs: 20_000 });
+    const m = /\b(ON|OFF)\b/i.exec(r.content);
+    return m ? (m[1].toUpperCase() === 'OFF' ? 'off' : 'on') : null;
+  } catch { return null; }
+}
+
+/** Off-topic adds one; on-topic starts again from zero. Returns the run of off-topic messages so far. */
+function countTopic(id: string, topic: 'on' | 'off' | null): number {
+  if (topic === 'off') run('UPDATE chat_sessions SET offtopic=offtopic+1 WHERE id=?', id);
+  else if (topic === 'on') run('UPDATE chat_sessions SET offtopic=0 WHERE id=?', id);
+  return Number(current(id).offtopic);
+}
+
+/** The assistant stops: one neutral line, the chat closes, the team hears it. The order is not touched. */
+function block(ctx: Ctx) {
+  const { s } = ctx, now = Date.now();
+  run('UPDATE chat_sessions SET blocked_at=?, updated_at=? WHERE id=?', now, now, s.id);
+  addMsg(s.id, { role: 'assistant', content: BLOCKED_LINE }, BLOCKED_LINE);
+  ctx.emit('bubble', { text: BLOCKED_LINE, quick: [] });
+  if (!s.sandbox) audit(s.workspace_id, 'المساعد الذكي', 'chat.blocked', s.order_number);
+  teamNote(s, `🚫 محادثة سارة انسكّرت لحالها: ${OFFTOPIC_LIMIT} رسائل ورا بعض خارج الموضوع.\nالطلب ما تغيّر. فيكن تفكّوا الحظر من «المساعد الذكي» ← «المحادثات».`);
+}
+
+/** An admin lets the conversation go on: the count starts from zero and the assistant hears it from the system. */
+export function unblockChat(s: Row, by: string) {
+  run('UPDATE chat_sessions SET blocked_at=0, offtopic=0, updated_at=? WHERE id=?', Date.now(), s.id);
+  addMsg(s.id, { role: 'system', content: 'الفريق رجّع فتح هالمحادثة. كمّل مع الزبون بلطف بخصوص طلبه.' }, null);
+  if (!s.sandbox) audit(s.workspace_id, by, 'chat.unblock', s.order_number);
 }
 
 const current = (id: string) => get('SELECT * FROM chat_sessions WHERE id=?', id)!;

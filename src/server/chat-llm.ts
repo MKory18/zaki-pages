@@ -53,13 +53,14 @@ function thinkFilter() {
 }
 
 /** One streamed completion. Text goes to onText as it arrives; tool calls come back whole. */
-export async function complete(messages: LlmMessage[], tools: LlmTool[], onText: (t: string) => void): Promise<LlmReply> {
-  const body = JSON.stringify({ model: await modelId(), messages, tools, tool_choice: 'auto', stream: true, temperature: 0.4, max_tokens: 2000 });
+export async function complete(messages: LlmMessage[], tools: LlmTool[], onText: (t: string) => void, opts: { maxTokens?: number; temperature?: number; timeoutMs?: number } = {}): Promise<LlmReply> {
+  // No tools, no tool_choice: some OpenAI-compatible servers refuse a tool_choice with an empty list.
+  const body = JSON.stringify({ model: await modelId(), messages, ...(tools.length ? { tools, tool_choice: 'auto' } : {}), stream: true, temperature: opts.temperature ?? 0.4, max_tokens: opts.maxTokens ?? 2000 });
   let res: Response | null = null;
   for (let attempt = 0; attempt < 2 && !res; attempt++) {
     try {
       const r = await fetch(`${config.aiBase}/chat/completions`, {
-        method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${config.aiKey}`, accept: 'text/event-stream' }, body, signal: AbortSignal.timeout(90_000),
+        method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${config.aiKey}`, accept: 'text/event-stream' }, body, signal: AbortSignal.timeout(opts.timeoutMs ?? 90_000),
       });
       if (r.ok && r.body) res = r;
       else if (r.status < 500 && r.status !== 429) throw new LlmError(`model refused ${r.status}: ${(await r.text()).slice(0, 200)}`);

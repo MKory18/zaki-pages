@@ -15,6 +15,7 @@ import { fontFaces, themeVars as vars } from '../src/server/render/theme.ts';
 import { themeSchema } from '../src/shared/sections.ts';
 import { existsSync } from 'node:fs';
 import { isPrivateAddress } from '../src/server/net-guard.ts';
+import { INTAKE_PROMPT, SYSTEM_PROMPT, TOPIC_PROMPT } from '../src/server/chat-prompt.ts';
 
 const product: OmsProduct = {
   id: 'p', sku: 's', name: 'منتج', description: '', images: ['/x.png'], basePrice: 15, currency: 'JOD', minorUnit: 3, country: 'JO', storeName: 'متجر', status: 'ACTIVE', storeActive: true, availableStock: 5,
@@ -428,6 +429,17 @@ test('the clothes structure: rail first, then looks, offers and the order form, 
   const vars = renderFragment(input(c)).vars;
   assert.match(vars, /--bg:#f5f3fb/);
   assert.match(vars, /--rb:999px/);
+});
+
+test('the assistant says it is an automated assistant when asked, in the order chat and the store chat; and stays on topic', () => {
+  for (const p of [SYSTEM_PROMPT, `${SYSTEM_PROMPT}\n\n${INTAKE_PROMPT}`]) {
+    assert.match(p, /If asked, say plainly that you are an AI virtual assistant \(مساعدة آلية\)/);
+    assert.match(p, /Stay on the order and the store's products/);
+  }
+  assert.match(TOPIC_PROMPT, /exactly one word: ON or OFF/);
+  assert.match(TOPIC_PROMPT, /asking whether the assistant is a bot, greetings, thanks/, 'greetings, thanks and asking about the bot are on topic');
+  assert.match(TOPIC_PROMPT, /complaints about the order/);
+  assert.match(TOPIC_PROMPT, /When unsure, answer ON\./);
 });
 
 test('governorates: one tap per region in a labelled group, a text box with no list, address-only untouched', () => {

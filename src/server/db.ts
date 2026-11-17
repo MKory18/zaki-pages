@@ -109,6 +109,9 @@ CREATE TABLE IF NOT EXISTS assistant (workspace_id TEXT PRIMARY KEY, profile TEX
 addColumn('chat_sessions', 'sandbox', 'INTEGER NOT NULL DEFAULT 0');
 // What the customer chose that the order has no field for (size, colour, model), as the assistant recorded it.
 addColumn('chat_sessions', 'details', 'TEXT');
+// Off-topic customer messages in a row (an on-topic one resets it); at the limit the chat is blocked until an admin lifts it.
+addColumn('chat_sessions', 'offtopic', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('chat_sessions', 'blocked_at', 'INTEGER NOT NULL DEFAULT 0');
 // A store product page (for ad traffic): a page whose «اطلب الآن» opens the assistant, which takes the order in the chat.
 addColumn('pages', 'kind', `TEXT NOT NULL DEFAULT 'landing'`);
 // intake: the assistant is still taking the order; confirm: it reviews an order that exists.
