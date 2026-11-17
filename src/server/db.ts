@@ -128,6 +128,8 @@ addColumn('leads', 'oms_error', 'TEXT');
 addColumn('leads', 'recovered_at', 'INTEGER');
 addColumn('leads', 'recovered_order', 'TEXT');
 addColumn('leads', 'oms_recovered_at', 'INTEGER');
+// The ad the cart came from (the OMS-shaped attribution object, no customer data), sent with the cart (section 9).
+addColumn('leads', 'attribution', 'TEXT');
 // The owner's own description of each product, for the assistant, whatever page sells it.
 db.exec(`CREATE TABLE IF NOT EXISTS product_info (workspace_id TEXT NOT NULL, product_id TEXT NOT NULL, info TEXT NOT NULL, updated_by TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(workspace_id, product_id));`);
 

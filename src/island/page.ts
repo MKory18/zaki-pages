@@ -2,6 +2,7 @@
 import { createEngine, type Px } from './tracking.ts';
 import { mountChat, rememberChat, storedChat, type ChatHandle } from './chat.ts';
 import { mountLooks, mountRails } from './rail.ts';
+import { attrCookie, captureAttribution, DEFAULT_ATTR_DAYS, readAttrCookie } from '../shared/attribution.ts';
 
 interface Cfg {
   id: string; slug: string; v: string;
@@ -16,6 +17,8 @@ interface Cfg {
   ty: { t: string; m: string };
   cc: boolean;
   st?: boolean;
+  /** ATTRIBUTION_COOKIE_DAYS. */
+  ad?: number;
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = document) => r.querySelector<T>(s);
@@ -23,7 +26,6 @@ const $$ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = docu
 document.documentElement.classList.add('js');
 const cfgEl = $('#lp-cfg');
 const c: Cfg = JSON.parse(cfgEl!.textContent!);
-const qs = new URLSearchParams(location.search);
 const money = (v: number, cur = c.cur, lab = c.lab) => `${Number(v).toLocaleString('en-US', { maximumFractionDigits: c.min })} ${cur === c.cur ? lab : cur}`;
 const ss = { get(k: string) { try { return sessionStorage.getItem(k); } catch { return null; } }, set(k: string, v: string) { try { sessionStorage.setItem(k, v); } catch { /* private mode */ } } };
 
@@ -34,15 +36,27 @@ function consentOk(): boolean {
 }
 const track = createEngine(c.px, consentOk);
 
-// ── attribution: captured once per session, sent with the order ──
-const ATTR = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'fbclid', 'gclid', 'ttclid', 'c'];
-const attr: Record<string, string> = JSON.parse(ss.get('lp_attr') || '{}');
-for (const k of ATTR) { const v = qs.get(k); if (v) attr[k] = v.slice(0, 200); }
-if (!attr.landing_ref && document.referrer) attr.landing_ref = document.referrer.slice(0, 200);
-const sc = qs.get('ScCid'); if (sc) attr.sccid = sc.slice(0, 200);
-if (attr.fbclid && !attr.fbc) attr.fbc = `fb.1.${Date.now()}.${attr.fbclid}`;
+// ── attribution: the ad this visit came from (src/shared/attribution.ts has the rules) ──
+// Kept in a first-party cookie (zp_attr, c.ad days, this host only) so a visitor who comes back later still
+// orders with the ad they first clicked; a newer tagged click replaces it. The cookie waits for consent where
+// the workspace asks for it; until then the visit keeps it in sessionStorage, as before.
+const ssAttr = (() => { try { return JSON.parse(ss.get('lp_attr') || '{}') as Record<string, string>; } catch { return {}; } })();
+const cookieAttr = readAttrCookie(document.cookie);
+const captured = captureAttribution(location.search, Object.keys(cookieAttr).length ? cookieAttr : ssAttr, { url: location.href, referrer: document.referrer, now: Date.now() });
+const attr = captured.attr;
 ss.set('lp_attr', JSON.stringify(attr));
+// Written once per click: a later untagged visit leaves the cookie (and its expiry) as it is.
+let attrKept = !captured.fresh && Object.keys(cookieAttr).length > 0;
+function keepAttr() {
+  if (attrKept || !consentOk()) return;
+  const line = attrCookie(attr, c.ad ?? DEFAULT_ATTR_DAYS, location.protocol === 'https:');
+  if (line) { try { document.cookie = line; } catch { /* cookies off */ } }
+  attrKept = true;
+}
+keepAttr();
 const cookie = (n: string) => document.cookie.split('; ').find((x) => x.startsWith(n + '='))?.split('=')[1];
+/** What goes with an order, a chat or a cart: the stored tags plus the ad platforms' own cookies right now. */
+const attrOut = () => ({ ...attr, ...Object.fromEntries(([['fbp', '_fbp'], ['fbc', '_fbc'], ['ttp', '_ttp'], ['scid', '_scid'], ['ga', '_ga']] as const).flatMap(([k, n]) => (cookie(n) ? [[k, cookie(n)!]] : []))) });
 
 // ── beacons ──
 // First visit to this page today on this device: counted once as a visitor, every load as a visit.
@@ -92,7 +106,7 @@ async function startIntake(offerId: string) {
   try {
     const r = await fetch(`/lp-api/store-chat/${c.slug}`, {
       method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'omit',
-      body: JSON.stringify({ offerId, attr: { ...attr, ...Object.fromEntries(([['fbp', '_fbp'], ['fbc', '_fbc'], ['ttp', '_ttp'], ['scid', '_scid'], ['ga', '_ga']] as const).flatMap(([k, n]) => (cookie(n) ? [[k, cookie(n)!]] : []))) } }),
+      body: JSON.stringify({ offerId, attr: attrOut() }),
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.id) { storeNote(j.error || 'تعذر فتح المحادثة، جرّب كمان مرة'); return; }
@@ -216,7 +230,7 @@ function saveLead() {
   const val = (n: string) => ((form.elements.namedItem(n) as HTMLInputElement | null)?.value ?? '').trim();
   const phone = val('phone');
   if (!phoneOk(phone) || val('website')) return;
-  const body = { key: idemKey(), name: val('full_name'), phone, city: val('city') };
+  const body = { key: idemKey(), name: val('full_name'), phone, city: val('city'), attr: attrOut() };
   const sig = JSON.stringify(body);
   if (sig === leadSent) return;
   leadSent = sig;
@@ -272,7 +286,7 @@ async function submit(ev: Event) {
       body: JSON.stringify({
         full_name: v('full_name'), phone: v('phone'), alt_phone: v('alt_phone'), address: v('address'), city: v('city'), notes: v('notes'),
         offerId: offer, website: v('website'), ms: Date.now() - started, variant: c.v,
-        attr: { ...attr, ...Object.fromEntries(([['fbp', '_fbp'], ['fbc', '_fbc'], ['ttp', '_ttp'], ['scid', '_scid'], ['ga', '_ga']] as const).flatMap(([k, n]) => (cookie(n) ? [[k, cookie(n)!]] : []))) },
+        attr: attrOut(),
       }),
     });
     const j = await r.json().catch(() => ({}));
@@ -450,6 +464,7 @@ if (c.cc && !consentOk()) {
   $('button', bar)!.onclick = () => {
     try { localStorage.setItem('lp_consent', '1'); } catch { /* */ }
     bar.remove();
+    keepAttr();
     track('PageView');
     if (c.p) track('ViewContent', { ids: [c.p.id], name: c.p.name, value: c.p.base, currency: c.cur });
   };

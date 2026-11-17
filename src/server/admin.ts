@@ -5,7 +5,9 @@ import { z } from 'zod';
 import { all, audit, get, rateLimit, run, tx, uid, type Row } from './db.ts';
 import { config } from './config.ts';
 import { domainToken, encrypt, hashPassword, secretHint, decrypt, sha256, signPreview, verifyPassword } from './secrets.ts';
-import { oms, OmsDown, OmsRejected } from './oms.ts';
+import { oms, OmsDown, OmsRejected, pingOms } from './oms.ts';
+import { clearOmsToken, omsToken, omsTokenProblem, omsTokenView, saveOmsToken } from './oms-token.ts';
+import { retryCartsNow } from './carts.ts';
 import { pageCache, parseStored, publishPage, purgePage, releaseHeld, verifyDomain } from './services.ts';
 import { compressNow, storeMedia, toWebp } from './images.ts';
 import { buildPublicHtml, finishPublic } from './public.ts';
@@ -567,6 +569,41 @@ adminApp.post('/settings/ai-key/test', need('owner'), async (c) => {
   const key = typed || aiKey().key;
   if (!key) return c.json({ ok: false, error: 'ما في مفتاح لنجرّبه' });
   return c.json(await pingModel(key));
+});
+
+// ── the OMS system token («الربط بنظام الطلبات»): write-only, owner-only. The API says whether one is saved, where the
+// token in use comes from and the saved one's last 4 characters (the contract's «محفوظ ✓ · آخر 4 خانات»), never the token. ──
+adminApp.get('/settings/oms-token', need('owner'), (c) => c.json(omsTokenView()));
+adminApp.put('/settings/oms-token', need('owner'), async (c) => {
+  const u = c.get('user');
+  const b = await c.req.json().catch(() => ({})) as { token?: unknown };
+  const token = typeof b.token === 'string' ? b.token.trim() : '';
+  const problem = omsTokenProblem(token);
+  if (problem) return c.json({ error: problem }, 400);
+  saveOmsToken(token);
+  oms.invalidate();
+  // Orders and carts that waited on a refused token go on the next tick, not after their back-off.
+  run(`UPDATE orders SET next_at=? WHERE status='queued'`, Date.now());
+  retryCartsNow();
+  audit(u.workspace_id, u.email, 'settings.oms_token', undefined, { saved: true });
+  return c.json(omsTokenView());
+});
+adminApp.delete('/settings/oms-token', need('owner'), (c) => {
+  const u = c.get('user');
+  clearOmsToken();
+  oms.invalidate();
+  audit(u.workspace_id, u.email, 'settings.oms_token', undefined, { saved: false });
+  return c.json(omsTokenView());
+});
+/** «اختبر الربط»: the token just typed (not saved yet), or the one in use. */
+adminApp.post('/settings/oms-token/test', need('owner'), async (c) => {
+  if (!rateLimit(`oms_token_test:${c.get('user').workspace_id}`, 20, 600_000).ok) return c.json({ ok: false, error: 'تجارب كتير ورا بعض، استنى شوي' }, 429);
+  const b = await c.req.json().catch(() => ({})) as { token?: unknown };
+  const typed = typeof b.token === 'string' ? b.token.trim() : '';
+  if (typed && omsTokenProblem(typed)) return c.json({ ok: false, error: omsTokenProblem(typed) });
+  const token = typed || omsToken().token;
+  if (!token) return c.json({ ok: false, error: 'ما في توكن لنجرّبه' });
+  return c.json(await pingOms(token));
 });
 
 // ── team ────────────────────────────────────────────────────────────────

@@ -8,8 +8,8 @@ import { countryOf, parseUa } from './visitor.ts';
 import { sha256 } from './secrets.ts';
 import { isValidPhone, phoneError, phoneForMatching } from '../shared/phone-rules.ts';
 import type { ChatOrder, OmsProduct } from '../shared/oms-types.ts';
+import { omsAttribution } from '../shared/attribution.ts';
 
-export const ATTR_KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'fbclid', 'gclid', 'ttclid', 'sccid', 'fbp', 'fbc', 'ttp', 'scid', 'ga', 'c', 'landing_ref'];
 export interface Visit { ip: string; ua: string; attribution: Record<string, string> }
 
 const settingsOf = (ws: string): Record<string, any> => { try { return JSON.parse(get('SELECT settings FROM workspaces WHERE id=?', ws)?.settings ?? '{}'); } catch { return {}; } };
@@ -39,7 +39,8 @@ export async function placeChatOrder(s: Row, f: IntakeFields): Promise<PlaceResu
   if (!product.offers.some((o) => o.id === f.offer_id)) return { kind: 'refused', error: 'Unknown offer id: use one of the offers from get_product_information.' };
   if (!isValidPhone(f.phone, product.country)) return { kind: 'refused', error: `The phone number is not valid: ${phoneError(product.country)} Ask the customer to write it again.` };
   const visit: Visit = (() => { try { return JSON.parse(s.attr ?? '{}'); } catch { return { ip: 'local', ua: '', attribution: {} }; } })();
-  const a = visit.attribution ?? {};
+  // Cleaned again: a session opened before the contract holds the older shape.
+  const a = omsAttribution(visit.attribution ?? {});
   const settings = settingsOf(page.workspace_id);
   const matchPhone = phoneForMatching(f.phone, product.country);
   const idem = `chat:${s.id}`;

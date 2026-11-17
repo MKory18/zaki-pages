@@ -69,6 +69,10 @@ const phoneSlot = new Map<string, number>();
 const seq = { n: 0 };
 let forcedDown = false;
 let keyRevoked = false;
+/** System tokens the mock accepts besides OMS_API_KEY. */
+const systemTokens = new Set<string>();
+/** Which token each accepted call carried: 'env' or the system token's last 6 characters (a test reads it). */
+const authLog: string[] = [];
 
 const view = (o: Offer, m: number) => {
   const price = roundMinor(o.sellingPrice - o.discount, m);
@@ -108,7 +112,11 @@ app.get('/img/:f', (c) => {
 
 app.use('/api/v1/landing/*', async (c, next) => {
   if (forcedDown) return c.json({ error: 'down' }, 503);
-  if (keyRevoked || c.req.header('authorization') !== `Bearer ${KEY}`) return c.json(envelope('TOKEN_INVALID'), 401);
+  const presented = /^Bearer\s+(\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1] ?? '';
+  // The environment's landing key, or a system token minted on «توكنات الأنظمة» (added by /__mock/tokens).
+  if (keyRevoked || !(presented === KEY || systemTokens.has(presented))) return c.json(envelope('TOKEN_INVALID'), 401);
+  authLog.push(presented === KEY ? 'env' : presented.slice(-6));
+  if (authLog.length > 500) authLog.shift();
   await next();
 });
 const api = new Hono();
@@ -284,7 +292,14 @@ async function emit(event: string, data: object) {
 // Dev-only controls, also used by the tests.
 app.get('/__mock/orders', (c) => c.json({ orders }));
 app.post('/__mock/down', async (c) => { forcedDown = (await c.req.json()).down; return c.json({ forcedDown }); });
-app.post('/__mock/bad-key', async (c) => { keyRevoked = (await c.req.json()).bad; return c.json({ keyRevoked }); });
+app.post('/__mock/tokens', async (c) => {
+  const b = await c.req.json() as { add?: string; revoke?: string };
+  if (b.add) systemTokens.add(b.add);
+  if (b.revoke) systemTokens.delete(b.revoke);
+  return c.json({ count: systemTokens.size });
+});
+app.get('/__mock/auth-log', (c) => c.json({ log: authLog }));
+app.post('/__mock/bad-key',async (c) => { keyRevoked = (await c.req.json()).bad; return c.json({ keyRevoked }); });
 app.post('/__mock/emit', async (c) => {
   const { event, orderNumber, productId } = await c.req.json();
   const o = orders.find((x) => x.orderNumber === orderNumber);

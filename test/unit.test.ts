@@ -13,7 +13,8 @@ import { stripEmoji } from '../src/shared/pixel-events.ts';
 import { FONTS, FONT_BUDGET_KB, fontPairKb } from '../src/shared/fonts.ts';
 import { fontFaces, themeVars as vars } from '../src/server/render/theme.ts';
 import { themeSchema } from '../src/shared/sections.ts';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { attrCookie, captureAttribution, cleanAttr, contractView, LEGACY_KEYS, omsAttribution, readAttrCookie } from '../src/shared/attribution.ts';
 import { isPrivateAddress } from '../src/server/net-guard.ts';
 import { INTAKE_PROMPT, SYSTEM_PROMPT, TOPIC_PROMPT } from '../src/server/chat-prompt.ts';
 
@@ -458,4 +459,133 @@ test('governorates: one tap per region in a labelled group, a text box with no l
   const addr = { ...c, sections: c.sections.map((s) => (s.type === 'form' ? { ...s, cityField: 'address' as const } : s)) };
   const a = renderPage({ ...input(addr), geo: { country: 'SY', regions } });
   assert.ok(a.includes('data-addr-only') && !a.includes('name="city"') && a.includes('<textarea id="f-address"'), 'address-only: one box, no list');
+});
+
+// ── ad attribution (contracts/pages-mediabuyer.v1.json, a verbatim copy of the media buyer's proposal,
+//    iahmed30004000-wq/zaki-mediabuyer PR #52) ──
+
+/** A small draft-07 checker: the keywords the contract's request schema uses, and nothing else. */
+type Schema = { type?: string | string[]; required?: string[]; properties?: Record<string, Schema>; additionalProperties?: boolean; enum?: unknown[]; pattern?: string; maxLength?: number };
+function check(s: Schema, v: unknown, path = '$'): string[] {
+  const errs: string[] = [];
+  const kind = Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v;
+  const types = s.type === undefined ? [] : Array.isArray(s.type) ? s.type : [s.type];
+  if (types.length && !types.includes(kind)) return [`${path}: ${kind} is not ${types.join('|')}`];
+  if (s.enum && !s.enum.includes(v)) errs.push(`${path}: not one of ${s.enum.join(',')}`);
+  if (typeof v === 'string') {
+    if (s.maxLength !== undefined && [...v].length > s.maxLength) errs.push(`${path}: longer than ${s.maxLength}`);
+    if (s.pattern && !new RegExp(s.pattern, 'u').test(v)) errs.push(`${path}: does not match ${s.pattern}`);
+  }
+  if (kind === 'object') {
+    const o = v as Record<string, unknown>;
+    for (const r of s.required ?? []) if (!(r in o)) errs.push(`${path}.${r}: required`);
+    for (const [k, val] of Object.entries(o)) {
+      if (s.properties?.[k]) errs.push(...check(s.properties[k], val, `${path}.${k}`));
+      else if (s.additionalProperties === false) errs.push(`${path}.${k}: not allowed`);
+    }
+  }
+  return errs;
+}
+const contract = JSON.parse(readFileSync('contracts/pages-mediabuyer.v1.json', 'utf8'));
+const orderEndpoint = contract.endpoints.find((e: any) => e.id === 'pages.order-with-attribution');
+const orderSchema: Schema = orderEndpoint.request_schema;
+
+/** What the island sends after a click on an ad the media buyer made (its url_tags), plus Meta's cookies. */
+const fromAd = {
+  utm_source: 'fb', utm_medium: 'Facebook_Mobile_Feed', utm_campaign: '120210000000000009', utm_term: '120210000000000005', utm_content: '120211000000000001',
+  ad_name: 'CR00147_TRF01_hook2', fbclid: 'IwAR0example', fbc: 'fb.1.1762200000000.IwAR0example', fbp: 'fb.1.1762200000000.1234567890',
+  landing_url: 'https://pages.zakiai.io/lp/kamaa-eye-water', c: 'spring', landing_ref: 'https://m.facebook.com/',
+};
+
+test('attribution: the checker itself accepts the contract example and refuses what the contract refuses', () => {
+  assert.deepEqual(check(orderSchema, orderEndpoint.example_request), []);
+  assert.ok(check(orderSchema, { attribution: { ad_id: 'abc123' } }).some((e) => e.includes('ad_id')), 'an id that is not digits');
+  assert.ok(check(orderSchema, { attribution: { utm_source: 'x'.repeat(41) } }).length, 'too long');
+  assert.ok(check(orderSchema, { attribution: { method: 'naming' } }).length, 'unknown method');
+  assert.ok(check(orderSchema, { attribution: { nope: '1' } }).some((e) => e.includes('not allowed')), 'an unknown field');
+  assert.ok(check(orderSchema, {}).some((e) => e.includes('required')));
+});
+
+test('attribution: the order payload validates against the contract schema; the only extra keys are the earlier ones the OMS branch reads', () => {
+  const a = omsAttribution(fromAd);
+  assert.deepEqual(check(orderSchema, { attribution: contractView(a) }), [], 'the contract keys alone validate strictly');
+  assert.deepEqual(contractView(a), {
+    method: 'url_tags', ad_id: '120211000000000001', adset_id: '120210000000000005', campaign_id: '120210000000000009', ad_name: 'CR00147_TRF01_hook2',
+    utm_source: 'fb', utm_medium: 'Facebook_Mobile_Feed', fbclid: 'IwAR0example', fbc: 'fb.1.1762200000000.IwAR0example', fbp: 'fb.1.1762200000000.1234567890',
+    landing_url: 'https://pages.zakiai.io/lp/kamaa-eye-water',
+  });
+  // The whole object, checked as sent: every complaint is about a key PR #1 already sent and the OMS branch reads.
+  const extra = check(orderSchema, { attribution: a }).map((e) => /^\$\.attribution\.(\w+): not allowed$/.exec(e)?.[1] ?? e);
+  assert.ok(extra.length > 0 && extra.every((k) => (LEGACY_KEYS as readonly string[]).includes(k)), extra.join('; '));
+  for (const k of ['utm_content', 'utm_campaign', 'utm_term'] as const) assert.equal(a[k], fromAd[k], `${k} still goes, unchanged`);
+  // A page with no tags at all: an object the contract accepts as is.
+  const none = omsAttribution(undefined, 'https://pages.zakiai.io/lp/honey');
+  assert.deepEqual(none, { landing_url: 'https://pages.zakiai.io/lp/honey' });
+  assert.deepEqual(check(orderSchema, { attribution: none }), []);
+});
+
+test('attribution: a bad or oversized value is dropped, never cut, and nothing throws', () => {
+  const a = omsAttribution({
+    utm_source: 'f'.repeat(41), utm_medium: 'feed\u0000', utm_content: 'abc', utm_term: '1'.repeat(26), utm_campaign: '12345', ad_name: 'x'.repeat(121),
+    fbclid: 'y'.repeat(201), fbc: 'not-a-cookie', fbp: 'fb.1.2.' + 'z'.repeat(300), landing_url: 'javascript:alert(1)', gclid: 7, ttclid: ['a'], c: { x: 1 },
+  });
+  // utm_content 'abc' and utm_campaign '12345' are still sent as the older keys (they fit), but are not ids.
+  assert.deepEqual(a, { utm_content: 'abc', utm_campaign: '12345', utm_term: '1'.repeat(26) }, JSON.stringify(a));
+  assert.deepEqual(check(orderSchema, { attribution: contractView(a) }), []);
+  const named = omsAttribution({ utm_content: 'hook2_video', utm_source: 'fb' });
+  assert.equal(named.ad_id, undefined); assert.equal(named.utm_content, 'hook2_video'); assert.equal(named.method, undefined);
+  for (const junk of [null, 'x', 42, [], [{ utm_source: 'fb' }]]) assert.doesNotThrow(() => omsAttribution(junk));
+  assert.equal(cleanAttr(JSON.parse('{"__proto__":{"utm_source":"fb"}}')).utm_source, undefined);
+  // The page's own address goes without its query string or fragment (those can carry anything).
+  assert.equal(omsAttribution({ utm_source: 'fb', landing_url: 'https://shop.example.com/?phone=0790000000#x' }).landing_url, 'https://shop.example.com/');
+});
+
+test('attribution: no customer name, phone or address can ride along, under any name', () => {
+  const a = omsAttribution({ ...fromAd, full_name: 'أحمد', name: 'أحمد', phone: '0790000000', address: 'عمان', city: 'عمان', notes: 'x', email: 'a@b.c' });
+  for (const k of ['full_name', 'name', 'phone', 'address', 'city', 'notes', 'email']) assert.ok(!(k in a), k);
+  assert.ok(!JSON.stringify(a).includes('0790000000'));
+});
+
+test('attribution cookie: first touch for N days, a newer tagged click replaces it whole, an untagged visit keeps it', () => {
+  const now = 1_763_000_000_000;
+  const click = captureAttribution('?utm_source=fb&utm_medium=feed&utm_campaign=120210000000000009&utm_term=120210000000000005&utm_content=120211000000000001&ad_name=CR1&fbclid=IwAR1', {}, { url: 'https://shop.example.com/?utm_source=fb', referrer: 'https://m.facebook.com/', now });
+  assert.equal(click.fresh, true);
+  assert.equal(click.attr.fbc, `fb.1.${now}.IwAR1`);
+  assert.equal(click.attr.landing_url, 'https://shop.example.com/');
+  const line = attrCookie(click.attr, 7, true);
+  assert.match(line, /^zp_attr=[^;\s]+; Max-Age=604800; Path=\/; SameSite=Lax; Secure$/);
+  assert.match(attrCookie(click.attr, 3, false), /; Max-Age=259200; Path=\/; SameSite=Lax$/, 'no Secure on plain http');
+  const jar = line.split(';')[0];
+  assert.deepEqual(readAttrCookie(`_fbp=fb.1.2.3; ${jar}; other=1`), click.attr, 'read back exactly');
+
+  // Days later, no tags in the link: the stored click stands, and the cookie is not rewritten (its expiry stays).
+  const later = captureAttribution('', readAttrCookie(jar), { url: 'https://shop.example.com/', referrer: '', now: now + 3 * 864e5 });
+  assert.equal(later.fresh, false);
+  assert.deepEqual(later.attr, click.attr);
+
+  // A newer ad click: its tags replace the stored set whole (no mixing two ads).
+  const next = captureAttribution('?utm_source=ig&utm_content=120211000000000077', readAttrCookie(jar), { url: 'https://shop.example.com/', referrer: '', now });
+  assert.equal(next.fresh, true);
+  assert.equal(next.attr.utm_content, '120211000000000077');
+  assert.equal(next.attr.utm_term, undefined, 'the old ad set does not stay with the new ad');
+  assert.equal(next.attr.ad_name, undefined);
+
+  // An untagged first visit: nothing worth a cookie.
+  const organic = captureAttribution('', {}, { url: 'https://shop.example.com/', referrer: 'https://google.com/', now });
+  assert.equal(organic.fresh, false);
+  assert.equal(attrCookie(organic.attr, 7, true), '');
+  // A broken or foreign cookie reads as nothing.
+  assert.deepEqual(readAttrCookie('zp_attr=%7Bnot-json'), {});
+  assert.deepEqual(readAttrCookie('zp_attr=%5B1%2C2%5D'), {});
+});
+
+test('attribution cookie: kept small, and the days come from the server', () => {
+  const big = { utm_source: 'fb', ad_name: 'ع'.repeat(120), fbclid: 'f'.repeat(200), fbc: `fb.1.1.${'f'.repeat(190)}`, gclid: 'g'.repeat(200), ttclid: 't'.repeat(200), sccid: 's'.repeat(200), landing_ref: 'https://r.example/' + 'r'.repeat(150), landing_url: 'https://shop.example.com/' + 'p'.repeat(250), utm_campaign: '1'.repeat(25), utm_term: '2'.repeat(25), utm_content: '3'.repeat(25) };
+  const line = attrCookie(big, 7, true);
+  assert.ok(line && line.split(';')[0].length <= 3000 + 'zp_attr='.length, String(line.length));
+  assert.equal(readAttrCookie(line.split(';')[0]).utm_content, '3'.repeat(25), 'the ad id survives the trimming');
+  assert.match(attrCookie({ utm_source: 'fb' }, 0, true), /Max-Age=604800/, 'nonsense days fall back to 7');
+  assert.match(attrCookie({ utm_source: 'fb' }, 500, true), /Max-Age=7776000/, 'at most 90 days');
+  const html = renderPage({ ...input(buildContent('offer-first', DESIGNS[0].id)), attrDays: 5 });
+  assert.match(html, /"ad":5/);
 });

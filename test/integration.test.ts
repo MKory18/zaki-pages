@@ -3,7 +3,8 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { attrCookie, captureAttribution, contractView, readAttrCookie } from '../src/shared/attribution.ts';
 import { createServer, request, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,7 +18,7 @@ const env = {
   ...process.env, ZP_NO_DOTENV: '1', PORT: String(PORT), PUBLIC_BASE_URL: BASE, DATA_DIR: dir, APP_ENCRYPTION_KEY: randomBytes(32).toString('hex'),
   OMS_BASE_URL: MOCK, OMS_API_KEY: 'k'.repeat(32), OMS_API_SECRET: 's'.repeat(32), OMS_WEBHOOK_SECRET: WEBHOOK_SECRET, MOCK_OMS_PORT: String(OMS),
   MOCK_WEBHOOK_URL: `${BASE}/webhooks/oms`, ADMIN_EMAIL: 'o@x.co', ADMIN_PASSWORD: 'password-1234', META_GRAPH_BASE: `http://localhost:${GRAPH}`, TIKTOK_EVENTS_BASE: `http://localhost:${GRAPH}/tt`, SNAP_EVENTS_BASE: `http://localhost:${GRAPH}/snap`, GOOGLE_COLLECT_BASE: `http://localhost:${GRAPH}/ga`, ZP_LEAD_QUIET_MS: '0', ZP_JOB_MS: '300', TRUST_PROXY: 'true', TELEGRAM_API_BASE: `http://localhost:${GRAPH}/tg`,
-  AI_API_KEY: 'zk-test-key-never-leaves-the-server', AI_BASE_URL: `http://localhost:${GRAPH}/ai/v1`, AI_MODEL: '',
+  AI_API_KEY: 'zk-test-key-never-leaves-the-server', AI_BASE_URL: `http://localhost:${GRAPH}/ai/v1`, AI_MODEL: '', ATTRIBUTION_COOKIE_DAYS: '5',
 };
 
 // A small OpenAI-compatible model: answers each request with the next scripted reply, streamed the way
@@ -1436,5 +1437,162 @@ test('AI key: with no key in the environment, the chat stays off until the owner
     const r = await fetch(`${BASE2}/lp-api/chat/${after.chat.id}/messages`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-chat-token': after.chat.token, ...ipHdr() }, body: JSON.stringify({ text: 'مرحبا', cid: randomUUID() }) });
     assert.match(await r.text(), /أهلين فيك/);
     assert.equal(claudeCalls.at(-1)._key, DB_AI_KEY);
+  } finally { p.kill(); }
+});
+
+// ── the ad a visit came from: the zp_attr cookie and the order's attribution (contracts/pages-mediabuyer.v1.json) ──
+const authLog = async () => (await j(await fetch(`${MOCK}/__mock/auth-log`))).log as string[];
+let attrSlug = '';
+const TAGS = '?utm_source=fb&utm_medium=Facebook_Mobile_Feed&utm_campaign=120210000000000009&utm_term=120210000000000005&utm_content=120211000000000001&ad_name=CR00147_TRF01_hook2&fbclid=IwAR0example';
+
+test('ad attribution: a tagged visit keeps the ad in a cookie for ATTRIBUTION_COOKIE_DAYS; a later untagged visit still orders with it', async () => {
+  const c = await j(await admin('/pages', { method: 'POST', body: JSON.stringify({ name: 'عسل', slug: 'honey-attr', productId: 'prod-honey', structure: 'offer-first', design: 'cod-clean' }) }));
+  assert.equal((await admin(`/pages/${c.id}/publish`, { method: 'POST' })).status, 200);
+  attrSlug = c.slug;
+  // The visit from the ad: the page tells the island how many days to keep it (ATTRIBUTION_COOKIE_DAYS=5 here).
+  const landing = `${BASE}/lp/${attrSlug}${TAGS}`;
+  const html = await (await fetch(landing)).text();
+  const cfg = JSON.parse(/<script type="application\/json" id="lp-cfg">([\s\S]*?)<\/script>/.exec(html)![1]);
+  assert.equal(cfg.ad, 5);
+  // The island's own code (src/shared/attribution.ts, bundled into the page script) on that visit:
+  const first = captureAttribution(new URL(landing).search, {}, { url: landing, referrer: 'https://m.facebook.com/', now: Date.now() });
+  const line = attrCookie(first.attr, cfg.ad, new URL(landing).protocol === 'https:');
+  assert.match(line, /^zp_attr=[^;]+; Max-Age=432000; Path=\/; SameSite=Lax$/, 'five days, the whole host, Lax; Secure only on https');
+
+  // Days later the visitor comes back with no tags in the link: the cookie still names the ad.
+  const later = captureAttribution('', readAttrCookie(line.split(';')[0]), { url: `${BASE}/lp/${attrSlug}`, referrer: '', now: Date.now() + 3 * 864e5 });
+  assert.equal(later.fresh, false, 'an untagged visit does not rewrite the cookie');
+  const r = await post(attrSlug, form({ attr: { ...later.attr, fbp: 'fb.1.1762200000000.1234567890' } }));
+  assert.equal(r.status, 200);
+  const o = await j(r);
+  const sent = (await mockOrders()).find((x) => x.orderNumber === o.orderNumber);
+  const a = sent.payload.attribution;
+  assert.deepEqual(contractView(a), {
+    method: 'url_tags', ad_id: '120211000000000001', adset_id: '120210000000000005', campaign_id: '120210000000000009', ad_name: 'CR00147_TRF01_hook2',
+    utm_source: 'fb', utm_medium: 'Facebook_Mobile_Feed', fbclid: 'IwAR0example', fbc: first.attr.fbc, fbp: 'fb.1.1762200000000.1234567890', landing_url: `${BASE}/lp/${attrSlug}`,
+  });
+  // The keys the OMS branch reads today still go, unchanged, and it maps them as before.
+  assert.equal(a.utm_content, '120211000000000001'); assert.equal(a.utm_term, '120210000000000005'); assert.equal(a.utm_campaign, '120210000000000009');
+  assert.equal(sent.ad.adId, '120211000000000001'); assert.equal(sent.ad.adSourceType, 'meta');
+  assert.match(sent.payload.event_id, /^ev-/); assert.ok(sent.payload.client_user_agent);
+  for (const k of ['full_name', 'phone', 'address', 'city', 'name']) assert.ok(!(k in a), `no ${k} in attribution`);
+  if (process.env.ZP_ATTR_SAMPLE) writeFileSync(process.env.ZP_ATTR_SAMPLE, `${JSON.stringify({ attribution: a }, null, 2)}\n`);
+});
+
+test('ad attribution: no attribution, or broken and oversized values, never stop an order; the bad values are dropped', async () => {
+  const sentFor = async (r: Response) => { assert.equal(r.status, 200); const o = await j(r); return (await mockOrders()).find((x) => x.orderNumber === o.orderNumber).payload.attribution; };
+  const { attr: _drop, ...noAttr } = form();
+  assert.deepEqual(await sentFor(await post(attrSlug, noAttr)), { landing_url: `${BASE}/lp/${attrSlug}` }, 'nothing to tell: the page address alone');
+  for (const junk of ['nonsense', [1, 2], 42, null]) await sentFor(await post(attrSlug, form({ attr: junk })));
+  // Values the old schema refused with a 400 (one over 300 characters) or the contract would refuse.
+  const a = await sentFor(await post(attrSlug, form({ attr: {
+    utm_source: 'x'.repeat(41), utm_medium: 'z'.repeat(400), fbclid: 'y'.repeat(250), utm_content: 'abc', utm_term: '9'.repeat(30), ad_name: 'bad\u0007name', fbc: 'bogus', fbp: 'fb.1.2', ['k'.repeat(60)]: 'v',
+  } })));
+  for (const k of ['utm_source', 'utm_medium', 'fbclid', 'ad_id', 'adset_id', 'ad_name', 'fbc', 'fbp', 'method']) assert.equal(a[k], undefined, k);
+  assert.equal(a.utm_content, 'abc', 'still sent under the older key, just not as an ad id');
+});
+
+test('ad attribution: an abandoned cart carries the same object, so a recovered cart keeps its ad', async () => {
+  const mockCarts = async () => (await j(await fetch(`${MOCK}/__mock/carts`))).carts as any[];
+  const tagged = captureAttribution(TAGS, {}, { url: `${BASE}/lp/${attrSlug}`, referrer: '', now: Date.now() }).attr;
+  await fetch(`${BASE}/lp-api/lead/${attrSlug}`, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': 'Mozilla/5.0 Mobile', ...ipHdr() }, body: JSON.stringify({ key: randomUUID(), name: 'سلمى', phone: '0790555888', city: 'عمّان', attr: tagged }) });
+  await waitFor(async () => (await mockCarts()).some((c) => c.phone === '962790555888'));
+  const cart = (await mockCarts()).find((c) => c.phone === '962790555888');
+  assert.equal(cart.attribution.method, 'url_tags');
+  assert.equal(cart.attribution.ad_id, '120211000000000001');
+  assert.equal(cart.attribution.ad_name, 'CR00147_TRF01_hook2');
+  assert.equal(cart.attribution.landing_url, `${BASE}/lp/${attrSlug}`);
+  assert.ok(!JSON.stringify(cart.attribution).includes('790555888') && !JSON.stringify(cart.attribution).includes('سلمى'), 'no customer data in it');
+  // A cart from a page with no tags still goes, with the page address alone.
+  await fetch(`${BASE}/lp-api/lead/${attrSlug}`, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': 'Mozilla/5.0 Mobile', ...ipHdr() }, body: JSON.stringify({ key: randomUUID(), name: 'هبة', phone: '0790555889', city: 'عمّان', attr: 'junk' }) });
+  await waitFor(async () => (await mockCarts()).some((c) => c.phone === '962790555889'));
+  assert.deepEqual((await mockCarts()).find((c) => c.phone === '962790555889').attribution, { landing_url: `${BASE}/lp/${attrSlug}` });
+});
+
+// ── the OMS system token in «الإعدادات» ──
+test('OMS token: write-only, encrypted, owner-only; it wins over the environment, and deleting it falls back to the environment', async () => {
+  const SYS = `zk1_${randomBytes(32).toString('base64url')}`;
+  await fetch(`${MOCK}/__mock/tokens`, { method: 'POST', body: JSON.stringify({ add: SYS }) });
+  assert.deepEqual(await j(await admin('/settings/oms-token')), { set: false, source: 'env', envSet: true });
+  for (const who of ['publisher@x.co', 'editor@x.co']) {
+    const ck = await loginAs(who);
+    for (const [method, path] of [['GET', ''], ['PUT', ''], ['DELETE', ''], ['POST', '/test']]) {
+      const r = await fetch(`${BASE}/admin-api/settings/oms-token${path}`, { method, headers: { cookie: ck, 'content-type': 'application/json' }, body: method === 'GET' ? undefined : JSON.stringify({ token: SYS }) });
+      assert.equal(r.status, 403, `${who} ${method} ${path}`);
+    }
+  }
+  assert.equal((await admin('/settings/oms-token', { method: 'PUT', body: JSON.stringify({ token: 'short' }) })).status, 400);
+  assert.equal((await admin('/settings/oms-token', { method: 'PUT', body: JSON.stringify({ token: 'zk1_has a space inside it' }) })).status, 400);
+
+  // «اختبر الربط» before saving: a wrong token says it expired or was revoked, and never echoes it.
+  const wrong = `zk1_${randomBytes(32).toString('base64url')}`;
+  const bad = await j(await admin('/settings/oms-token/test', { method: 'POST', body: JSON.stringify({ token: wrong }) }));
+  assert.equal(bad.ok, false);
+  assert.match(bad.error, /انتهى أو انسحب/);
+  assert.ok(!JSON.stringify(bad).includes(wrong) && !JSON.stringify(bad).includes(wrong.slice(-8)), JSON.stringify(bad));
+  assert.equal((await j(await admin('/settings/oms-token/test', { method: 'POST', body: JSON.stringify({ token: SYS }) }))).ok, true);
+  assert.equal((await j(await admin('/settings/oms-token'))).set, false, 'testing saves nothing');
+
+  const saved = await admin('/settings/oms-token', { method: 'PUT', body: JSON.stringify({ token: `  ${SYS}  ` }) });
+  assert.equal(saved.status, 200);
+  const view = await j(saved);
+  assert.deepEqual(view, { set: true, source: 'settings', envSet: true, last4: SYS.slice(-4) }, '«محفوظ ✓ · آخر 4 خانات»');
+  for (const r of [view, await j(await admin('/settings/oms-token')), await j(await admin('/settings'))]) {
+    assert.ok(!JSON.stringify(r).includes(SYS) && !JSON.stringify(r).includes(SYS.slice(0, 12)) && !JSON.stringify(r).includes(SYS.slice(-8)), 'never the token, only its last 4');
+  }
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(join(dir, 'zaki-pages.db'));
+  db.exec('PRAGMA busy_timeout=5000');
+  const stored = db.prepare(`SELECT value FROM app_secrets WHERE name='oms_api_token'`).get() as { value: string };
+  const audits = JSON.stringify(db.prepare(`SELECT * FROM audit_log WHERE action='settings.oms_token'`).all());
+  const errors = JSON.stringify(db.prepare(`SELECT last_error FROM orders WHERE last_error IS NOT NULL`).all());
+  db.close();
+  assert.match(stored.value, /^v1:/, 'kept encrypted (AES-256-GCM)');
+  assert.ok(!stored.value.includes(SYS) && !stored.value.includes(SYS.slice(4, 20)));
+  assert.ok(audits.includes('settings.oms_token') && !audits.includes(SYS), 'the audit says it changed, not what it is');
+  assert.ok(!errors.includes(SYS));
+
+  // The saved token wins: every call to the OMS carries it.
+  const mark = (await authLog()).length;
+  const o = await j(await post(attrSlug, form()));
+  assert.ok(o.orderNumber);
+  const used = (await authLog()).slice(mark);
+  assert.ok(used.includes(SYS.slice(-6)) && !used.includes('env'), used.join(','));
+  assert.equal((await j(await admin('/settings/oms-token/test', { method: 'POST', body: '{}' }))).ok, true, 'the token in use');
+
+  // Revoked on the OMS: «اختبر الربط» says so; an order waits in the queue instead of failing the visitor.
+  await fetch(`${MOCK}/__mock/tokens`, { method: 'POST', body: JSON.stringify({ revoke: SYS }) });
+  const gone = await j(await admin('/settings/oms-token/test', { method: 'POST', body: '{}' }));
+  assert.equal(gone.ok, false); assert.match(gone.error, /انتهى أو انسحب/); assert.ok(!JSON.stringify(gone).includes(SYS.slice(-8)));
+  const count = (await mockOrders()).length;
+  const waiting = await post(attrSlug, form());
+  assert.equal(waiting.status, 202, 'queued, not refused');
+
+  // Deleted: back to the environment's key, and the waiting order goes through on it.
+  assert.deepEqual(await j(await admin('/settings/oms-token', { method: 'DELETE' })), { set: false, source: 'env', envSet: true });
+  await waitFor(async () => (await mockOrders()).length === count + 1, 15000);
+  const mark2 = (await authLog()).length;
+  assert.ok((await j(await post(attrSlug, form()))).orderNumber);
+  assert.ok((await authLog()).slice(mark2).every((x) => x === 'env'));
+});
+
+test('OMS token: with no key in the environment the app still starts, and runs on the token pasted in «الإعدادات»', async () => {
+  const PORT3 = 4912, BASE3 = `http://localhost:${PORT3}`;
+  const SYS = `zk1_${randomBytes(32).toString('base64url')}`;
+  await fetch(`${MOCK}/__mock/tokens`, { method: 'POST', body: JSON.stringify({ add: SYS }) });
+  const dir3 = mkdtempSync(join(tmpdir(), 'zp3-'));
+  const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/server/index.ts'], { env: { ...env, PORT: String(PORT3), PUBLIC_BASE_URL: BASE3, DATA_DIR: dir3, OMS_API_KEY: '', OMS_BASE_URL: '', OMS_API_BASE: MOCK }, stdio: 'inherit' });
+  procs.push(p);
+  try {
+    await waitFor(async () => (await fetch(`${BASE3}/health`)).ok, 15000);
+    const login = await fetch(`${BASE3}/admin-api/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'o@x.co', password: 'password-1234' }) });
+    const ck = login.headers.get('set-cookie')!.split(';')[0];
+    const adm = (path: string, init: RequestInit = {}) => fetch(`${BASE3}/admin-api${path}`, { ...init, headers: { 'content-type': 'application/json', cookie: ck } });
+    assert.deepEqual(await j(await adm('/settings/oms-token')), { set: false, source: 'none', envSet: false });
+    assert.notEqual((await adm('/products')).status, 200, 'no token: the OMS refuses');
+    assert.equal((await adm('/settings/oms-token', { method: 'PUT', body: JSON.stringify({ token: SYS }) })).status, 200);
+    const r = await adm('/products');
+    assert.equal(r.status, 200);
+    assert.ok((await j(r)).products.length > 0, 'OMS_API_BASE reached, with the saved token');
   } finally { p.kill(); }
 });

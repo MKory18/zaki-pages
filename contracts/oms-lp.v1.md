@@ -111,6 +111,10 @@
 OMS قبل هذا التعديل يتجاهل الحقول التي لا يعرفها (zod يحذفها)، فالصفحات الجديدة تعمل معه، والصفحات القديمة تعمل مع OMS الجديد.
 لا يوجد في OMS باب لتعديل إسناد طلب موجود، فالطلبات الأقدم لا تُحدَّث تلقائيًا. قائمتها للمالك: `GET /admin-api/orders/attribution?days=7&format=csv`.
 
+#### مفاتيح عقد الميديا باير (إضافة، `contracts/pages-mediabuyer.v1.json`)
+
+نفس الكائن `attribution` صار يحمل أيضًا مفاتيح العقد: `method` (`url_tags`)، `ad_id` (من `utm_content`)، `adset_id` (من `utm_term`)، `campaign_id` (من `utm_campaign`) — أرقام 6 لـ 25 خانة فقط، وغير ذلك لا يُرسل — و`ad_name` (120)، `utm_source` (40)، `utm_medium` (60)، `fbclid` و`fbc` و`fbp` (200)، و`landing_url` (300، عنوان الصفحة بلا query). المفاتيح القديمة (`utm_content` و`utm_campaign` و`utm_term` و`c`…) تبقى كما هي لأن فرع OMS الحالي يقرأها. نفس الكائن يُرسل مع السلة المهجورة (§9). لا اسم ولا رقم ولا عنوان زبون فيه أبدًا.
+
 ## 5. العرض بعد الطلب
 
 `POST /orders/:orderNumber/post-order-offer` مع `Idempotency-Key` وبالجسم `{ "token": "<addonToken>", "offerId": "…" }`.
