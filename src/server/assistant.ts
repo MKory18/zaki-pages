@@ -6,6 +6,7 @@ import { oms } from './oms.ts';
 import { SYSTEM_PROMPT } from './chat-prompt.ts';
 import type { ChatAction, ChatOrder } from '../shared/oms-types.ts';
 import { cleanInfo, type ProductInfo } from '../shared/product-info.ts';
+import { chooseMessage, comboById, variantsOf } from '../shared/variants.ts';
 
 export const DEFAULT_WELCOME = 'أهلاً وسهلاً فيك ❤️ يعطيك العافية! أنا {الاسم} من فريق خدمة العملاء. وصلني طلبك وحابة أتأكد معك من التفاصيل حتى نجهزه إلك بأسرع وقت. خلينا نراجع الطلب سوا؟';
 export const DEFAULT_QUICK = ['يلا نراجع الطلب', 'عندي سؤال عن المنتج', 'بدي أحكي مع موظف'];
@@ -88,19 +89,23 @@ export class SandboxRefused extends Error {
 }
 
 /** A practice order on a real product: real offers, real regions, real prices from the OMS quote, and no order written anywhere. */
-export async function sandboxOrder(productId: string, offerId: string, city: string, address: string, keep?: Pick<ChatOrder, 'orderNumber' | 'createdAt' | 'confirmationStatus'>): Promise<ChatOrder> {
+export async function sandboxOrder(productId: string, offerId: string, city: string, address: string, keep?: Pick<ChatOrder, 'orderNumber' | 'createdAt' | 'confirmationStatus'>, units: string[] = []): Promise<ChatOrder> {
   const p = await oms.product(productId);
   if (!p) throw new SandboxRefused(404, 'المنتج غير موجود');
   const offer = p.offers.find((o) => o.id === offerId) ?? p.offers.find((o) => o.isDefault) ?? p.offers[0];
-  const q = await oms.quote({ productId, offerId: offer?.id ?? '', city });
+  // Sizes and colours are checked and priced by the real quote (§3), as the real door would.
+  const vr = variantsOf(p);
+  const q = await oms.quote({ productId, offerId: offer?.id ?? '', city, ...(vr && units.length ? { units } : {}) });
+  const pieces = vr ? units.map((id, i) => ({ variantId: id, label: comboById(vr, id)?.label ?? '', free: i >= (offer?.quantity ?? 1) })) : [];
   const status = keep?.confirmationStatus ?? 'NEW';
   return {
     orderNumber: keep?.orderNumber ?? `TEST-${Math.random().toString(36).slice(2, 7).toUpperCase()}`, createdAt: keep?.createdAt ?? new Date().toISOString(),
     confirmationStatus: status, editable: !['CONFIRMED', 'REJECTED', 'CANCELLED'].includes(status),
     storeName: p.storeName, currency: q.currency, minorUnit: q.minorUnit, paymentMethod: 'COD',
     customer: { name: 'زبون تجريبي', phone: '', city, address, notes: '' },
-    items: [{ productId: p.id, name: p.name, offerId: offer?.id ?? '', offerName: offer?.name ?? '', quantity: offer?.quantity ?? 1, freeQuantity: offer?.freeQuantity ?? 0, price: q.net }],
+    items: [{ productId: p.id, name: p.name, offerId: offer?.id ?? '', offerName: offer?.name ?? '', quantity: offer?.quantity ?? 1, freeQuantity: offer?.freeQuantity ?? 0, price: q.net, units: pieces }],
     offers: p.offers.map((o) => ({ id: o.id, name: o.name, quantity: o.quantity, freeQuantity: o.freeQuantity, price: o.price })),
+    variants: vr,
     total: q.net, cod: q.cod, deliveryFee: q.deliveryFee, deliveryIncluded: q.deliveryIncluded, feeKnown: q.feeKnown, feeExact: q.feeExact,
   };
 }
@@ -114,9 +119,11 @@ function sandboxDoor(read: () => ChatOrder): Door {
       const item = o.items[0];
       const status = o.confirmationStatus;
       const set = (s: string) => ({ ...o, confirmationStatus: s, editable: !['CONFIRMED', 'REJECTED', 'CANCELLED'].includes(s) });
+      const vr = variantsOf(o), held = (item.units ?? []).map((u) => u.variantId);
       if (action === 'confirm') {
         if (status === 'CONFIRMED') return { order: o, already: true };
         if (status === 'REJECTED' || status === 'CANCELLED') throw new SandboxRefused(409, 'الطلب ملغى');
+        if (vr && !held.length) throw new SandboxRefused(409, chooseMessage(vr));
         return { order: set('CONFIRMED'), already: false };
       }
       if (action === 'cancel') {
@@ -134,10 +141,13 @@ function sandboxDoor(read: () => ChatOrder): Door {
         const p = await oms.product(item.productId);
         const regions = p ? (await oms.geo(p.country))?.regions ?? [] : [];
         if (!regions.some((r) => r.name === b.city)) throw new SandboxRefused(400, 'يرجى اختيار المدينة من القائمة.', { city: 'يرجى اختيار المدينة من القائمة.' });
-        return { order: await sandboxOrder(item.productId, item.offerId, String(b.city), String(b.address ?? ''), keep) };
+        return { order: await sandboxOrder(item.productId, item.offerId, String(b.city), String(b.address ?? ''), keep, held) };
       }
       if (!o.offers.some((x) => x.id === b.offerId)) throw new SandboxRefused(404, 'العرض غير متاح');
-      return { order: await sandboxOrder(item.productId, String(b.offerId), o.customer.city, o.customer.address, keep) };
+      // §8: an order with a choice per piece needs one for every piece of the new offer.
+      const asked = Array.isArray(b.units) ? (b.units as { variantId?: unknown }[]).map((u) => String(u?.variantId ?? '')) : null;
+      if (vr && held.length && !asked) throw new SandboxRefused(400, chooseMessage(vr), { units: chooseMessage(vr) });
+      return { order: await sandboxOrder(item.productId, String(b.offerId), o.customer.city, o.customer.address, keep, vr ? asked ?? [] : []) };
     },
   };
 }

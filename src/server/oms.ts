@@ -1,4 +1,5 @@
 // The only module that talks to the OMS (contracts/oms-lp.v1.md).
+import { createHash } from 'node:crypto';
 import { config } from './config.ts';
 import { get, run } from './db.ts';
 import { omsToken, scrubToken } from './oms-token.ts';
@@ -77,10 +78,14 @@ export const oms = {
   listProducts: () => call<{ products: OmsProduct[] }>('GET', '/products', undefined, {}, 20_000).then((r) => r.products),
   product: (id: string) => cached(`p:${id}`, TTL, () => call<OmsProduct>('GET', `/products/${encodeURIComponent(id)}`)),
   geo: (country: string) => cached(`g:${country}`, 3600_000, () => call<OmsGeo>('GET', `/geo/${encodeURIComponent(country)}`)),
-  quote: (q: { productId: string; offerId: string; city: string }) => call<OmsQuote>('GET', `/quote?${new URLSearchParams(q)}`),
+  /** §3. `units`: one variant id per piece (paid first, then free); left out, the quote is the offer's base price. */
+  quote: ({ units, ...q }: { productId: string; offerId: string; city: string; units?: string[] }) =>
+    call<OmsQuote>('GET', `/quote?${new URLSearchParams(units?.length ? { ...q, units: units.join(',') } : q)}`),
   createOrder: (input: OmsOrderInput, idem: string) => call<OmsOrderCreated>('POST', '/orders', input, { 'idempotency-key': idem }, 9000),
-  addToOrder: (orderNumber: string, body: { token: string; offerId: string }) =>
-    call<OmsOfferSwap>('POST', `/orders/${encodeURIComponent(orderNumber)}/post-order-offer`, body, { 'idempotency-key': `upsell:${orderNumber}:${body.offerId}` }),
+  /** §5. A different choice of pieces is a different request, so it carries its own key. */
+  addToOrder: (orderNumber: string, body: { token: string; offerId: string; units?: { variantId: string }[] }) =>
+    call<OmsOfferSwap>('POST', `/orders/${encodeURIComponent(orderNumber)}/post-order-offer`, body,
+      { 'idempotency-key': `upsell:${orderNumber}:${body.offerId}${body.units?.length ? `:${createHash('sha256').update(body.units.map((u) => u.variantId).join(',')).digest('hex').slice(0, 16)}` : ''}` }),
   health: () => call<{ ok: boolean }>('GET', '/health', undefined, {}, 3000),
   /** §9: an abandoned cart into the OMS's own list, upserted by externalId. */
   putCart: (body: Record<string, unknown>, idem: string) => call<{ id: string; status: string }>('POST', '/abandoned-carts', body, { 'idempotency-key': idem }, 9000),

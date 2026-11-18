@@ -5,6 +5,7 @@ import { stripEmoji } from '../../shared/pixel-events.ts';
 import { PHONE_RULES, phoneError } from '../../shared/phone-rules.ts';
 import type { OmsGeo, OmsProduct } from '../../shared/oms-types.ts';
 import { renderSections, type BlockCtx } from './blocks.ts';
+import { variantsOf } from '../../shared/variants.ts';
 import { pageCss } from './css.ts';
 import { fontFaces, fontsUsed, themeVars } from './theme.ts';
 
@@ -55,7 +56,7 @@ export function renderFragment(i: RenderInput): { html: string; css: string; var
   const faces = fontFaces(fontsUsed(i.content.theme, html));
   return {
     html,
-    css: faces.css + pageCss(types, i.content.theme.treatment),
+    css: faces.css + pageCss(types, i.content.theme.treatment, types.has('form') && i.page.kind !== 'store' && !!variantsOf(i.product)),
     vars: themeVars(i.content.theme),
   };
 }
@@ -88,6 +89,9 @@ export function renderPage(i: RenderInput): string {
     ad: i.attrDays ?? 7,
     st: i.page.kind === 'store',
   } : null;
+  // Sizes and colours: the island redraws one picker per piece. Left out entirely for a product without them.
+  const vr = variantsOf(p);
+  if (cfg && vr && p) Object.assign(cfg, { vr, vq: Object.fromEntries(p.offers.map((x) => [x.id, [x.quantity, x.freeQuantity]])) });
   const faces = fontFaces(fontsUsed(i.content.theme, f.html));
   const code = i.mode === 'public' ? i.customCode : undefined;
   const t = i.content.theme;

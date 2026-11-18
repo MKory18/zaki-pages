@@ -31,7 +31,32 @@ export interface OmsProduct {
   storeActive: boolean;
   availableStock: number | null;
   offers: OmsOffer[];
+  /** §1 «variants»: sizes, colours… Null, or absent from an older OMS, when the product has none. */
+  variants?: OmsVariants | null;
 }
+
+/** §1: the product's options and the combinations that exist. Display only: the quote prices the choice. */
+export interface OmsVariants {
+  options: { id: string; name: string; values: { id: string; label: string; swatch: string | null }[] }[];
+  combinations: OmsVariantCombination[];
+}
+export interface OmsVariantCombination {
+  /** The variant id a piece is ordered with. */
+  id: string;
+  /** One value id per option, in the options' order. */
+  values: string[];
+  /** The value labels joined with « · », in the options' order. */
+  label: string;
+  /** Added per piece of this combination, in the store currency (0 or negative too). */
+  priceDelta: number;
+  /** False: out of stock, shown greyed and never chosen. */
+  available: boolean;
+  /** 1..20 on GET /products/:id only; null otherwise. */
+  availableStock: number | null;
+}
+
+/** §4: one per piece of the chosen offer, paid pieces first, then free ones. */
+export interface OmsUnit { variantId: string }
 
 export interface OmsGeo {
   country: string;
@@ -53,6 +78,10 @@ export interface OmsQuote {
   currency: string;
   minorUnit: number;
   region: { id: string; name: string } | null;
+  /** §3: the pieces' price deltas, already inside subtotal/net/cod. Absent from an older OMS. */
+  variantsDelta?: number;
+  /** §3: pieces this offer needs a choice for (0 when the product has no variants). */
+  unitsRequired?: number;
 }
 
 export interface OmsOrderInput {
@@ -75,6 +104,8 @@ export interface OmsOrderInput {
   event_id?: string;
   /** The visitor's browser, as sent to Meta with that event. */
   client_user_agent?: string;
+  /** §4: the choice for every piece, when the product has variants. Never sent for a product without. */
+  units?: OmsUnit[];
 }
 
 export interface OmsPostOrderOffer {
@@ -117,8 +148,12 @@ export interface ChatOrder {
   minorUnit: number;
   paymentMethod: string;
   customer: { name: string; phone: string; city: string; address: string; notes: string };
-  items: { productId: string; name: string; offerId: string; offerName: string; quantity: number; freeQuantity: number; price: number }[];
+  items: { productId: string; name: string; offerId: string; offerName: string; quantity: number; freeQuantity: number; price: number;
+    /** §8: the choice of every piece (empty when none was made, or the product has no variants). */
+    units?: { variantId: string; label: string; free: boolean }[] }[];
   offers: { id: string; name: string; quantity: number; freeQuantity: number; price: number }[];
+  /** §8: the product's §1 variants block, or null. */
+  variants?: OmsVariants | null;
   total: number;
   cod: number;
   deliveryFee: number;
