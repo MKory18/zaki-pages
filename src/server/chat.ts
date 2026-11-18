@@ -11,7 +11,8 @@ import { oms, OmsRejected } from './oms.ts';
 import { esc, notifyText } from './telegram.ts';
 import { INTAKE_PROMPT, INTAKE_TOOLS, TOOLS, TOPIC_PROMPT } from './chat-prompt.ts';
 import { draftOrder, placeChatOrder, type Visit } from './store.ts';
-import type { OmsProduct } from '../shared/oms-types.ts';
+import type { OmsProduct, OmsVariants } from '../shared/oms-types.ts';
+import { comboById, piecesOf, variantsOf } from '../shared/variants.ts';
 import { doorFor, pageInfoOf, pageNotesOf, productInfoOf, profileFor, profileOf, SandboxRefused, sandboxOrder, systemPromptFor, welcomeOf } from './assistant.ts';
 import { explicitCancel, explicitYes, mentionsAmount, said, splitQuick } from './chat-words.ts';
 import type { ChatOrder } from '../shared/oms-types.ts';
@@ -289,12 +290,14 @@ async function converse(ctx: Ctx) {
 // ── tools ──
 type ToolOut = { data?: unknown; error?: string };
 const none = z.object({}).passthrough();
+/** One variant id per piece (sizes, colours), contract §8. */
+const UNITS = z.array(z.string().min(1).max(64)).min(1).max(60);
 const SCHEMAS = {
   get_order_details: none,
   get_product_information: none,
   update_delivery_address: z.object({ city: z.string().trim().min(2).max(60), address: z.string().trim().min(5).max(200) }),
-  update_order_quantity: z.object({ offer_id: z.string().min(1).max(64) }),
-  calculate_order_total: z.object({ offer_id: z.string().max(64).optional(), city: z.string().max(60).optional() }),
+  update_order_quantity: z.object({ offer_id: z.string().min(1).max(64), units: UNITS.optional() }),
+  calculate_order_total: z.object({ offer_id: z.string().max(64).optional(), city: z.string().max(60).optional(), units: UNITS.optional() }),
   request_order_confirmation: z.object({ customer_words: z.string().trim().min(1).max(MAX_LEN) }),
   request_order_cancellation: z.object({ reason: z.string().trim().min(1).max(300), customer_words: z.string().trim().min(1).max(MAX_LEN) }),
   schedule_callback: z.object({ when: z.string().max(120).optional(), note: z.string().max(300).optional() }),
@@ -304,10 +307,22 @@ const SCHEMAS = {
   place_order: z.object({
     full_name: z.string().trim().min(2).max(80), phone: z.string().trim().min(6).max(25), city: z.string().trim().min(2).max(60),
     address: z.string().trim().min(5).max(200), offer_id: z.string().min(1).max(64), notes: z.string().trim().max(500).optional(),
-    customer_words: z.string().trim().min(1).max(MAX_LEN),
+    customer_words: z.string().trim().min(1).max(MAX_LEN), units: UNITS.optional(),
   }),
   end_chat_session: none,
 } as const;
+
+/** The model's words for the pieces it chose, for its own summary: «S · أسود، M · كحلي». */
+const unitLabels = (o: ChatOrder | OmsProduct | null, ids: string[]) => {
+  const vr = o ? variantsOf(o) : null;
+  return vr ? ids.map((id) => comboById(vr, id)?.label ?? id) : ids;
+};
+/** For the model: a product's options and every combination it can pick, by id. */
+const variantsForModel = (vr: OmsVariants | null) => (vr ? {
+  options: vr.options.map((o) => ({ name: o.name, values: o.values.map((x) => x.label) })),
+  combinations: vr.combinations.map((c) => ({ variant_id: c.id, label: c.label, in_stock: c.available, ...(c.priceDelta ? { price_delta_per_piece: c.priceDelta } : {}) })),
+  rule: 'One variant_id per piece of the chosen offer (its quantity + freeQuantity pieces), paid pieces first, then the free ones. Only in_stock combinations can be chosen.',
+} : undefined);
 
 function omsFail(e: unknown): ToolOut {
   if (e instanceof OmsRejected || e instanceof SandboxRefused) return { error: `OMS refused (${e.status}): ${e.body.error}${e.body.fieldErrors ? ` ${JSON.stringify(e.body.fieldErrors)}` : ''}` };
@@ -330,6 +345,7 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
   const p = schema.safeParse(input);
   if (!p.success) return { error: `invalid input: ${p.error.issues.map((i) => `${i.path.join('.')} ${i.message}`).join('; ')}` };
   const v = p.data as Record<string, string | undefined>;
+  const units = (p.data as { units?: string[] }).units;
   const { s, addon } = ctx;
   const door = doorFor(s, addon);
   const order = (): ChatOrder => JSON.parse(current(s.id).order_json);
@@ -352,6 +368,7 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
       if (!p && !owner) return { error: 'Product information is not available right now. Offer transfer_to_human for product questions.' };
       return { data: {
         ...(p ? { name: p.name, description: p.description, store: p.storeName, currency: p.currency, offers: p.offers.map((o) => ({ id: o.id, name: o.name, quantity: o.quantity, freeQuantity: o.freeQuantity, price: o.price, deliveryIncluded: o.deliveryIncluded })) } : {}),
+        ...(p && variantsOf(p) ? { variants: variantsForModel(variantsOf(p)) } : {}),
         // Written by the store owner for this page: approved to tell customers. Prices still come only from the offers.
         ...(owner ? { from_store_owner: owner } : {}),
       } };
@@ -364,9 +381,15 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
       } catch (e) { return omsFail(e); }
     }
     case 'update_order_quantity': {
+      // Sizes and colours: one variant id per piece of the offer, which may be the current one to change only the choices (§8).
+      const o = order(), vr = variantsOf(o);
+      const target = o.offers.find((x) => x.id === v.offer_id);
+      if (units && !vr) return { error: 'This product has no sizes or colours: call again without units.' };
+      if (vr && units && target && units.length !== piecesOf(target)) return { error: `This offer has ${piecesOf(target)} piece(s): pass exactly ${piecesOf(target)} variant ids in units, paid pieces first then free ones.` };
+      if (vr && !units && o.items[0]?.units?.length) return { error: `This order has a size/colour per piece, so the new offer needs one for each of its ${target ? piecesOf(target) : ''} pieces: ask the customer, then call again with units.` };
       try {
-        const r = await door.action('offer', { offerId: v.offer_id }, `chat-offer:${s.id}:${v.offer_id}:${ctx.userMsgId}`);
-        changed(ctx, r.order); log('chat.offer', { offerId: v.offer_id });
+        const r = await door.action('offer', { offerId: v.offer_id, ...(units ? { units: units.map((variantId) => ({ variantId })) } : {}) }, `chat-offer:${s.id}:${v.offer_id}:${ctx.userMsgId}${units ? `:${sha256(units.join(',')).slice(0, 16)}` : ''}`);
+        changed(ctx, r.order); log('chat.offer', { offerId: v.offer_id, ...(units ? { units: unitLabels(r.order, units) } : {}) });
         return { data: { ok: true, order: r.order } };
       } catch (e) { return omsFail(e); }
     }
@@ -376,12 +399,16 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
       if (!item) return { error: 'The order has no line to price.' };
       const intake = current(s.id).mode === 'intake';
       if (intake && (!v.offer_id || !v.city)) return { error: 'Give both offer_id and city to price the order.' };
+      // Sizes and colours are priced too (§3): the pieces given, or the order's own when only the city changes.
+      const sameOffer = !v.offer_id || v.offer_id === item.offerId;
+      const pieces = units ?? (!intake && sameOffer && item.units?.length ? item.units.map((u) => u.variantId) : undefined);
       try {
-        const q = await oms.quote({ productId: item.productId, offerId: v.offer_id || item.offerId, city: v.city || o.customer.city });
+        const q = await oms.quote({ productId: item.productId, offerId: v.offer_id || item.offerId, city: v.city || o.customer.city, ...(pieces ? { units: pieces } : {}) });
         if (intake) {
           // The amount the customer must hear in the summary before the order can be placed.
-          run('UPDATE chat_sessions SET quote=?, changed_msg=(SELECT COALESCE(MAX(id),0) FROM chat_messages WHERE session_id=?) WHERE id=?', JSON.stringify({ offer_id: v.offer_id, city: v.city, cod: q.cod }), s.id, s.id);
+          run('UPDATE chat_sessions SET quote=?, changed_msg=(SELECT COALESCE(MAX(id),0) FROM chat_messages WHERE session_id=?) WHERE id=?', JSON.stringify({ offer_id: v.offer_id, city: v.city, cod: q.cod, ...(units ? { units } : {}) }), s.id, s.id);
         }
+        if (pieces && variantsOf(o)) return { data: { ...q, pieces: unitLabels(o, pieces) } };
         return { data: q };
       } catch (e) { return omsFail(e); }
     }
@@ -393,8 +420,8 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
     case 'place_order': {
       const now = current(s.id);
       if (now.mode !== 'intake') return { error: 'The order is already placed. Continue with the order as it is.' };
-      const q = (() => { try { return JSON.parse(now.quote ?? 'null'); } catch { return null; } })() as { offer_id: string; city: string; cod: number } | null;
-      if (!q || q.offer_id !== v.offer_id || q.city !== v.city) return { error: 'Not yet: call calculate_order_total with this exact offer_id and city, then summarise the order with that amount and ask for a clear yes.' };
+      const q = (() => { try { return JSON.parse(now.quote ?? 'null'); } catch { return null; } })() as { offer_id: string; city: string; cod: number; units?: string[] } | null;
+      if (!q || q.offer_id !== v.offer_id || q.city !== v.city || (q.units ?? []).join(',') !== (units ?? []).join(',')) return { error: 'Not yet: call calculate_order_total with this exact offer_id, city and units, then summarise the order with that amount and ask for a clear yes.' };
       const spoke = all(`SELECT shown FROM chat_messages WHERE session_id=? AND role='assistant' AND shown IS NOT NULL AND id>? AND id<?`, s.id, now.changed_msg, ctx.userMsgId)
         .some((m) => mentionsAmount(m.shown, q.cod));
       if (!spoke) return { error: 'Not yet: the customer has not seen the amount payable. Send the full summary with the amount from calculate_order_total and ask for a clear yes.' };
@@ -405,7 +432,7 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
         setState(s.id, 'CONFIRMED', `, outcome='confirmed', confirmed_at=${Date.now()}`);
         return { data: { ok: true, orderNumber: 'TEST-ORDER', confirmed: true, note: 'Test chat: nothing was sent to the order system.' } };
       }
-      const r = await placeChatOrder(now, { full_name: v.full_name!, phone: v.phone!, city: v.city!, address: v.address!, offer_id: v.offer_id!, notes: v.notes });
+      const r = await placeChatOrder(now, { full_name: v.full_name!, phone: v.phone!, city: v.city!, address: v.address!, offer_id: v.offer_id!, notes: v.notes, ...(units ? { units } : {}) });
       if (r.kind === 'refused') return { error: r.error };
       if (r.kind === 'rejected') return { error: `The order system refused: ${r.body.error}${r.body.fieldErrors ? ` ${JSON.stringify(r.body.fieldErrors)}` : ''}. Fix it with the customer and try again.` };
       if (r.kind === 'in_flight') return { error: 'The order is being sent; wait a moment and do not place it again.' };
@@ -443,6 +470,9 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
       const now = current(s.id);
       if (now.state === 'CONFIRMED') return { data: { ok: true, already: true, order: order() } };
       if (!now.details_at) return { error: 'Not yet: call get_order_details and review the order with the customer first.' };
+      // The OMS refuses it too (409 UNITS_REQUIRED): a product with sizes or colours needs a choice per piece first.
+      const held = JSON.parse(now.order_json) as ChatOrder;
+      if (variantsOf(held) && !held.items[0]?.units?.length) return { error: 'Not yet: this product has sizes/colours and the order has no choice per piece. Ask the customer for each piece, then call update_order_quantity with the current offer_id and units, then summarise again.' };
       // The customer must have read the amount they will pay, as it stands after the last change.
       const cod = (JSON.parse(now.order_json) as ChatOrder).cod;
       const spoke = all(`SELECT shown FROM chat_messages WHERE session_id=? AND role='assistant' AND shown IS NOT NULL AND id>? AND id<?`, s.id, now.changed_msg, ctx.userMsgId)

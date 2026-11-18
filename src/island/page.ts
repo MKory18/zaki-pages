@@ -3,6 +3,8 @@ import { createEngine, type Px } from './tracking.ts';
 import { mountChat, rememberChat, storedChat, type ChatHandle } from './chat.ts';
 import { mountLooks, mountRails } from './rail.ts';
 import { attrCookie, captureAttribution, DEFAULT_ATTR_DAYS, readAttrCookie } from '../shared/attribution.ts';
+import { canPick, choiceOf, choosePieceMessage, piecesHtml, pieceNote, resizePieces, settle, unitOf, type PieceChoice } from '../shared/variants.ts';
+import type { OmsVariants } from '../shared/oms-types.ts';
 
 interface Cfg {
   id: string; slug: string; v: string;
@@ -19,6 +21,9 @@ interface Cfg {
   st?: boolean;
   /** ATTRIBUTION_COOKIE_DAYS. */
   ad?: number;
+  /** Sizes and colours (§1), and each offer's [paid, free] pieces; absent for a product without them. */
+  vr?: OmsVariants;
+  vq?: Record<string, [number, number]>;
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = document) => r.querySelector<T>(s);
@@ -140,7 +145,71 @@ function setOffer(id: string) {
     const hp = $('[data-hp] b'); if (hp) hp.textContent = money(o.pr);
     const sp = $('#lp-sp'); if (sp) sp.textContent = money(o.pr);
   }
+  drawUnits();
   void quote();
+}
+
+// ── sizes and colours: one choice per piece of the chosen offer (src/shared/variants.ts) ──
+const vr = c.vr ?? null;
+const unitsBox = $('#lp-units');
+const shapeOf = (id: string) => { const q = c.vq?.[id]; return q ? { quantity: q[0], freeQuantity: q[1] } : null; };
+const countOf = (s: { quantity: number; freeQuantity: number } | null) => (s ? s.quantity + s.freeQuantity : 1);
+/** Each piece's choice as the radios hold it (a restored form keeps what the visitor picked). */
+function readPieces(root: ParentNode, n: number, ns = ''): PieceChoice[] {
+  return Array.from({ length: n }, (_, i) => settle(vr!, vr!.options.map((_, k) => $<HTMLInputElement>(`input[name="${ns}u${i}-${k}"]:checked`, root)?.value ?? null)));
+}
+let pieces: PieceChoice[] = vr && unitsBox ? readPieces(unitsBox, countOf(shapeOf(offer))) : [];
+let drawn = vr ? JSON.stringify(shapeOf(offer)) : '';
+/** The variant ids, paid pieces first; null while any piece is unfinished. */
+function unitIds(list = pieces): string[] | null {
+  if (!vr) return null;
+  const ids = list.map((p) => unitOf(vr, p)?.id ?? '');
+  return ids.every(Boolean) ? ids : null;
+}
+/** Redrawn only when the offer's pieces change; earlier pieces keep their choice. */
+function drawUnits() {
+  if (!vr || !unitsBox) return;
+  const shape = shapeOf(offer), key = JSON.stringify(shape);
+  if (key === drawn) return;
+  drawn = key;
+  pieces = resizePieces(vr, pieces, countOf(shape));
+  unitsBox.innerHTML = `${piecesHtml(vr, shape, pieces, (x) => money(x))}<div class="err" id="e-units"></div>`;
+}
+/** Updates the radios in place, so the keyboard focus stays where it is. */
+function paintUnits(root: ParentNode, list: PieceChoice[], ns = '') {
+  if (!vr) return;
+  list.forEach((choice, i) => {
+    const box = $(`[data-f="${ns}units.${i}"]`, root); if (!box) return;
+    vr.options.forEach((o, k) => {
+      $$<HTMLInputElement>(`input[name="${ns}u${i}-${k}"]`, box).forEach((r) => { r.checked = choice[k] === r.value; r.disabled = !canPick(vr, choice, k, r.value); });
+      const pk = $$('.upk', box)[k], lab = o.values.find((x) => x.id === choice[k])?.label;
+      if (pk) pk.textContent = lab ? `: ${lab}` : '';
+    });
+    const n = $('.un-n', box); if (n) n.textContent = pieceNote(unitOf(vr, choice), (x) => money(x));
+  });
+}
+/** A radio of a picker changed: true when it was one. */
+function pickUnit(t: HTMLInputElement, list: PieceChoice[], ns = ''): boolean {
+  const m = vr && new RegExp(`^${ns}u(\\d+)-(\\d+)$`).exec(t.name);
+  if (!m || !vr) return false;
+  const i = Number(m[1]), k = Number(m[2]);
+  if (!list[i]) return true;
+  list[i][k] = t.value;
+  list[i] = settle(vr, list[i]);
+  return true;
+}
+/** «اطلب هذا اللون»: the colour goes on every piece still without one, where it fits. False when no option has it. */
+function pickColour(name: string): boolean {
+  const want = name.trim().toLowerCase();
+  let hit = false;
+  vr?.options.forEach((o, k) => {
+    const val = o.values.find((x) => x.label.trim().toLowerCase() === want);
+    if (!val) return;
+    hit = true;
+    pieces = pieces.map((p) => { if (p[k] != null) return p; const t = p.slice(); t[k] = val.id; return canPick(vr, t, k, val.id) ? settle(vr, t) : p; });
+  });
+  if (hit && unitsBox) { paintUnits(unitsBox, pieces); void quote(); }
+  return hit;
 }
 
 // ── server-computed quote: the total the customer will actually pay ──
@@ -159,8 +228,15 @@ async function quote() {
   }
   const my = ++qseq;
   try {
-    const r = await fetch(`/lp-api/quote/${c.slug}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ offerId: offer, city }) });
-    if (my !== qseq || !r.ok) return;
+    // Once every piece has its size and colour, the OMS prices those choices too (§3).
+    const ids = unitIds();
+    const r = await fetch(`/lp-api/quote/${c.slug}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(ids ? { offerId: offer, city, units: ids } : { offerId: offer, city }) });
+    if (my !== qseq) return;
+    if (!r.ok) {
+      // A choice that sold out meanwhile: the OMS names the piece.
+      if (r.status === 400 && ids) Object.entries(((await r.json().catch(() => ({}))).fieldErrors ?? {}) as Record<string, string>).forEach(([k, m]) => { if (k.startsWith('units')) setErr(k, m); });
+      return;
+    }
     const q = await r.json();
     lastCod = q.cod;
     if (totalEl) totalEl.textContent = money(q.cod);
@@ -198,7 +274,7 @@ let icSent = false;
 function ic() { if (icSent) return; icSent = true; beacon('ic'); track('InitiateCheckout', intent()); }
 const started = Date.now();
 const setErr = (f: string, msg: string) => {
-  const w = $(`[data-f="${f}"]`), e = $(`#e-${f}`);
+  const w = $(`[data-f="${f}"]`), e = document.getElementById(`e-${f}`);
   if (e) e.textContent = msg;
   if (w) msg ? w.setAttribute('data-bad', '') : w.removeAttribute('data-bad');
 };
@@ -242,13 +318,19 @@ if (form) {
   form.addEventListener('focusin', atc);
   form.addEventListener('change', (ev) => {
     const t = ev.target as HTMLInputElement;
+    if (pickUnit(t, pieces)) {
+      const i = t.name.slice(1).split('-')[0];
+      setErr(`units.${i}`, ''); setErr('units', '');
+      paintUnits(unitsBox!, pieces); atc(); void quote();
+      return;
+    }
     if (t.name === 'offer') { setOffer(t.value); atc(); }
     if (t.name === 'city') { setErr('city', ''); void quote(); }
     if (LEAD_FIELDS.has(t.name)) saveLead();
   });
   form.addEventListener('input', (ev) => {
     const t = ev.target as HTMLInputElement;
-    if (!t.name || t.name === 'offer') return;
+    if (!t.name || t.name === 'offer' || /^u\d+-\d+$/.test(t.name)) return;
     setErr(t.name, ''); ic();
     if (LEAD_FIELDS.has(t.name)) { clearTimeout(leadTimer); leadTimer = window.setTimeout(saveLead, 1200); }
   });
@@ -257,6 +339,7 @@ if (form) {
     const n = $('[data-notes]', form)!; n.hidden = false; $('textarea', n)?.focus();
   });
   form.addEventListener('submit', submit);
+  if (unitsBox) paintUnits(unitsBox, pieces);
   void quote();
   syncSubmit();
 }
@@ -266,6 +349,9 @@ async function submit(ev: Event) {
   const f = form!;
   const v = (n: string) => ((f.elements.namedItem(n) as HTMLInputElement | null)?.value ?? '').trim();
   const errs: Record<string, string> = {};
+  // A size and a colour for every piece, before anything else: the pickers sit above the name.
+  if (vr) pieces.forEach((p, i) => { if (!unitOf(vr, p)) errs[`units.${i}`] = choosePieceMessage(vr); });
+  if (vr) { pieces.forEach((_, i) => setErr(`units.${i}`, errs[`units.${i}`] ?? '')); setErr('units', ''); }
   if (v('full_name').length < 2) errs.full_name = 'يرجى إدخال الاسم الكامل.';
   if (!phoneOk(v('phone'))) errs.phone = c.ph.e;
   if (!v('city') && !f.hasAttribute('data-addr-only')) errs.city = 'يرجى اختيار المدينة.';
@@ -287,6 +373,7 @@ async function submit(ev: Event) {
         full_name: v('full_name'), phone: v('phone'), alt_phone: v('alt_phone'), address: v('address'), city: v('city'), notes: v('notes'),
         offerId: offer, website: v('website'), ms: Date.now() - started, variant: c.v,
         attr: attrOut(),
+        ...(vr ? { units: unitIds() ?? [] } : {}),
       }),
     });
     const j = await r.json().catch(() => ({}));
@@ -342,7 +429,10 @@ function upsell(j: any, then: () => void) {
   const ends = Date.now() + j.postOrderWindowMinutes * 60000;
   const root = document.createElement('div');
   root.className = 'upp'; root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true'); root.setAttribute('aria-label', c.up.t);
-  root.innerHTML = `<div class="upc">${c.up.i ? '<img alt="" decoding="async">' : ''}<h3>${escapeText(c.up.t)}</h3>${c.up.x ? `<p>${escapeText(c.up.x)}</p>` : ''}<div class="upo"><div><b>${escapeText(o.name)}</b><small>بدل طلبك الحالي، مو فوقه</small></div><span>${escapeText(money(o.price, j.currency))}</span></div><div class="gerr" role="alert" hidden></div><button type="button" class="btn wide" data-y>${escapeText(c.up.y)}</button><button type="button" class="more" data-n>${escapeText(c.up.n)}</button></div>`;
+  // §5: the order has a size and colour per piece, so the new offer needs one for each of its pieces; the order's own come first.
+  const up = vr && unitIds() ? resizePieces(vr, pieces.map((p) => p.slice()), countOf(o)) : null;
+  const upErr = (k: string, m: string) => { const e = document.getElementById(`e-up${k}`); if (e) e.textContent = m; const w = $(`[data-f="up${k}"]`, root); if (w) m ? w.setAttribute('data-bad', '') : w.removeAttribute('data-bad'); };
+  root.innerHTML = `<div class="upc">${c.up.i ? '<img alt="" decoding="async">' : ''}<h3>${escapeText(c.up.t)}</h3>${c.up.x ? `<p>${escapeText(c.up.x)}</p>` : ''}<div class="upo"><div><b>${escapeText(o.name)}</b><small>بدل طلبك الحالي، مو فوقه</small></div><span>${escapeText(money(o.price, j.currency))}</span></div>${up ? `<div class="un">${piecesHtml(vr!, o, up, (x) => money(x, j.currency), 'up')}</div>` : ''}<div class="gerr" role="alert" hidden></div><button type="button" class="btn wide" data-y>${escapeText(c.up.y)}</button><button type="button" class="more" data-n>${escapeText(c.up.n)}</button></div>`;
   const pic = $<HTMLImageElement>('img', root); if (pic) pic.src = c.up.i;
   const yes = $<HTMLButtonElement>('[data-y]', root)!, err = $('.gerr', root)!;
   const close = () => { root.remove(); document.documentElement.style.overflow = ''; removeEventListener('keydown', onKey); form!.scrollIntoView({ block: 'center' }); then(); };
@@ -350,12 +440,25 @@ function upsell(j: any, then: () => void) {
   const refuse = (m: string) => { err.textContent = m; err.hidden = false; yes.remove(); };
   $('[data-n]', root)!.addEventListener('click', close);
   addEventListener('keydown', onKey);
+  if (up) root.addEventListener('change', (ev) => {
+    const t = ev.target as HTMLInputElement;
+    if (!pickUnit(t, up, 'up')) return;
+    paintUnits(root, up, 'up'); upErr(`units.${t.name.slice(3).split('-')[0]}`, ''); err.hidden = true;
+  });
   yes.onclick = async () => {
     if (Date.now() > ends) return refuse('انتهت مدة العرض.');
+    const ids = up ? unitIds(up) : null;
+    if (up) {
+      up.forEach((p, i) => upErr(`units.${i}`, unitOf(vr!, p) ? '' : choosePieceMessage(vr!)));
+      if (!ids) { $(`[data-bad]`, root)?.scrollIntoView({ block: 'center' }); return; }
+    }
     yes.disabled = true;
     try {
-      const r = await fetch(`/lp-api/upsell/${c.slug}/${encodeURIComponent(j.orderNumber)}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: j.addonToken, offerId: o.id }) });
+      const r = await fetch(`/lp-api/upsell/${c.slug}/${encodeURIComponent(j.orderNumber)}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(ids ? { token: j.addonToken, offerId: o.id, units: ids } : { token: j.addonToken, offerId: o.id }) });
       const x = await r.json().catch(() => ({}));
+      // A piece's choice ran out meanwhile: the OMS names it, and the visitor picks another.
+      const unitErrs = Object.entries((x.fieldErrors ?? {}) as Record<string, string>).filter(([k]) => k.startsWith('units'));
+      if (!r.ok && up && unitErrs.length) { unitErrs.forEach(([k, m]) => upErr(k, m)); err.textContent = x.error || ''; err.hidden = !x.error; yes.disabled = false; return; }
       if (!r.ok) return refuse(x.error || 'تعذر تبديل العرض');
       // Every figure is the OMS's own for the new offer; this page computes no money.
       $('#lp-paid')!.textContent = money(x.cod ?? x.total, j.currency);
@@ -443,9 +546,11 @@ $$('[role=timer]').forEach((el) => {
 
 // ── clothes rail and looks ──
 // «اطلب هذا اللون»: the colour rides in the order's notes, where the team and the confirming assistant both read it.
+// A product with colours in the OMS takes it on the pieces' own picker instead.
 mountRails((colour) => {
   const ta = $<HTMLTextAreaElement>('#f-notes');
-  if (ta && colour) {
+  if (colour && vr && unitsBox && pickColour(colour)) { /* chosen on the picker */ }
+  else if (ta && colour) {
     const box = ta.closest<HTMLElement>('[data-notes]');
     if (box?.hidden) { box.hidden = false; $('[data-more]')?.remove(); }
     const line = `اللون: ${colour}`;

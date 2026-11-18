@@ -111,8 +111,25 @@ const FINISH = `[data-btn=gradient] .btn{background:linear-gradient(135deg,var(-
 [data-pulse] .hero .btn,[data-pulse] .st .btn{animation:pls 2.4s infinite}@keyframes pls{0%{box-shadow:0 0 0 0 var(--accent)}70%{box-shadow:0 0 0 14px transparent}100%{box-shadow:0 0 0 0 transparent}}
 .js [data-anim] .s:not(.hero):not(.fs){opacity:0;transform:translateY(18px);transition:opacity .55s ease,transform .55s ease}.js [data-anim] .s.in:not(.hero):not(.fs){opacity:1;transform:none}`;
 
-export function pageCss(types: Set<SectionType>, treatment: Theme['treatment']): string {
+// Sizes and colours on the order form (src/shared/variants.ts), written only on a page whose product has them.
+const UNITS = `.un{display:grid;gap:10px;margin-block:4px 14px}.un>.err:empty{display:none}
+.unp{border:1.5px solid var(--line);border-radius:calc(var(--r) - 2px);padding:4px 12px 10px;margin:0;min-width:0;display:grid;gap:8px}.unp>legend{font-weight:800;font-size:15px;padding-inline:6px}
+.uo{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}.ul{min-width:4.5em;font-size:14px;font-weight:700;color:var(--muted)}.upk{color:var(--text)}
+.uog{display:flex;flex-wrap:wrap;gap:6px}.uv{position:relative;display:inline-grid;cursor:pointer}
+.unp .uv input{position:absolute;inset:0;width:100%;height:100%;min-height:0;margin:0;padding:0;border:0;opacity:0;cursor:pointer}
+.uv span{display:flex;align-items:center;justify-content:center;min-width:44px;min-height:40px;padding:6px 12px;background:var(--bg);border:1.5px solid var(--line);border-radius:999px;font-weight:700;font-size:15px;line-height:1.2;transition:border-color .15s,background .15s,color .15s}
+.usw span{width:38px;height:38px;min-width:0;min-height:0;padding:0;border-radius:50%;border-color:rgba(0,0,0,.28);background:var(--sw);box-shadow:inset 0 0 0 3px var(--bg)}
+.uv:hover input:enabled~span{border-color:var(--accent)}.uv input:checked~span{background:var(--accent);border-color:var(--accent);color:var(--accent-text)}
+.usw input:checked~span{background:var(--sw);border-color:var(--accent);box-shadow:inset 0 0 0 3px var(--bg),0 0 0 2px var(--accent)}
+.uv input:focus-visible~span{outline:2px solid var(--accent);outline-offset:3px}
+.uv input:disabled,.uv:has(input:disabled){cursor:not-allowed}.uv input:disabled~span{opacity:.35;text-decoration:line-through}
+.usw input:disabled~span{background:linear-gradient(135deg,transparent 45%,var(--muted) 46% 54%,transparent 55%),var(--sw)}
+.un-n{font-size:13px;color:var(--muted)}.un-n:empty{display:none}.unp[data-bad]{border-color:#d92d20}
+.upp .un{margin-block:12px;text-align:start}`;
+
+export function pageCss(types: Set<SectionType>, treatment: Theme['treatment'], units = false): string {
   let css = BASE;
   for (const t of types) css += BLOCKS[t] ?? '';
+  if (units) css += UNITS;
   return css + TREATMENTS[treatment] + FINISH;
 }

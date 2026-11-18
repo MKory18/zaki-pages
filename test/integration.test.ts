@@ -165,9 +165,76 @@ test('quote: visitor sees delivery before submitting, and it matches the order t
 
 test('every product in the OMS reaches the page builder, including ones that cannot sell yet', async () => {
   const { products } = await j(await admin('/products'));
-  assert.deepEqual(products.map((p: any) => p.id).sort(), ['prod-archived', 'prod-honey', 'prod-lamp']);
+  assert.deepEqual(products.map((p: any) => p.id).sort(), ['prod-archived', 'prod-honey', 'prod-lamp', 'prod-shirt']);
   assert.equal(products.find((p: any) => p.id === 'prod-archived').status, 'ARCHIVED');
   assert.ok(products.every((p: any) => p.storeName));
+});
+
+// ── sizes and colours (contract additive §1/§3/§4/§5): the mock's prod-shirt ──
+let shirt = '';
+const shirtForm = (over: object = {}) => form({ offerId: 'of-s1', ...over });
+const shirtQuote = (body: object) => fetch(`${BASE}/lp-api/quote/${shirt}`, { method: 'POST', headers: { 'content-type': 'application/json', ...ipHdr() }, body: JSON.stringify(body) });
+
+test('variants: the page shows one picker per piece; a product without variants shows none', async () => {
+  const c = await j(await admin('/pages', { method: 'POST', body: JSON.stringify({ name: 'قميص', slug: 'shirt-offer', productId: 'prod-shirt', structure: 'offer-first', design: 'cod-clean' }) }));
+  shirt = c.slug;
+  await admin(`/pages/${c.id}/publish`, { method: 'POST' });
+  const html = await (await fetch(`${BASE}/lp/${shirt}`)).text();
+  assert.match(html, /<div class="un" id="lp-units" data-f="units">/);
+  assert.match(html, /<legend>اختر المقاس واللون<\/legend>/, 'the default offer is one piece');
+  assert.match(html, /<input type="radio" name="u0-0" value="sz-xl"/);
+  assert.match(html, /aria-label="كحلي"/);
+  assert.match(html, /"vq":\{"of-s1":\[1,0\],"of-s2":\[2,0\],"of-s3":\[2,1\]\}/);
+  const honey = await (await fetch(`${BASE}/lp/${slug}`)).text();
+  assert.ok(!honey.includes('lp-units') && !honey.includes('"vr"'));
+});
+
+test('variants: the quote prices every piece; a sold-out choice is refused on its piece', async () => {
+  const base = await j(await shirtQuote({ offerId: 'of-s2', city: 'عمّان' }));
+  assert.equal(base.subtotal, 22); assert.equal(base.unitsRequired, 2);
+  const q = await j(await shirtQuote({ offerId: 'of-s2', city: 'عمّان', units: ['v-xl-black', 'v-s-navy'] }));
+  assert.equal(q.variantsDelta, 2); assert.equal(q.subtotal, 24); assert.equal(q.cod, 26.5);
+  const out = await shirtQuote({ offerId: 'of-s2', city: 'عمّان', units: ['v-s-black', 'v-m-white'] });
+  assert.equal(out.status, 400);
+  assert.equal((await j(out)).fieldErrors['units.1'], 'نفد «M · أبيض». اختر خيارًا آخر.');
+  assert.equal((await shirtQuote({ offerId: 'of-s2', city: 'عمّان', units: ['a,b'] })).status, 400);
+});
+
+test('variants: the order route refuses missing or miscounted pieces itself, and forwards the OMS refusal as it is', async () => {
+  const before = (await mockOrders()).length;
+  const none = await post(shirt, shirtForm());
+  assert.equal(none.status, 400);
+  assert.deepEqual((await j(none)).fieldErrors, { units: 'يرجى اختيار المقاس واللون لكل قطعة.' });
+  assert.equal((await post(shirt, shirtForm({ offerId: 'of-s3', units: ['v-s-black', 'v-s-black'] }))).status, 400);
+  assert.equal((await mockOrders()).length, before, 'nothing reached the OMS');
+  const gone = await post(shirt, shirtForm({ units: ['v-xl-navy'] }));
+  assert.equal(gone.status, 400);
+  assert.equal((await j(gone)).fieldErrors['units.0'], 'أحد الخيارات المختارة لم يعد متاحًا. أعد تحميل الصفحة.');
+  const few = await post(shirt, shirtForm({ offerId: 'of-s3', units: ['v-l-black', 'v-l-black', 'v-l-black', 'v-l-black'].slice(0, 3) }));
+  assert.equal(few.status, 200, 'three of the three left');
+  const more = await post(shirt, shirtForm({ units: ['v-l-black'] }));
+  assert.equal((await j(more)).fieldErrors['units.0'], 'نفد «L · أسود». اختر خيارًا آخر.');
+  // Free pieces count too: 2 paid + 1 free, one of them XL (+2).
+  const ok = await j(await post(shirt, shirtForm({ offerId: 'of-s3', units: ['v-s-black', 'v-xl-black', 'v-m-navy'] })));
+  assert.equal(ok.total, 32);
+  const sent = (await mockOrders()).find((o) => o.orderNumber === ok.orderNumber);
+  assert.deepEqual(sent.payload.units, [{ variantId: 'v-s-black' }, { variantId: 'v-xl-black' }, { variantId: 'v-m-navy' }]);
+  // A product without variants never sends units, whatever the browser posts.
+  const honey = await j(await post(slug, form({ units: ['x'] })));
+  assert.ok(!('units' in (await mockOrders()).find((o) => o.orderNumber === honey.orderNumber).payload));
+  await fetch(`${MOCK}/__mock/variant`, { method: 'POST', body: JSON.stringify({ productId: 'prod-shirt', reset: true }) });
+});
+
+test('variants: the one-time offer after the order needs a choice for each of its pieces', async () => {
+  const o = await j(await post(shirt, shirtForm({ units: ['v-s-navy'] })));
+  assert.equal(o.postOrderOffer.id, 'of-s2');
+  const press = (body: object) => fetch(`${BASE}/lp-api/upsell/${shirt}/${o.orderNumber}`, { method: 'POST', headers: { 'content-type': 'application/json', ...ipHdr() }, body: JSON.stringify({ token: o.addonToken, offerId: 'of-s2', ...body }) });
+  const bare = await press({});
+  assert.equal(bare.status, 400); assert.ok((await j(bare)).fieldErrors.units);
+  const r = await press({ units: ['v-s-navy', 'v-xl-white'] });
+  assert.equal(r.status, 200);
+  assert.equal((await j(r)).total, 24);
+  assert.deepEqual((await mockOrders()).find((x) => x.orderNumber === o.orderNumber).units, ['v-s-navy', 'v-xl-white']);
 });
 
 test('a wrong OMS key is a fault between systems: the order waits, the customer is not refused', async () => {
@@ -878,6 +945,31 @@ test('chat: a clear yes confirms once in the OMS, after the customer heard the l
   assert.equal(evs(twice, 'confirmed').length, 0, 'no second confirmation');
   assert.equal((await mockOrder(ch.orderNumber)).log.filter((l: string) => l.endsWith('تأكيد')).length, 1);
   assert.equal((await j(await chatGet(ch, ch.token))).state, 'CONFIRMED', 'a reload shows the confirmed order');
+});
+
+test('chat: sizes and colours change per piece through the OMS door; a new offer needs a choice for each piece', async () => {
+  const c = await j(await admin('/pages', { method: 'POST', body: JSON.stringify({ name: 'قميص مع سارة', slug: 'shirt-chat', productId: 'prod-shirt', structure: 'offer-first', design: 'cod-clean' }) }));
+  const d = await j(await admin(`/pages/${c.id}`));
+  d.content.sections = d.content.sections.map((s: any) => (s.type === 'form' ? { ...s, aiChat: true } : s));
+  await admin(`/pages/${c.id}/draft`, { method: 'PUT', body: JSON.stringify({ content: d.content, baseRev: d.rev }) });
+  await admin(`/pages/${c.id}/publish`, { method: 'POST' });
+  const r = await j(await post(c.slug, form({ offerId: 'of-s1', units: ['v-s-black'] })));
+  const ch: Chat = { ...r.chat, orderNumber: r.orderNumber };
+  await say(ch, 'يلا', { tools: [{ name: 'get_order_details', input: {} }] }, { text: 'قميص S · أسود. صحيح؟' });
+  assert.match(JSON.stringify(claudeCalls.at(-1).messages.at(-1)), /S · أسود/, 'the model reads each piece\'s choice');
+  await say(ch, 'بدي قطعتين', { tools: [{ name: 'update_order_quantity', input: { offer_id: 'of-s2' } }] }, { text: 'شو المقاس واللون للتانية؟' });
+  assert.match(JSON.stringify(claudeCalls.at(-1).messages.at(-1)), /needs one for each/);
+  assert.equal((await mockOrder(ch.orderNumber)).payload.offerId, 'of-s1', 'nothing changed');
+  const qty = await say(ch, 'التانية XL أسود', { tools: [{ name: 'update_order_quantity', input: { offer_id: 'of-s2', units: ['v-s-black', 'v-xl-black'] } }] }, { text: 'تمام.' });
+  assert.equal(evs(qty, 'order').at(-1).total, 24, '22 for two + 2 for the XL, from the OMS');
+  assert.deepEqual((await mockOrder(ch.orderNumber)).units, ['v-s-black', 'v-xl-black']);
+  await say(ch, 'خلي الأولى كحلي', { tools: [{ name: 'update_order_quantity', input: { offer_id: 'of-s2', units: ['v-s-navy', 'v-xl-black'] } }] }, { text: 'تمام.' });
+  assert.deepEqual((await mockOrder(ch.orderNumber)).units, ['v-s-navy', 'v-xl-black'], 'the same offer, only the choices');
+  await say(ch, 'M أبيض', { tools: [{ name: 'update_order_quantity', input: { offer_id: 'of-s2', units: ['v-m-white', 'v-xl-black'] } }] }, { text: 'نفد.' });
+  assert.match(JSON.stringify(claudeCalls.at(-1).messages.at(-1)), /OMS refused \(400\)/);
+  await say(ch, 'وحدة بس', { tools: [{ name: 'update_order_quantity', input: { offer_id: 'of-s1', units: ['v-s-navy', 'v-xl-black'] } }] }, { text: 'كم قطعة؟' });
+  assert.match(JSON.stringify(claudeCalls.at(-1).messages.at(-1)), /This offer has 1 piece/);
+  await fetch(`${MOCK}/__mock/variant`, { method: 'POST', body: JSON.stringify({ productId: 'prod-shirt', reset: true }) });
 });
 
 test('chat: when the OMS cannot confirm, the customer is never told it is confirmed', async () => {

@@ -9,6 +9,7 @@ import { sha256 } from './secrets.ts';
 import { isValidPhone, phoneError, phoneForMatching } from '../shared/phone-rules.ts';
 import type { ChatOrder, OmsProduct } from '../shared/oms-types.ts';
 import { omsAttribution } from '../shared/attribution.ts';
+import { comboById, piecesOf, unitsCountError, variantsOf } from '../shared/variants.ts';
 
 export interface Visit { ip: string; ua: string; attribution: Record<string, string> }
 
@@ -22,13 +23,16 @@ export function draftOrder(p: OmsProduct, offerId: string): ChatOrder {
     orderNumber: '', createdAt: new Date().toISOString(), confirmationStatus: 'DRAFT', editable: true,
     storeName: p.storeName, currency: p.currency, minorUnit: p.minorUnit, paymentMethod: 'COD',
     customer: { name: '', phone: '', city: '', address: '', notes: '' },
-    items: [{ productId: p.id, name: p.name, offerId: offer?.id ?? '', offerName: offer?.name ?? '', quantity: offer?.quantity ?? 1, freeQuantity: offer?.freeQuantity ?? 0, price: offer?.price ?? p.basePrice }],
+    items: [{ productId: p.id, name: p.name, offerId: offer?.id ?? '', offerName: offer?.name ?? '', quantity: offer?.quantity ?? 1, freeQuantity: offer?.freeQuantity ?? 0, price: offer?.price ?? p.basePrice, units: [] }],
     offers: p.offers.map((o) => ({ id: o.id, name: o.name, quantity: o.quantity, freeQuantity: o.freeQuantity, price: o.price })),
+    variants: variantsOf(p),
     total: offer?.price ?? p.basePrice, cod: offer?.price ?? p.basePrice, deliveryFee: 0, deliveryIncluded: !!offer?.deliveryIncluded, feeKnown: false, feeExact: true,
   };
 }
 
-export interface IntakeFields { full_name: string; phone: string; city: string; address: string; offer_id: string; notes?: string }
+export interface IntakeFields { full_name: string; phone: string; city: string; address: string; offer_id: string; notes?: string;
+  /** One variant id per piece of the offer (paid first), when the product has sizes or colours. */
+  units?: string[] }
 
 /** One order from a chat, placed once (the session id is its idempotency key), exactly as the landing form would place it. */
 export async function placeChatOrder(s: Row, f: IntakeFields): Promise<PlaceResult | { kind: 'refused'; error: string }> {
@@ -38,6 +42,10 @@ export async function placeChatOrder(s: Row, f: IntakeFields): Promise<PlaceResu
   if (!product || product.status !== 'ACTIVE' || !product.storeActive) return { kind: 'refused', error: 'The product cannot be ordered right now. Offer transfer_to_human.' };
   if (!product.offers.some((o) => o.id === f.offer_id)) return { kind: 'refused', error: 'Unknown offer id: use one of the offers from get_product_information.' };
   if (!isValidPhone(f.phone, product.country)) return { kind: 'refused', error: `The phone number is not valid: ${phoneError(product.country)} Ask the customer to write it again.` };
+  // Sizes and colours: a choice for every piece, as the landing form requires (§4).
+  const vr = variantsOf(product);
+  const count = piecesOf(product.offers.find((o) => o.id === f.offer_id));
+  if (vr && unitsCountError(vr, f.units, count)) return { kind: 'refused', error: `Not placed: this product needs a choice (${vr.options.map((o) => o.name).join(' + ')}) for each of the ${count} piece(s) of this offer, paid pieces first then free ones. Ask the customer, then pass "units" with one variant id per piece from get_product_information.` };
   const visit: Visit = (() => { try { return JSON.parse(s.attr ?? '{}'); } catch { return { ip: 'local', ua: '', attribution: {} }; } })();
   // Cleaned again: a session opened before the contract holds the older shape.
   const a = omsAttribution(visit.attribution ?? {});
@@ -52,6 +60,7 @@ export async function placeChatOrder(s: Row, f: IntakeFields): Promise<PlaceResu
       productId: page.product_id, offerId: f.offer_id, landingPageId: page.id, full_name: f.full_name, phone: f.phone,
       address: f.address, city: f.city, notes: [f.notes, s.details ? `تفاصيل: ${s.details}` : ''].filter(Boolean).join(' — ') || undefined,
       campaign: a.c, deviceClass: deviceClass(visit.ua ?? ''), attribution: a,
+      ...(vr && f.units ? { units: f.units.map((variantId) => ({ variantId })) } : {}),
     },
     match: { phone: f.phone, city: f.city, country: product.country, ip: visit.ip ?? 'local', ua: visit.ua ?? '', name: f.full_name, fbp: a.fbp, fbc: a.fbc, ttclid: a.ttclid, ttp: a.ttp, sccid: a.sccid, scid: a.scid, ga: a.ga },
     source: a.utm_source ?? '',
@@ -66,7 +75,7 @@ export async function placeChatOrder(s: Row, f: IntakeFields): Promise<PlaceResu
       bumpDims(page.id, dims, 'orders', result.kind === 'sent' ? Number(result.receipt.total) || 0 : 0);
       notifyOrder(page.workspace_id, {
         orderNumber: result.kind === 'sent' ? result.receipt.orderNumber : undefined, queued: result.kind === 'queued',
-        product: product.name, offer: offer?.name, quantity: offer ? offer.quantity + (offer.freeQuantity ?? 0) : undefined, at: Date.now(), total, currency: product.currency,
+        product: product.name, offer: vr && f.units && offer ? `${offer.name} (${f.units.map((id) => comboById(vr, id)?.label ?? '؟').join('، ')})` : offer?.name, quantity: offer ? offer.quantity + (offer.freeQuantity ?? 0) : undefined, at: Date.now(), total, currency: product.currency,
         name: f.full_name, phone: f.phone, city: f.city, address: f.address, notes: f.notes || undefined, page: `${page.name} (محادثة)`,
         source: a.utm_source, campaign: a.utm_campaign ?? a.c, country: dims.country, device: dims.device, app: dims.app,
       });

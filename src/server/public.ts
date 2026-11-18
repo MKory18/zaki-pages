@@ -19,6 +19,7 @@ import { escapeHtml } from '../shared/rich-text.ts';
 import { chatEnabled, openChat } from './chat.ts';
 import { cartBecameOrder } from './carts.ts';
 import { omsAttribution } from '../shared/attribution.ts';
+import { comboById, piecesOf, unitsCountError, variantsOf } from '../shared/variants.ts';
 
 export const manifest: Record<string, string> = existsSync('dist/public/manifest.json') ? JSON.parse(readFileSync('dist/public/manifest.json', 'utf8')) : { lp: 'missing.js', preview: 'missing.js' };
 
@@ -175,8 +176,14 @@ const orderBody = z.object({
   variant: z.enum(['a', 'b']).default('a'),
   // Read, never validated here: a bad tag is dropped by omsAttribution and can never refuse an order.
   attr: z.unknown().optional(),
+  // One variant id per piece when the product has sizes or colours; checked below, against the product and offer.
+  units: z.unknown().optional(),
 });
 const IDEM = /^[A-Za-z0-9-]{16,64}$/;
+/** Variant ids from the page: strings only, a sane number of them. Null when the shape is wrong. */
+function unitIds(v: unknown): string[] | null {
+  return Array.isArray(v) && v.length <= 60 && v.every((x) => typeof x === 'string' && x.length > 0 && x.length <= 64 && !x.includes(',')) ? v as string[] : null;
+}
 
 /** The served version of the page asks for «العنوان» alone, with no city list. */
 function addressOnly(page: Row, variant: 'a' | 'b'): boolean {
@@ -232,11 +239,13 @@ publicApp.post('/lp-api/quote/:slug', async (c) => {
   if (!sameOrigin(c)) return c.json({ error: 'طلب غير مسموح' }, 403);
   const page = publishedBySlug(c.req.param('slug'));
   if (!page?.product_id) return c.json({ error: 'غير متاح' }, 404);
-  const b = await c.req.json().catch(() => null) as { offerId?: unknown; city?: unknown } | null;
+  const b = await c.req.json().catch(() => null) as { offerId?: unknown; city?: unknown; units?: unknown } | null;
   if (!b || typeof b.city !== 'string' || typeof b.offerId !== 'string') return c.json({ error: 'بيانات غير صالحة' }, 400);
+  // Sizes and colours: one variant id per piece, priced by the OMS (§3).
+  if (b.units !== undefined && !unitIds(b.units)) return c.json({ error: 'بيانات غير صالحة' }, 400);
   try {
     c.header('Cache-Control', 'no-store');
-    return c.json(await oms.quote({ productId: page.product_id, offerId: b.offerId, city: b.city.slice(0, 60) }));
+    return c.json(await oms.quote({ productId: page.product_id, offerId: b.offerId, city: b.city.slice(0, 60), ...(b.units !== undefined ? { units: unitIds(b.units)! } : {}) }));
   } catch (e) {
     if (e instanceof OmsRejected) return c.json(e.body, e.status as 400);
     return c.json({ error: 'تعذر حساب المجموع الآن' }, 503);
@@ -275,6 +284,21 @@ publicApp.post('/lp-api/order/:slug', async (c) => {
     // No city list on this page: a city the address names goes along; otherwise the OMS takes it without one.
     if (!v.city) v.city = cityInAddress(v.address, (await oms.geo(product.country).catch(() => null))?.regions ?? []);
   } else if (v.city.length < 2) return c.json({ error: 'يرجى التأكد من صحة بيانات الطلب.', fieldErrors: { city: 'يرجى اختيار المدينة.' } }, 400);
+  // Sizes and colours: a choice for every piece of the offer, whatever the page's script did (§4). Whether each
+  // one is still sold and in stock is the OMS's answer, forwarded as it gives it.
+  const vr = variantsOf(product);
+  let units: { variantId: string }[] | undefined;
+  if (vr) {
+    const live = product.offers.filter((o) => !o.endsAt || Date.parse(o.endsAt) > Date.now());
+    const offer = live.find((o) => o.id === v.offerId);
+    // An unknown offer is the OMS's to refuse; with no offers at all the order is one piece.
+    const ids = unitIds(v.units);
+    if (offer || !live.length) {
+      const bad = unitsCountError(vr, ids, piecesOf(offer));
+      if (bad) return c.json(bad, 400);
+    }
+    if (ids) units = ids.map((variantId) => ({ variantId }));
+  }
 
   // The ad this visit came from (the island's zp_attr cookie, or this visit's tags), shaped for the OMS.
   const attribution = omsAttribution(v.attr, `${config.publicBase}/lp/${page.slug}`);
@@ -290,6 +314,7 @@ publicApp.post('/lp-api/order/:slug', async (c) => {
       productId: page.product_id, offerId: v.offerId, landingPageId: page.id, full_name: v.full_name, phone: v.phone,
       alt_phone: v.alt_phone || undefined, address: v.address, city: v.city, notes: v.notes || undefined,
       campaign: attribution.c, deviceClass: deviceClass(ua), attribution,
+      ...(units ? { units } : {}),
     },
     match: { phone: v.phone, city: v.city, country: product.country, ip, ua, name: v.full_name, fbp: attribution.fbp, fbc: attribution.fbc, ttclid: attribution.ttclid, ttp: attribution.ttp, sccid: attribution.sccid, scid: attribution.scid, ga: attribution.ga },
     source: attribution.utm_source ?? '',
@@ -303,7 +328,7 @@ publicApp.post('/lp-api/order/:slug', async (c) => {
       const offer = product.offers.find((o) => o.id === v.offerId);
       notifyOrder(page.workspace_id, {
         orderNumber: result.kind === 'sent' ? result.receipt.orderNumber : undefined, queued: result.kind === 'queued',
-        product: product.name, offer: offer?.name, quantity: offer ? offer.quantity + (offer.freeQuantity ?? 0) : undefined, at: Date.now(), total: result.kind === 'sent' ? orderValue(result.receipt) : offer?.price, currency: result.kind === 'sent' ? (result.receipt as any).currency ?? product.currency : product.currency,
+        product: product.name, offer: vr && units && offer ? `${offer.name} (${units.map((u) => comboById(vr, u.variantId)?.label ?? '؟').join('، ')})` : offer?.name, quantity: offer ? offer.quantity + (offer.freeQuantity ?? 0) : undefined, at: Date.now(), total: result.kind === 'sent' ? orderValue(result.receipt) : offer?.price, currency: result.kind === 'sent' ? (result.receipt as any).currency ?? product.currency : product.currency,
         name: v.full_name, phone: v.phone, city: v.city, address: v.address, notes: v.notes || undefined, page: page.name,
         source: attribution.utm_source, campaign: attribution.utm_campaign ?? attribution.c, country: vd.country, device: vd.device, app: vd.app,
       });
@@ -331,10 +356,13 @@ publicApp.post('/lp-api/upsell/:slug/:number', async (c) => {
   const number = c.req.param('number');
   const order = page ? get('SELECT * FROM orders WHERE order_number=? AND page_id=?', number, page.id) : undefined;
   if (!order) return c.json({ error: 'Not found' }, 404);
-  const b = await c.req.json().catch(() => null) as { token?: unknown; offerId?: unknown } | null;
+  const b = await c.req.json().catch(() => null) as { token?: unknown; offerId?: unknown; units?: unknown } | null;
   if (!b || typeof b.token !== 'string' || typeof b.offerId !== 'string') return c.json({ error: 'بيانات غير صالحة' }, 400);
+  // §5: an order with a choice per piece needs one for every piece of the new offer; the OMS checks them.
+  const units = b.units === undefined ? null : unitIds(b.units);
+  if (b.units !== undefined && !units) return c.json({ error: 'بيانات غير صالحة' }, 400);
   try {
-    const r = await oms.addToOrder(number, { token: b.token, offerId: b.offerId });
+    const r = await oms.addToOrder(number, { token: b.token, offerId: b.offerId, ...(units?.length ? { units: units.map((variantId) => ({ variantId })) } : {}) });
     run('UPDATE orders SET total=? WHERE id=?', r.total, order.id);
     run('UPDATE stats_daily SET revenue=revenue+? WHERE page_id=? AND day=? AND variant=?', r.added, order.page_id, new Date(order.created_at).toISOString().slice(0, 10), order.variant);
     // No second Purchase: one order is one sale on every ad platform, whatever was accepted afterwards.

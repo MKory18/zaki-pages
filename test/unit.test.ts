@@ -8,7 +8,8 @@ import { DESIGNS } from '../src/shared/designs.ts';
 import { slugProblem, normalizeHost } from '../src/shared/slug.ts';
 import { renderFragment, renderPage, type RenderInput } from '../src/server/render/page.ts';
 import { contrast } from '../src/server/render/theme.ts';
-import type { OmsProduct } from '../src/shared/oms-types.ts';
+import type { OmsProduct, OmsVariants } from '../src/shared/oms-types.ts';
+import { canPick, chooseMessage, piecesHtml, piecesOf, resizePieces, settle, unitOf, unitsCountError, variantsOf } from '../src/shared/variants.ts';
 import { stripEmoji } from '../src/shared/pixel-events.ts';
 import { FONTS, FONT_BUDGET_KB, fontPairKb } from '../src/shared/fonts.ts';
 import { fontFaces, themeVars as vars } from '../src/server/render/theme.ts';
@@ -589,4 +590,73 @@ test('attribution cookie: kept small, and the days come from the server', () => 
   assert.match(attrCookie({ utm_source: 'fb' }, 500, true), /Max-Age=7776000/, 'at most 90 days');
   const html = renderPage({ ...input(buildContent('offer-first', DESIGNS[0].id)), attrDays: 5 });
   assert.match(html, /"ad":5/);
+});
+
+// ── sizes and colours (contract §1/§3/§4 variants) ──
+const VR: OmsVariants = {
+  options: [
+    { id: 'o1', name: 'المقاس', values: [{ id: 's', label: 'S', swatch: null }, { id: 'm', label: 'M', swatch: null }, { id: 'xl', label: 'XL', swatch: null }] },
+    { id: 'o2', name: 'اللون', values: [{ id: 'k', label: 'أسود', swatch: '#111111' }, { id: 'n', label: 'كحلي', swatch: '#1f2a44' }] },
+  ],
+  combinations: [
+    { id: 'v-s-k', values: ['s', 'k'], label: 'S · أسود', priceDelta: 0, available: true, availableStock: null },
+    { id: 'v-s-n', values: ['s', 'n'], label: 'S · كحلي', priceDelta: 0, available: true, availableStock: 2 },
+    { id: 'v-m-k', values: ['m', 'k'], label: 'M · أسود', priceDelta: 0, available: false, availableStock: null },
+    { id: 'v-m-n', values: ['m', 'n'], label: 'M · كحلي', priceDelta: 0, available: true, availableStock: null },
+    { id: 'v-xl-k', values: ['xl', 'k'], label: 'XL · أسود', priceDelta: 2, available: true, availableStock: null },
+  ],
+};
+
+test('variants: a value is pickable only with an in-stock combination that fits the earlier choices', () => {
+  assert.equal(variantsOf({ variants: null }), null);
+  assert.equal(variantsOf({}), null, 'an older OMS leaves the key out');
+  assert.equal(variantsOf({ variants: VR }), VR);
+  assert.ok(canPick(VR, [null, null], 1, 'n'));
+  assert.ok(!canPick(VR, ['m', null], 1, 'k'), 'M · أسود is sold out');
+  assert.ok(!canPick(VR, ['xl', null], 1, 'n'), 'XL · كحلي does not exist');
+  assert.ok(canPick(VR, [null, 'n'], 0, 'xl'), 'the first option is never narrowed by a later one');
+  // Picking XL after كحلي clears the colour instead of leaving an impossible piece.
+  assert.deepEqual(settle(VR, ['xl', 'n']), ['xl', null]);
+  assert.equal(unitOf(VR, ['m', 'k']), null);
+  assert.equal(unitOf(VR, ['s', 'n'])?.id, 'v-s-n');
+  assert.deepEqual(resizePieces(VR, [['s', 'k'], ['m', 'n']], 3), [['s', 'k'], ['m', 'n'], [null, null]], 'earlier pieces keep their choice');
+  assert.deepEqual(resizePieces(VR, [['s', 'k'], ['m', 'n']], 1), [['s', 'k']]);
+  assert.equal(piecesOf({ quantity: 2, freeQuantity: 1 }), 3);
+  assert.equal(piecesOf(null), 1);
+  assert.equal(chooseMessage(VR), 'يرجى اختيار المقاس واللون لكل قطعة.');
+  assert.equal(chooseMessage({ ...VR, options: [VR.options[0]] }), 'يرجى اختيار المقاس لكل قطعة.');
+  assert.equal(unitsCountError(VR, ['v-s-k', 'v-s-k'], 2), null);
+  assert.deepEqual(unitsCountError(VR, ['v-s-k'], 2)?.fieldErrors, { units: 'يرجى اختيار المقاس واللون لكل قطعة.' });
+  assert.ok(unitsCountError(VR, undefined, 1));
+  assert.ok(unitsCountError(VR, [7], 1));
+});
+
+test('variants: one accessible picker per piece, free pieces named, swatches as dots, sold out disabled', () => {
+  const html = piecesHtml(VR, { quantity: 2, freeQuantity: 1 }, [['m', null]], (x) => `${x} د.أ`);
+  assert.equal((html.match(/<fieldset class="fld unp"/g) ?? []).length, 3);
+  assert.match(html, /<legend>القطعة 1<\/legend>/);
+  assert.match(html, /<legend>القطعة 3 \(مجانًا\)<\/legend>/);
+  assert.match(html, /<input type="radio" name="u0-0" value="m" checked/);
+  assert.match(html, /name="u0-1" value="k" disabled aria-label="أسود"/, 'M · أسود sold out: greyed for piece 1');
+  assert.match(html, /name="u1-1" value="k" aria-label="أسود"/, 'still open on a piece without a size');
+  assert.match(html, /style="--sw:#111111" title="أسود"/);
+  assert.match(html, /id="e-units.2"/);
+  assert.match(piecesHtml(VR, null, [], String), /<legend>اختر المقاس واللون<\/legend>/);
+  assert.match(piecesHtml(VR, null, [['xl', 'k']], (x) => `${x} د.أ`), /\+2 د\.أ لهذا الخيار/);
+  assert.match(piecesHtml(VR, null, [['s', 'n']], String), /بقي 2 فقط/);
+  // A swatch that is not a colour is shown as text, never written into a style.
+  const odd = piecesHtml({ ...VR, options: [VR.options[0], { ...VR.options[1], values: [{ id: 'k', label: 'أسود', swatch: 'red;background:url(x)' }] }] }, null, [], String);
+  assert.ok(!odd.includes('url(x)'));
+});
+
+test('variants: a product without them renders byte for byte as before; one with them gets the pickers', () => {
+  const c = buildContent('offer-first', DESIGNS[0].id, product);
+  const plain = renderPage(input(c));
+  assert.equal(renderPage({ ...input(c), product: { ...product, variants: null } }), plain);
+  assert.ok(!plain.includes('lp-units') && !plain.includes('"vr"') && !plain.includes('.unp'));
+  const html = renderPage({ ...input(c), product: { ...product, variants: VR } });
+  assert.match(html, /<div class="un" id="lp-units" data-f="units">/);
+  assert.match(html, /<legend>القطعة 3 \(مجانًا\)<\/legend>/, 'the default offer has 2 + 1 free pieces');
+  assert.match(html, /"vq":\{"a":\[1,0\],"b":\[2,1\]\}/);
+  assert.match(html, /\.unp\{/);
 });

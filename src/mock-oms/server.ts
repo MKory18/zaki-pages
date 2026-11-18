@@ -18,7 +18,24 @@ const roundMinor = (x: number, m: number) => { const f = 10 ** m; return Math.si
 const future = new Date(Date.now() + 3 * 864e5).toISOString();
 
 interface Offer { id: string; name: string; quantity: number; freeQuantity: number; sellingPrice: number; discount: number; isDefault: boolean; deliveryIncluded: boolean; endsAt: string | null; sortOrder: number; postOrder?: boolean }
-interface Product { id: string; sku: string; name: string; description: string; images: string[]; basePrice: number; currency: string; minorUnit: number; country: string; storeName?: string; status: string; storeActive: boolean; availableStock: number | null; offers: Offer[] }
+/** §1 variants as the OMS stores them: each combination's own stock (null: not counted), and whether it is still sold. */
+interface Combo { id: string; values: string[]; priceDelta: number; active: boolean; stock: number | null }
+interface Variants { options: { id: string; name: string; values: { id: string; label: string; swatch: string | null }[] }[]; combos: Combo[] }
+interface Product { id: string; sku: string; name: string; description: string; images: string[]; basePrice: number; currency: string; minorUnit: number; country: string; storeName?: string; status: string; storeActive: boolean; availableStock: number | null; offers: Offer[]; variants?: Variants | null }
+
+const SIZES = [['s', 'S'], ['m', 'M'], ['l', 'L'], ['xl', 'XL']] as const;
+const COLOURS = [['black', 'أسود', '#111111'], ['navy', 'كحلي', '#1f2a44'], ['white', 'أبيض', '#f5f5f5']] as const;
+/** A clothes item: S–XL × three colours. No «XL · كحلي»; «M · أبيض» sold out; «L · أسود» has 3 left; XL costs 2 more per piece. */
+const shirtVariants = (): Variants => ({
+  options: [
+    { id: 'o-size', name: 'المقاس', values: SIZES.map(([id, label]) => ({ id: `sz-${id}`, label, swatch: null })) },
+    { id: 'o-colour', name: 'اللون', values: COLOURS.map(([id, label, swatch]) => ({ id: `cl-${id}`, label, swatch })) },
+  ],
+  combos: SIZES.flatMap(([s]) => COLOURS.filter(([c]) => !(s === 'xl' && c === 'navy')).map(([c]) => ({
+    id: `v-${s}-${c}`, values: [`sz-${s}`, `cl-${c}`], priceDelta: s === 'xl' ? 2 : 0, active: true,
+    stock: s === 'm' && c === 'white' ? 0 : s === 'l' && c === 'black' ? 3 : null,
+  }))),
+});
 
 const O = (id: string, name: string, quantity: number, freeQuantity: number, sellingPrice: number, x: Partial<Offer> = {}): Offer =>
   ({ id, name, quantity, freeQuantity, sellingPrice, discount: 0, isDefault: false, deliveryIncluded: false, endsAt: null, sortOrder: 0, ...x });
@@ -31,7 +48,13 @@ export const products: Product[] = [
       O('of-h3', 'ثلاث عبوات + واحدة هدية', 3, 1, 45, { deliveryIncluded: true, sortOrder: 2 }),
     ] },
   { id: 'prod-lamp', sku: 'LAMP-1', name: 'مصباح القراءة القابل للشحن', description: 'مصباح مكتبي يُشحن بكابل USB مع ثلاث درجات إضاءة.', images: [`${SELF}/img/lamp.svg`], basePrice: 185000, currency: 'SYP', minorUnit: 0, country: 'SY', status: 'ACTIVE', storeActive: true, availableStock: null,
-    offers: [O('of-l1', 'قطعة واحدة', 1, 0, 185000, { isDefault: true }), O('of-l2', 'قطعتان', 2, 0, 340000, { sortOrder: 1, deliveryIncluded: true })] },
+    offers: [O('of-l1', 'قطعة واحدة', 1, 0, 185000, { isDefault: true }), O('of-l2', 'قطعتان', 2, 0, 340000, { sortOrder: 1, deliveryIncluded: true })], variants: null },
+  { id: 'prod-shirt', sku: 'SHIRT-1', name: 'قميص قطني كلاسيك', description: 'قميص قطن ناعم بقصة مريحة، بأربع مقاسات وثلاثة ألوان.', images: [`${SELF}/img/lamp.svg`], basePrice: 12, currency: 'JOD', minorUnit: 3, country: 'JO', status: 'ACTIVE', storeActive: true, availableStock: null,
+    offers: [
+      O('of-s1', 'قطعة واحدة', 1, 0, 12, { isDefault: true }),
+      O('of-s2', 'قطعتان', 2, 0, 22, { sortOrder: 1 }),
+      O('of-s3', 'قطعتان + الثالثة هدية', 2, 1, 30, { sortOrder: 2, deliveryIncluded: true }),
+    ], variants: shirtVariants() },
   { id: 'prod-archived', sku: 'OLD-1', name: 'منتج مؤرشف (للاختبار)', description: '', images: [], basePrice: 10, currency: 'JOD', minorUnit: 3, country: 'JO', status: 'ARCHIVED', storeActive: true, availableStock: 0, offers: [] },
 ];
 
@@ -62,7 +85,9 @@ function adOf(b: any) {
   };
 }
 
-interface Stored { orderNumber: string; total: number; net: number; fee: number; included: boolean; token: string; productId: string; payload: any; ad: ReturnType<typeof adOf>; at: number; addOns: string[]; swapTo: string | null; swapped: boolean; status?: string; log?: string[] }
+interface Stored { orderNumber: string; total: number; net: number; fee: number; included: boolean; token: string; productId: string; payload: any; ad: ReturnType<typeof adOf>; at: number; addOns: string[]; swapTo: string | null; swapped: boolean; status?: string; log?: string[];
+  /** §4: the variant of every piece ([] when none); `needsUnits`: a variant product ordered without them, for staff to ask. */
+  units: string[]; delta: number; needsUnits?: boolean }
 export const orders: Stored[] = [];
 const byIdem = new Map<string, unknown>();
 const phoneSlot = new Map<string, number>();
@@ -78,25 +103,64 @@ const view = (o: Offer, m: number) => {
   const price = roundMinor(o.sellingPrice - o.discount, m);
   return { id: o.id, name: o.name, quantity: o.quantity, freeQuantity: o.freeQuantity, price, listPrice: o.discount > 0 ? o.sellingPrice : null, compareAtPrice: null, isDefault: o.isDefault, deliveryIncluded: o.deliveryIncluded, endsAt: o.endsAt, sortOrder: o.sortOrder };
 };
-const productView = (p: Product) => ({ ...p, storeName: p.storeName ?? (p.country === 'JO' ? 'متجر الأردن' : 'متجر سوريا'), offers: p.offers.filter((o) => !o.postOrder).map((o) => view(o, p.minorUnit)) });
+// §1: only sold combinations are listed; the stock number only on the single product, and only 1..20.
+const comboLabel = (v: Variants, c: Combo) => c.values.map((id, k) => v.options[k]?.values.find((x) => x.id === id)?.label ?? '').join(' · ');
+const variantsView = (v: Variants | null | undefined, detail: boolean) => (v ? {
+  options: v.options,
+  combinations: v.combos.filter((c) => c.active).map((c) => ({ id: c.id, values: c.values, label: comboLabel(v, c), priceDelta: c.priceDelta, available: c.stock === null || c.stock > 0, availableStock: detail && c.stock !== null && c.stock >= 1 && c.stock <= 20 ? c.stock : null })),
+} : null);
+// An older OMS leaves «variants» out: a product seeded without the key keeps it out.
+const productView = (p: Product, detail = false) => {
+  const { variants, ...rest } = p;
+  return { ...rest, storeName: p.storeName ?? (p.country === 'JO' ? 'متجر الأردن' : 'متجر سوريا'), offers: p.offers.filter((o) => !o.postOrder).map((o) => view(o, p.minorUnit)), ...('variants' in p ? { variants: variantsView(variants, detail) } : {}) };
+};
 
 const netOf = (o: Offer, p: Product) => roundMinor(o.sellingPrice - o.discount, p.minorUnit);
+
+/** §3/§4: the choice for every piece, checked the way the real door does. `held`: ids this order already holds (they are free to it). */
+const chooseMsg = (v: Variants) => `يرجى اختيار ${v.options.map((o) => o.name).join(' و')} لكل قطعة.`;
+type UnitsOk = { ok: true; ids: string[]; delta: number };
+type UnitsBad = { ok: false; body: { error: string; fieldErrors: Record<string, string> } };
+function checkUnits(p: Product, offer: Offer | undefined, ids: string[], held: string[] = []): UnitsOk | UnitsBad {
+  const v = p.variants;
+  if (!v) return { ok: true, ids: [], delta: 0 };
+  const required = offer ? offer.quantity + offer.freeQuantity : 1;
+  const bad = (msg: string, i?: number): UnitsBad => ({ ok: false, body: { error: msg, fieldErrors: i === undefined ? { units: msg } : { units: msg, [`units.${i}`]: msg } } });
+  if (ids.length !== required) return bad(chooseMsg(v));
+  const need = new Map<string, number>();
+  let delta = 0;
+  for (let i = 0; i < ids.length; i++) {
+    const c = v.combos.find((x) => x.id === ids[i] && x.active);
+    if (!c) return bad('أحد الخيارات المختارة لم يعد متاحًا. أعد تحميل الصفحة.', i);
+    need.set(c.id, (need.get(c.id) ?? 0) + 1);
+    const free = c.stock === null ? Infinity : c.stock + held.filter((x) => x === c.id).length;
+    if (need.get(c.id)! > free) return bad(free <= 0 ? `نفد «${comboLabel(v, c)}». اختر خيارًا آخر.` : `لا تكفي الكمية المتوفرة من «${comboLabel(v, c)}». اختر خيارًا آخر.`, i);
+    delta += c.priceDelta;
+  }
+  return { ok: true, ids, delta: roundMinor(delta, p.minorUnit) };
+}
+/** Takes the pieces out of stock (and puts back the ones the order held before). */
+function reserve(p: Product, ids: string[], release: string[] = []) {
+  for (const [list, sign] of [[release, 1], [ids, -1]] as const) for (const id of list) { const c = p.variants?.combos.find((x) => x.id === id); if (c && c.stock !== null) c.stock += sign; }
+}
+const unitsFromBody = (u: unknown): string[] | null => (Array.isArray(u) ? u.map((x) => String((x as { variantId?: unknown })?.variantId ?? '')) : null);
 /** The real door's rule: the smallest catalogue offer holding more units and costing more. */
 function upgradeOf(p: Product, units: number, paid: number): Offer | null {
   const size = (o: Offer) => o.quantity + o.freeQuantity;
   return p.offers.filter((o) => size(o) > units && netOf(o, p) > paid).sort((a, b) => size(a) - size(b))[0] ?? null;
 }
 
-function price(p: Product, offerId: string, city: string) {
+/** `delta`: the pieces' priceDelta sum, free pieces included; part of the goods like the offer price. */
+function price(p: Product, offerId: string, city: string, delta = 0) {
   const offer = p.offers.find((o) => o.id === offerId && !o.postOrder);
-  const subtotal = offer ? offer.sellingPrice : p.basePrice;
+  const subtotal = roundMinor((offer ? offer.sellingPrice : p.basePrice) + delta, p.minorUnit);
   const discount = offer?.discount ?? 0;
   const net = roundMinor(subtotal - discount, p.minorUnit);
   const region = REGIONS[p.country]?.find((r) => r.name === city) ?? null;
   const included = offer?.deliveryIncluded ?? false;
   const fee = region?.fee ?? 0;
   const cod = included ? net : roundMinor(net + fee, p.minorUnit);
-  return { subtotal, discount, net, deliveryFee: included ? 0 : fee, deliveryIncluded: included, feeKnown: included || !!region, feeExact: true, cod, currency: p.currency, minorUnit: p.minorUnit, region: region ? { id: region.id, name: region.name } : null, offer };
+  return { subtotal, discount, net, deliveryFee: included ? 0 : fee, deliveryIncluded: included, feeKnown: included || !!region, feeExact: true, cod, currency: p.currency, minorUnit: p.minorUnit, region: region ? { id: region.id, name: region.name } : null, variantsDelta: delta, unitsRequired: p.variants ? (offer ? offer.quantity + offer.freeQuantity : 1) : 0, offer };
 }
 
 const envelope = (code: string) => ({ error: { code, message: code, details: null }, request_id: 'mock' });
@@ -121,15 +185,24 @@ app.use('/api/v1/landing/*', async (c, next) => {
 });
 const api = new Hono();
 api.get('/health', (c) => c.json({ ok: true }));
-api.get('/products', (c) => c.json({ products: products.map(productView) }));
-api.get('/products/:id', (c) => { const p = products.find((x) => x.id === c.req.param('id')); return p ? c.json(productView(p)) : c.json(envelope('NOT_FOUND'), 404); });
+api.get('/products', (c) => c.json({ products: products.map((p) => productView(p)) }));
+api.get('/products/:id', (c) => { const p = products.find((x) => x.id === c.req.param('id')); return p ? c.json(productView(p, true)) : c.json(envelope('NOT_FOUND'), 404); });
 api.get('/geo/:country', (c) => c.json({ country: c.req.param('country'), regions: (REGIONS[c.req.param('country')] ?? []).map(({ id, name }) => ({ id, name })) }));
 api.get('/quote', (c) => {
   const p = products.find((x) => x.id === c.req.query('productId'));
   if (!p) return c.json({ error: 'هذا العرض لم يعد متاحًا' }, 409);
   const city = c.req.query('city') ?? '';
   if (!REGIONS[p.country]?.some((r) => r.name === city)) return c.json({ error: 'يرجى اختيار المدينة من القائمة.', fieldErrors: { city: 'يرجى اختيار المدينة من القائمة.' } }, 400);
-  const { offer: _o, ...q } = price(p, c.req.query('offerId') ?? '', city);
+  const offerId = c.req.query('offerId') ?? '';
+  // §3: without units, the offer's base price; with them, every piece checked and its delta priced in.
+  const raw = c.req.query('units');
+  let delta = 0;
+  if (raw !== undefined && p.variants) {
+    const u = checkUnits(p, p.offers.find((o) => o.id === offerId && !o.postOrder), raw ? raw.split(',') : []);
+    if (!u.ok) return c.json(u.body, 400);
+    delta = u.delta;
+  }
+  const { offer: _o, ...q } = price(p, offerId, city, delta);
   return c.json(q);
 });
 api.post('/orders', async (c) => {
@@ -145,10 +218,16 @@ api.post('/orders', async (c) => {
     return c.json({ error: 'يرجى التأكد من صحة بيانات الطلب.', fieldErrors: { offerId: 'يرجى اختيار أحد العروض.' } }, 400);
   if ((b.city ?? "") !== "" && !REGIONS[p.country]?.some((r) => r.name === b.city)) return c.json({ error: 'يرجى التأكد من صحة بيانات الطلب.', fieldErrors: { city: 'يرجى اختيار المدينة من القائمة.' } }, 400);
   if (BLACKLIST.has(String(b.phone).replace(/\D/g, ''))) return c.json({ error: 'تعذر إرسال الطلب، يرجى التواصل معنا' }, 400);
+  // §4: with units, every piece checked against what is free now; without them, a variant product is still taken and flagged.
+  const unitIds = p.variants ? unitsFromBody(b.units) : null;
+  const u = unitIds ? checkUnits(p, live.find((o) => o.id === b.offerId), unitIds) : null;
+  if (u && !u.ok) return c.json(u.body, 400);
   const slot = `${b.landingPageId}:${b.phone}`;
   if ((phoneSlot.get(slot) ?? 0) > Date.now()) { c.header('Retry-After', '300'); return c.json({ error: 'تم استلام طلبك بالفعل. سنتواصل معك قريبًا' }, 429); }
   phoneSlot.set(slot, Date.now() + 300_000);
-  const q = price(p, b.offerId, b.city);
+  const units = u?.ok ? u.ids : [], delta = u?.ok ? u.delta : 0;
+  reserve(p, units);
+  const q = price(p, b.offerId, b.city, delta);
   const prefix = p.country;
   const orderNumber = `${prefix}-${new Date().getFullYear()}-${String(++seq.n).padStart(4, '0')}`;
   const token = randomUUID();
@@ -160,7 +239,7 @@ api.post('/orders', async (c) => {
     postOrderWindowMinutes: 15, total: q.net, currency: p.currency, recommendations: [],
     cod: q.cod, deliveryFee: q.deliveryFee, deliveryIncluded: q.deliveryIncluded, feeKnown: q.feeKnown, feeExact: q.feeExact,
   };
-  orders.push({ orderNumber, total: q.net, net: q.net, fee: q.deliveryFee, included: q.deliveryIncluded, token, productId: p.id, payload: b, ad: adOf(b), at: Date.now(), addOns: [], swapTo: po?.id ?? null, swapped: false });
+  orders.push({ orderNumber, total: q.net, net: q.net, fee: q.deliveryFee, included: q.deliveryIncluded, token, productId: p.id, payload: b, ad: adOf(b), at: Date.now(), addOns: [], swapTo: po?.id ?? null, swapped: false, units, delta, ...(p.variants && !units.length ? { needsUnits: true } : {}) });
   byIdem.set(key, receipt);
   return c.json(receipt, 201);
 });
@@ -173,10 +252,17 @@ api.post('/orders/:n/post-order-offer', async (c) => {
   if (o.swapped) return c.json({ error: 'هذا العرض مضاف لطلبك', reason: 'ALREADY_ADDED' }, 409);
   const offer = p.offers.find((x) => x.id === b.offerId && x.id === o.swapTo);
   if (!offer) return c.json({ error: 'العرض غير متاح', reason: 'OFFER_GONE' }, 404);
+  // §5: an order with a choice per piece needs one for every piece of the new offer; without, they stay optional.
+  const asked = p.variants ? unitsFromBody(b.units) : null;
+  if (p.variants && o.units.length && !asked) return c.json({ error: chooseMsg(p.variants), fieldErrors: { units: chooseMsg(p.variants) } }, 400);
+  const u = asked ? checkUnits(p, offer, asked, o.units) : null;
+  if (u && !u.ok) return c.json(u.body, 400);
   const before = o.total;
-  const q = price(p, offer.id, o.payload.city);
+  const units = u?.ok ? u.ids : o.units, delta = u?.ok ? u.delta : o.delta;
+  if (u?.ok) reserve(p, units, o.units);
+  const q = price(p, offer.id, o.payload.city, delta);
   // The same order and the same line: the offer changes, nothing is added beside it.
-  Object.assign(o, { swapped: true, total: q.net, net: q.net, fee: q.deliveryFee, included: q.deliveryIncluded, payload: { ...o.payload, offerId: offer.id } });
+  Object.assign(o, { swapped: true, total: q.net, net: q.net, fee: q.deliveryFee, included: q.deliveryIncluded, units, delta, needsUnits: !!p.variants && !units.length, payload: { ...o.payload, offerId: offer.id } });
   return c.json({ total: q.net, added: roundMinor(q.net - before, p.minorUnit), currency: p.currency, offer: { id: offer.id, name: offer.name, quantity: offer.quantity, freeQuantity: offer.freeQuantity, price: q.net }, cod: q.cod, deliveryFee: q.deliveryFee, deliveryIncluded: q.deliveryIncluded, feeKnown: q.feeKnown, feeExact: q.feeExact }, 201);
 });
 // §8: the confirmation chat's door. Same rules as the real one: the order's addon token, 72 hours, OMS-owned money.
@@ -185,14 +271,17 @@ const chatIdem = new Map<string, { status: number; body: unknown }>();
 function chatView(o: Stored) {
   const p = products.find((x) => x.id === o.productId)!;
   const offer = p.offers.find((x) => x.id === o.payload.offerId);
-  const q = price(p, o.payload.offerId, o.payload.city);
+  const q = price(p, o.payload.offerId, o.payload.city, o.delta);
   const status = o.status ?? 'NEW';
+  const v = p.variants;
+  const units = v ? o.units.map((id, i) => { const cb = v.combos.find((x) => x.id === id); return { variantId: id, label: cb ? comboLabel(v, cb) : '', free: i >= (offer?.quantity ?? 1) }; }) : [];
   return {
     orderNumber: o.orderNumber, createdAt: new Date(o.at).toISOString(), confirmationStatus: status, editable: OPEN_STATUSES.has(status),
     storeName: productView(p).storeName, currency: p.currency, minorUnit: p.minorUnit, paymentMethod: 'COD',
     customer: { name: o.payload.full_name, phone: o.payload.phone, city: o.payload.city, address: o.payload.address, notes: o.payload.notes ?? '' },
-    items: [{ productId: p.id, name: p.name, offerId: offer?.id ?? '', offerName: offer?.name ?? '', quantity: offer?.quantity ?? 1, freeQuantity: offer?.freeQuantity ?? 0, price: q.net }],
+    items: [{ productId: p.id, name: p.name, offerId: offer?.id ?? '', offerName: offer?.name ?? '', quantity: offer?.quantity ?? 1, freeQuantity: offer?.freeQuantity ?? 0, price: q.net, units }],
     offers: p.offers.filter((x) => !x.postOrder).map((x) => ({ id: x.id, name: x.name, quantity: x.quantity, freeQuantity: x.freeQuantity, price: netOf(x, p) })),
+    variants: variantsView(v, true),
     total: q.net, cod: q.cod, deliveryFee: q.deliveryFee, deliveryIncluded: q.deliveryIncluded, feeKnown: q.feeKnown, feeExact: q.feeExact,
   };
 }
@@ -227,6 +316,7 @@ api.post('/orders/:n/:action{confirm|cancel|address|offer|follow-up}', async (c)
   if (action === 'confirm') {
     if (status === 'CONFIRMED') return done(200, { order: chatView(ord), already: true });
     if (!OPEN_STATUSES.has(status)) return done(409, { error: 'الطلب ملغى', reason: 'NOT_ELIGIBLE' });
+    if (p.variants && !ord.units.length) return done(409, { error: chooseMsg(p.variants), reason: 'UNITS_REQUIRED' });
     ord.status = 'CONFIRMED'; log('تأكيد');
     return done(200, { order: chatView(ord), already: false });
   }
@@ -250,9 +340,15 @@ api.post('/orders/:n/:action{confirm|cancel|address|offer|follow-up}', async (c)
   } else {
     const offer = p.offers.find((x) => x.id === b.offerId && !x.postOrder);
     if (!offer) return done(404, envelope('OFFER_NOT_FOUND'));
-    ord.payload = { ...ord.payload, offerId: offer.id }; log(`تبديل العرض إلى ${offer.name}`);
+    // §8: the same rule as §5; the current offer with units only changes the pieces' choices.
+    const asked = p.variants && b.units !== undefined ? unitsFromBody(b.units) : null;
+    if (p.variants && ord.units.length && !asked) return done(400, { error: chooseMsg(p.variants), fieldErrors: { units: chooseMsg(p.variants) } });
+    const u = asked ? checkUnits(p, offer, asked, ord.units) : null;
+    if (u && !u.ok) return done(400, u.body);
+    if (u?.ok) { reserve(p, u.ids, ord.units); Object.assign(ord, { units: u.ids, delta: u.delta, needsUnits: false }); }
+    ord.payload = { ...ord.payload, offerId: offer.id }; log(`تبديل العرض إلى ${offer.name}${u?.ok ? ` (${u.ids.length} قطعة باختياراتها)` : ''}`);
   }
-  const q = price(p, ord.payload.offerId, ord.payload.city);
+  const q = price(p, ord.payload.offerId, ord.payload.city, ord.delta);
   Object.assign(ord, { total: q.net, net: q.net, fee: q.deliveryFee, included: q.deliveryIncluded });
   return done(200, { order: chatView(ord) });
 });
@@ -317,6 +413,19 @@ app.post('/__mock/product', async (c) => {
   const p = products.find((x) => x.id === id);
   if (!p) return c.json({ error: 'nf' }, 404);
   Object.assign(p, patch);
+  return c.json({ ok: true });
+});
+
+/** One combination's stock or sold state: `{ productId, id, stock?, active? }`; `{ productId, reset: true }` seeds again. */
+app.post('/__mock/variant', async (c) => {
+  const b = await c.req.json();
+  const p = products.find((x) => x.id === b.productId);
+  if (!p?.variants) return c.json({ error: 'nf' }, 404);
+  if (b.reset) { p.variants = shirtVariants(); return c.json({ ok: true }); }
+  const cb = p.variants.combos.find((x) => x.id === b.id);
+  if (!cb) return c.json({ error: 'nf' }, 404);
+  if ('stock' in b) cb.stock = b.stock;
+  if ('active' in b) cb.active = b.active;
   return c.json({ ok: true });
 });
 

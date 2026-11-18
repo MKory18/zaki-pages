@@ -4,6 +4,7 @@ import { moneyText } from '../../shared/money.ts';
 import type { OmsGeo, OmsOffer, OmsProduct } from '../../shared/oms-types.ts';
 import { PHONE_RULES } from '../../shared/phone-rules.ts';
 import { fontByKey } from '../../shared/fonts.ts';
+import { piecesHtml, variantsOf } from '../../shared/variants.ts';
 
 export interface BlockCtx {
   mode: 'public' | 'preview';
@@ -264,6 +265,9 @@ const form: R<'form'> = (s, c) => {
       }).join('')}</fieldset>`;
     }
   }
+  // Sizes and colours: one picker per piece of the chosen offer; the island redraws them when the offer changes.
+  const vr = variantsOf(c.product);
+  if (vr) picker += `<div class="un" id="lp-units" data-f="units">${piecesHtml(vr, sel, [], (x) => money(c, x))}<div class="err" id="e-units"></div></div>`;
   const city = cityField(c.geo?.regions ?? []);
   // «خانة العنوان بس»: one box for the whole address, no city list; the team sets the region when confirming.
   const addressOnly = s.cityField === 'address';
