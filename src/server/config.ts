@@ -37,6 +37,8 @@ export const config = {
   bootstrapEmail: process.env.ADMIN_EMAIL ?? '',
   bootstrapPassword: process.env.ADMIN_PASSWORD ?? '',
   jobMs: Number(process.env.ZP_JOB_MS ?? 10_000),
+  // How often the staff's replies from the OMS inbox are read (contract §11), while some conversation is recent.
+  chatPullMs: Number(process.env.ZP_CHAT_PULL_MS ?? 3000),
   // The order-confirmation chat, on any OpenAI-compatible endpoint. Without a key the chat stays off on every page.
   aiKey: process.env.AI_API_KEY ?? '',
   aiBase: (process.env.AI_BASE_URL || 'https://glm.erv.zakiai.io/v1').replace(/\/$/, ''),

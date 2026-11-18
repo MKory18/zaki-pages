@@ -18,6 +18,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { attrCookie, captureAttribution, cleanAttr, contractView, LEGACY_KEYS, omsAttribution, readAttrCookie } from '../src/shared/attribution.ts';
 import { isPrivateAddress } from '../src/server/net-guard.ts';
 import { INTAKE_PROMPT, SYSTEM_PROMPT, TOPIC_PROMPT } from '../src/server/chat-prompt.ts';
+import { relayBody } from '../src/shared/chat-relay.ts';
+import { CHAT_CSS } from '../src/shared/chat-css.ts';
 
 const product: OmsProduct = {
   id: 'p', sku: 's', name: 'منتج', description: '', images: ['/x.png'], basePrice: 15, currency: 'JOD', minorUnit: 3, country: 'JO', storeName: 'متجر', status: 'ACTIVE', storeActive: true, availableStock: 5,
@@ -659,4 +661,30 @@ test('variants: a product without them renders byte for byte as before; one with
   assert.match(html, /<legend>القطعة 3 \(مجانًا\)<\/legend>/, 'the default offer has 2 + 1 free pieces');
   assert.match(html, /"vq":\{"a":\[1,0\],"b":\[2,1\]\}/);
   assert.match(html, /\.unp\{/);
+});
+
+test('chat inbox (§11): a relay names the page, the product, the order once placed and the customer, with words only', () => {
+  const order = JSON.stringify({ orderNumber: 'JO-1', items: [{ productId: 'prod-honey', name: 'عسل سدر' }], customer: { name: '  أحمد علي ', phone: '0791234567' } });
+  const page = { id: 'pg1', slug: 'honey-chat', name: 'عسل مع سارة', product_id: 'prod-honey' };
+  const lines = [{ id: 7, role: 'assistant', shown: 'أهلين', at: Date.UTC(2026, 10, 18, 10) }, { id: 8, role: 'user', shown: 'x'.repeat(5000), at: Date.UTC(2026, 10, 18, 10, 1) }];
+  const b = relayBody({ id: 's1', mode: 'confirm', order_number: 'JO-1', order_json: order }, page, lines, 'https://pages.test');
+  assert.deepEqual(b.page, { id: 'pg1', slug: 'honey-chat', name: 'عسل مع سارة', url: 'https://pages.test/lp/honey-chat' });
+  assert.equal(b.orderNumber, 'JO-1');
+  assert.equal(b.customerName, 'أحمد علي');
+  assert.equal(b.customerPhone, '0791234567');
+  assert.equal(b.productName, 'عسل سدر');
+  assert.deepEqual(b.messages.map((m) => [m.id, m.role]), [['7', 'bot'], ['8', 'customer']]);
+  assert.equal(b.messages[1].text.length, 4000, 'a line is cut to what the OMS keeps');
+  assert.equal(b.messages[0].at, '2026-11-18T10:00:00.000Z');
+  // A store page still taking the order: its placeholder number is not an order, and nobody is named yet.
+  const intake = relayBody({ id: 's2', mode: 'intake', order_number: 'draft-s2', order_json: JSON.stringify({ items: [{ name: 'عسل' }], customer: { name: '', phone: '' } }) }, page, [], 'https://pages.test');
+  assert.equal(intake.mode, 'intake');
+  assert.equal(intake.orderNumber, null);
+  assert.equal(intake.customerName, null);
+  assert.equal(intake.customerPhone, null);
+  // A queued order (mode «placed») is still an intake thread with no number; an unreadable order sends no order facts.
+  assert.equal(relayBody({ id: 's3', mode: 'placed', order_number: 'draft-s3', order_json: '{' }, null, [], 'https://pages.test').orderNumber, null);
+  // The window draws the team's lines apart from the assistant's.
+  assert.match(CHAT_CSS, /\.zc-b\.a\.zc-s\{/);
+  assert.match(CHAT_CSS, /\.zc-by\{/);
 });

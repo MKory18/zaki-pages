@@ -17,6 +17,7 @@ import { doorFor, pageInfoOf, pageNotesOf, productInfoOf, profileFor, profileOf,
 import { explicitCancel, explicitYes, mentionsAmount, said, splitQuick } from './chat-words.ts';
 import type { ChatOrder } from '../shared/oms-types.ts';
 import type { PageContent } from '../shared/sections.ts';
+import { relaySoon } from './chat-inbox.ts';
 
 export type ChatState = 'INITIALIZING' | 'ACTIVE' | 'WAITING_FOR_CUSTOMER' | 'PROCESSING' | 'CONFIRMATION_PENDING' | 'CONFIRMED'
   | 'REJECTED' | 'CALLBACK_REQUESTED' | 'HUMAN_HANDOFF' | 'EXPIRED' | 'FAILED' | 'CLOSED';
@@ -51,8 +52,11 @@ export function chatEnabled(content: PageContent | null | undefined, workspaceId
 
 // ── storage: every row is one message exactly as the model saw it ──
 function addMsg(sessionId: string, api: LlmMessage, shown: string | null, quick: string[] = [], cid: string | null = null): number {
-  return Number(run('INSERT INTO chat_messages(session_id,role,api,shown,quick,cid,at) VALUES(?,?,?,?,?,?,?)',
+  const id = Number(run('INSERT INTO chat_messages(session_id,role,api,shown,quick,cid,at) VALUES(?,?,?,?,?,?,?)',
     sessionId, api.role, JSON.stringify(api), shown, quick.length ? JSON.stringify(quick) : null, cid, Date.now()).lastInsertRowid);
+  // Every line the customer sees goes to the OMS inbox «رسائل اللاندينج» (§11), in the background; a test chat nowhere.
+  if (shown !== null && (api.role === 'user' || api.role === 'assistant')) relaySoon(sessionId);
+  return id;
 }
 /** The conversation for the model. Notes from the system go in as marked user text: not every server takes a late system message. */
 function history(s: Row): LlmMessage[] {
@@ -157,16 +161,27 @@ export function sessionFor(id: string, token: string | undefined): Row | null {
   return s;
 }
 
+/** A line a person from the team wrote in the OMS inbox (§11): the customer sees it under «فريق الدعم». */
+const staffLine = (m: Row) => ({ id: Number(m.id), role: 'assistant' as const, by: 'staff' as const, text: m.shown as string, at: m.at as number });
+
 export function chatView(s: Row) {
-  const msgs = all('SELECT role, shown, quick, at FROM chat_messages WHERE session_id=? AND shown IS NOT NULL ORDER BY id', s.id);
+  const msgs = all('SELECT id, role, shown, quick, at, author FROM chat_messages WHERE session_id=? AND shown IS NOT NULL ORDER BY id', s.id);
   const last = msgs.at(-1);
   const p = profileFor(s.workspace_id, s.page_id, !!s.sandbox);
   return {
     agent: { name: p.name, subtitle: p.subtitle, avatar: p.avatar, avatarY: p.avatarY },
     state: shownState(s), expiresAt: s.expires_at, order: publicOrder(JSON.parse(s.order_json)),
-    messages: msgs.map((m) => ({ role: m.role === 'user' ? 'user' : 'assistant', text: m.shown, at: m.at })),
-    quick: last?.role === 'assistant' && !ENDED.has(shownState(s)) && last.quick ? JSON.parse(last.quick) : [],
+    // The team holds this conversation: the assistant stays silent until they give it back.
+    staff: !!s.staff_paused,
+    messages: msgs.map((m) => (m.author === 'staff' ? staffLine(m) : { id: Number(m.id), role: m.role === 'user' ? 'user' : 'assistant', text: m.shown, at: m.at })),
+    quick: last?.role === 'assistant' && !s.staff_paused && !ENDED.has(shownState(s)) && last.quick ? JSON.parse(last.quick) : [],
   };
+}
+
+/** What the team wrote since `after` (a line id), and whether they still hold the conversation: the open window's poll. */
+export function staffSince(s: Row, after: number) {
+  const rows = all(`SELECT id, shown, at FROM chat_messages WHERE session_id=? AND author='staff' AND shown IS NOT NULL AND id>? ORDER BY id LIMIT 50`, s.id, after);
+  return { staff: !!s.staff_paused, state: shownState(s), messages: rows.map(staffLine) };
 }
 
 export function closeChat(s: Row) {
@@ -191,6 +206,8 @@ export async function runTurn(s: Row, text: string, cid: string, emit: Emit): Pr
     let userMsgId: number;
     try { userMsgId = addMsg(s.id, { role: 'user', content: text }, text, [], cid); } catch { throw new ChatDuplicate(); }
     run('UPDATE chat_sessions SET user_msgs=user_msgs+1, updated_at=? WHERE id=?', Date.now(), s.id);
+    // A person from the team holds this conversation (§11): the message went to them, and the assistant says nothing.
+    if (current(s.id).staff_paused) { emit('staff', {}); return; }
     if (OPEN.has(s.state)) { setState(s.id, 'PROCESSING'); s.state = 'PROCESSING'; }
     const addon = addonOf(s);
     const [topic] = await Promise.all([topicOf(s, lastSaid, text), current(s.id).mode !== 'intake' ? noticeOutsideChange(s, addon, emit) : null]);

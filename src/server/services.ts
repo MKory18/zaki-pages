@@ -2,6 +2,7 @@ import { promises as dns } from 'node:dns';
 import { all, audit, bumpSource, bumpStats, get, run, today, tx, uid, type Row } from './db.ts';
 import { drainTelegram } from './telegram.ts';
 import { drainCarts, retryCartsNow } from './carts.ts';
+import { drainChatRelay, pullStaffUpdates, retryChatRelayNow } from './chat-inbox.ts';
 import { config } from './config.ts';
 import { decrypt, domainToken, encrypt, sha256 } from './secrets.ts';
 import { oms, OmsDown, OmsRejected } from './oms.ts';
@@ -325,12 +326,22 @@ export async function recheckDomains() {
 // ── jobs ────────────────────────────────────────────────────────────────
 export function startJobs() {
   retryCartsNow();
+  retryChatRelayNow();
+  // The staff's replies from the OMS inbox (§11): read on their own beat, a few seconds apart, so a reply reaches the
+  // customer's window quickly whatever the main loop is busy with.
+  let pulling = false;
+  setInterval(async () => {
+    if (pulling) return;
+    pulling = true;
+    try { await pullStaffUpdates(); } catch (e) { console.error('[chat-inbox] pull', e instanceof Error ? e.message : 'unknown'); }
+    finally { pulling = false; }
+  }, config.chatPullMs).unref();
   let busy = false;
   setInterval(async () => {
     if (busy) return;
     busy = true;
     try {
-      runScheduledPublishes(); await drainOutbox(); await drainConversions(); await drainTelegram(); await drainCarts();
+      runScheduledPublishes(); await drainOutbox(); await drainConversions(); await drainTelegram(); await drainCarts(); await drainChatRelay();
       if (await drainImages()) purgePage(); // the next visitor gets the compressed photo
     } catch (e) { console.error('[jobs]', e); }
     finally { busy = false; }

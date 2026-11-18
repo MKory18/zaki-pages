@@ -132,6 +132,18 @@ addColumn('leads', 'oms_recovered_at', 'INTEGER');
 addColumn('leads', 'attribution', 'TEXT');
 // The owner's own description of each product, for the assistant, whatever page sells it.
 db.exec(`CREATE TABLE IF NOT EXISTS product_info (workspace_id TEXT NOT NULL, product_id TEXT NOT NULL, info TEXT NOT NULL, updated_by TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(workspace_id, product_id));`);
+// «رسائل اللاندينج» (contract §11): every conversation relayed to the OMS line by line, and the staff's replies back.
+// relay_upto: the last chat_messages.id the OMS has; relay_*: the retry of a failed relay. staff_paused: a person in the
+// OMS holds this conversation, so the assistant stays silent (mirrored from the OMS, which owns it).
+addColumn('chat_sessions', 'relay_upto', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('chat_sessions', 'relay_attempts', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('chat_sessions', 'relay_next_at', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('chat_sessions', 'relay_error', 'TEXT');
+addColumn('chat_sessions', 'staff_paused', 'INTEGER NOT NULL DEFAULT 0');
+// 'staff' on a line a person wrote from the OMS (kept as a system note for the model, shown to the customer as «فريق الدعم»).
+addColumn('chat_messages', 'author', 'TEXT');
+// The cursor of the staff's updates read from the OMS, and when the OMS last said it has no such door (an older OMS).
+db.exec(`CREATE TABLE IF NOT EXISTS chat_inbox (k TEXT PRIMARY KEY, v TEXT NOT NULL)`);
 
 export function tx<T>(fn: () => T): T {
   db.exec('BEGIN IMMEDIATE');

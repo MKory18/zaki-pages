@@ -7,9 +7,11 @@ import { oms } from './oms.ts';
 import { config } from './config.ts';
 import { omsAttribution } from '../shared/attribution.ts';
 import { clientIp, publicApp, sameOrigin } from './public.ts';
-import { ChatBusy, ChatDuplicate, chatView, closeChat, ENDED, MAX_LEN, MAX_USER_MSGS, openIntake, runTurn, sessionFor, shownState } from './chat.ts';
+import { ChatBusy, ChatDuplicate, chatView, closeChat, ENDED, MAX_LEN, MAX_USER_MSGS, openIntake, runTurn, sessionFor, shownState, staffSince } from './chat.ts';
 
 const CID = /^[A-Za-z0-9-]{8,64}$/;
+/** Messages a customer may send while a person from the team holds the conversation (no model is asked meanwhile). */
+const STAFF_MAX_USER_MSGS = 200;
 
 publicApp.get('/lp-api/chat/:id', (c) => {
   if (!rateLimit(`chat_get:${clientIp(c)}`, 120, 60_000).ok) return c.json({ error: 'محاولات كثيرة جدًا' }, 429);
@@ -17,6 +19,17 @@ publicApp.get('/lp-api/chat/:id', (c) => {
   if (!s) return c.json({ error: 'المحادثة غير موجودة' }, 404);
   c.header('Cache-Control', 'no-store');
   return c.json(chatView(s));
+});
+
+// The open chat window asks every few seconds whether the team wrote (§11). Read from this server's own store only:
+// the OMS is asked once for every conversation by the server, never once per window.
+publicApp.get('/lp-api/chat/:id/staff', (c) => {
+  if (!rateLimit(`chat_poll:${clientIp(c)}`, 120, 60_000).ok) return c.json({ error: 'محاولات كثيرة جدًا' }, 429);
+  const s = sessionFor(c.req.param('id'), c.req.header('x-chat-token'));
+  if (!s) return c.json({ error: 'المحادثة غير موجودة' }, 404);
+  const after = Number(c.req.query('after') ?? 0);
+  c.header('Cache-Control', 'no-store');
+  return c.json(staffSince(s, Number.isSafeInteger(after) && after > 0 ? after : 0));
 });
 
 publicApp.post('/lp-api/chat/:id/messages', async (c) => {
@@ -27,7 +40,8 @@ publicApp.post('/lp-api/chat/:id/messages', async (c) => {
   if (!s) return c.json({ error: 'المحادثة غير موجودة' }, 404);
   const shown = shownState(s);
   if (ENDED.has(shown)) return c.json({ error: shown === 'EXPIRED' ? 'انتهت مدة هالمحادثة. فريقنا رح يتواصل معك لتأكيد الطلب.' : 'هالمحادثة انسكّرت.', state: shown }, 410);
-  if (s.user_msgs >= MAX_USER_MSGS) return c.json({ error: 'وصلنا لحد الرسائل بهالمحادثة. فريقنا رح يتواصل معك.' }, 429);
+  // The limit guards the model's cost; while a person from the team holds the conversation it is theirs, up to a wider bound.
+  if (s.user_msgs >= (s.staff_paused ? STAFF_MAX_USER_MSGS : MAX_USER_MSGS)) return c.json({ error: 'وصلنا لحد الرسائل بهالمحادثة. فريقنا رح يتواصل معك.' }, 429);
   const b = await c.req.json().catch(() => null) as { text?: unknown; cid?: unknown } | null;
   const text = typeof b?.text === 'string' ? b.text.trim() : '';
   if (!text || text.length > MAX_LEN || typeof b?.cid !== 'string' || !CID.test(b.cid)) return c.json({ error: `الرسالة لازم تكون بين حرف و${MAX_LEN} حرف` }, 400);
