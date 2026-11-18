@@ -86,17 +86,20 @@ export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean, onPlac
   document.body.append(root, pill);
 
   let busy = false, state = 'ACTIVE', typing: HTMLElement | null = null, order: Order | null = null;
+  // A person from the team answering in the OMS (§11): their lines come by a light poll, and the assistant is silent meanwhile.
+  let staff = false, toldStaff = false, lastId = 0, agentName = 'سارة';
   const scroll = () => { log.scrollTop = log.scrollHeight; };
-  const bubble = (role: 'user' | 'assistant', text: string, at = Date.now()) => {
-    const b = el('div', `zc-b ${role === 'user' ? 'u' : 'a'}`);
+  const bubble = (role: 'user' | 'assistant', text: string, at = Date.now(), by?: string) => {
+    const b = el('div', `zc-b ${role === 'user' ? 'u' : 'a'}${by === 'staff' ? ' zc-s' : ''}`);
+    if (by === 'staff') b.append(el('span', 'zc-by', 'فريق الدعم'));
     const meta = el('span', 'zc-meta'); meta.append(el('time', '', hhmm(at)));
     if (role === 'user') meta.insertAdjacentHTML('beforeend', TICKS);
     b.append(el('p', '', text), meta);
     log.appendChild(b); scroll();
     return b;
   };
-  // As in a messaging app: online, or typing while a reply is being written.
-  const typingHead = (on: boolean) => { sub.textContent = on ? 'يكتب…' : 'متصل الآن'; };
+  // As in a messaging app: online, or typing while a reply is being written — or the team, while a person answers.
+  const typingHead = (on: boolean) => { sub.textContent = on ? 'يكتب…' : staff ? 'فريق الدعم معك الآن' : 'متصل الآن'; };
   const note = (text: string) => { log.appendChild(el('div', 'zc-n', text)); scroll(); };
   const showTyping = () => {
     typingHead(true);
@@ -156,6 +159,7 @@ export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean, onPlac
         else if (ev === 'state') state = d.state;
         else if (ev === 'placed') onPlaced?.(d);
         else if (ev === 'error') { hideTyping(); note(d.message); }
+        else if (ev === 'staff') { hideTyping(); staff = true; if (!toldStaff) { toldStaff = true; note('وصلت رسالتك لفريق الدعم، رح يردوا عليك هون.'); } }
         else if (ev === 'done') state = d.state;
       });
     } catch { note('انقطع الاتصال، جرّب كمان مرة'); }
@@ -193,8 +197,45 @@ export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean, onPlac
   }
   x.onclick = close; pill.onclick = open;
   root.addEventListener('zc-open', open);
+  // ── the team's replies (§11): asked of this page's own server, every few seconds while the window is open, slower when
+  // it is folded into the pill, never while the tab is hidden. A reply that lands while folded lights the pill up.
+  let pollTimer = 0, dropped = false;
+  const pillText = () => `كمّل المحادثة مع ${agentName}`;
+  const setStaff = (on: boolean) => {
+    if (staff === on) return;
+    staff = on; if (!on) toldStaff = false;
+    typingHead(false);
+    if (on) quick([]);
+  };
+  async function poll() {
+    if (dropped) return;
+    if (document.visibilityState === 'visible') {
+      try {
+        const r = await fetch(`/lp-api/chat/${h.id}/staff?after=${lastId}`, { headers: { 'x-chat-token': h.token } });
+        if (r.ok) {
+          const v = await r.json();
+          setStaff(!!v.staff);
+          let fresh = 0;
+          for (const m of v.messages ?? []) {
+            if (m.id <= lastId) continue;
+            lastId = m.id; fresh++;
+            bubble('assistant', m.text, m.at, 'staff');
+          }
+          // The team opened a conversation the assistant had closed: the customer can answer again.
+          if (ENDED.has(state) && v.state && !ENDED.has(v.state)) { state = v.state; f.hidden = false; lock(busy); log.querySelectorAll('.zc-n').forEach((n) => { if (/انتهت/.test(n.textContent ?? '')) n.remove(); }); }
+          if (fresh && root.hidden) { pill.classList.add('zc-new'); pill.querySelector('span')!.textContent = 'رسالة جديدة من فريق الدعم'; }
+        }
+      } catch { /* offline for a moment: the next tick asks again */ }
+    }
+    if (!dropped) pollTimer = window.setTimeout(poll, root.hidden ? 15_000 : 4_000);
+  }
+  const pollNow = () => { clearTimeout(pollTimer); void poll(); };
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !dropped) pollNow(); });
+  pill.addEventListener('click', () => { pill.classList.remove('zc-new'); pill.querySelector('span')!.textContent = pillText(); });
+
   // Replaced by a newer order's chat: leave nothing behind.
   root.addEventListener('zc-drop', () => {
+    dropped = true; clearTimeout(pollTimer);
     removeEventListener('keydown', onKey); vv?.removeEventListener('resize', fit); vv?.removeEventListener('scroll', fit);
     root.remove(); pill.remove(); document.documentElement.style.overflow = '';
   });
@@ -204,20 +245,22 @@ export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean, onPlac
   log.setAttribute('aria-busy', 'true');
   fetch(`/lp-api/chat/${h.id}`, { headers: { 'x-chat-token': h.token } }).then(async (r) => {
     log.removeAttribute('aria-busy');
-    if (!r.ok) { root.remove(); pill.remove(); return; }
+    if (!r.ok) { dropped = true; root.remove(); pill.remove(); return; }
     const v = await r.json();
-    state = v.state; order = v.order;
+    state = v.state; order = v.order; staff = !!v.staff;
     // The face the owner gave the assistant.
     if (v.agent) {
-      nm.textContent = v.agent.name; typingHead(false);
+      nm.textContent = v.agent.name; agentName = v.agent.name;
       if (v.agent.avatar) { const img = el('img'); img.alt = ''; img.src = v.agent.avatar; img.style.objectPosition = `50% ${v.agent.avatarY ?? 30}%`; av.replaceChildren(img); }
       else av.firstChild!.textContent = [...v.agent.name][0] ?? 'س';
-      pill.querySelector('span')!.textContent = `كمّل المحادثة مع ${v.agent.name}`;
+      pill.querySelector('span')!.textContent = pillText();
     }
-    for (const m of v.messages) bubble(m.role, m.text, m.at);
+    typingHead(false);
+    for (const m of v.messages) { bubble(m.role, m.text, m.at, m.by); if (typeof m.id === 'number' && m.id > lastId) lastId = m.id; }
     if (state === 'CONFIRMED' && v.order) confirmed(v.order);
     if (ENDED.has(state)) ended(); else quick(v.quick ?? []);
     lock(false);
     if (autoOpen) open(); else pill.hidden = false;
-  }).catch(() => { root.remove(); pill.remove(); });
+    pollTimer = window.setTimeout(poll, 4_000);
+  }).catch(() => { dropped = true; root.remove(); pill.remove(); });
 }

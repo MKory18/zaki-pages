@@ -19,6 +19,7 @@ const env = {
   OMS_BASE_URL: MOCK, OMS_API_KEY: 'k'.repeat(32), OMS_API_SECRET: 's'.repeat(32), OMS_WEBHOOK_SECRET: WEBHOOK_SECRET, MOCK_OMS_PORT: String(OMS),
   MOCK_WEBHOOK_URL: `${BASE}/webhooks/oms`, ADMIN_EMAIL: 'o@x.co', ADMIN_PASSWORD: 'password-1234', META_GRAPH_BASE: `http://localhost:${GRAPH}`, TIKTOK_EVENTS_BASE: `http://localhost:${GRAPH}/tt`, SNAP_EVENTS_BASE: `http://localhost:${GRAPH}/snap`, GOOGLE_COLLECT_BASE: `http://localhost:${GRAPH}/ga`, ZP_LEAD_QUIET_MS: '0', ZP_JOB_MS: '300', TRUST_PROXY: 'true', TELEGRAM_API_BASE: `http://localhost:${GRAPH}/tg`,
   AI_API_KEY: 'zk-test-key-never-leaves-the-server', AI_BASE_URL: `http://localhost:${GRAPH}/ai/v1`, AI_MODEL: '', ATTRIBUTION_COOKIE_DAYS: '5',
+  ZP_CHAT_PULL_MS: '300', ZP_CHAT_NO_DOOR_MS: '1500',
 };
 
 // A small OpenAI-compatible model: answers each request with the next scripted reply, streamed the way
@@ -1235,6 +1236,106 @@ test('assistant: each landing page has its own persona and instructions; sizes a
   d3.content.sections = d3.content.sections.map((s: any) => (s.type === 'form' ? { ...s, aiName: '', aiWelcome: '', aiPrompt: '' } : s));
   await admin(`/pages/${page.id}/draft`, { method: 'PUT', body: JSON.stringify({ content: d3.content, baseRev: d3.rev }) });
   await admin(`/pages/${page.id}/publish`, { method: 'POST' });
+});
+
+// ── «رسائل اللاندينج» (§11): every conversation in the OMS inbox, and the team answering from there ──
+const mockThread = async (sessionId: string) => ((await j(await fetch(`${MOCK}/__mock/chat`))).threads as any[]).find((t) => t.sessionId === sessionId);
+const staffPoll = async (ch: Chat, after = 0) => j(await fetch(`${BASE}/lp-api/chat/${ch.id}/staff?after=${after}`, { headers: { 'x-chat-token': ch.token, ...ipHdr() } }));
+
+test('inbox: every line reaches the OMS from the welcome on — the customer’s and the assistant’s words, never a tool call', async () => {
+  const ch = await newChat();
+  await waitFor(async () => (await mockThread(ch.id))?.lines.length === 1);
+  const t0 = await mockThread(ch.id);
+  assert.equal(t0.lines[0].role, 'bot', 'the welcome opens the thread');
+  assert.equal(t0.meta.orderNumber, ch.orderNumber);
+  assert.equal(t0.meta.mode, 'confirm');
+  assert.equal(t0.meta.page.slug, chatSlug);
+  assert.equal(t0.meta.page.url, `${BASE}/lp/${chatSlug}`);
+  assert.equal(t0.meta.customerName, 'أحمد علي');
+  assert.ok(t0.meta.customerPhone, 'the phone the customer gave goes with the thread');
+  await say(ch, 'يلا نراجع الطلب', ...review);
+  await waitFor(async () => (await mockThread(ch.id))?.lines.length === 3);
+  const t = await mockThread(ch.id);
+  assert.deepEqual(t.lines.map((l: any) => l.role), ['bot', 'customer', 'bot']);
+  assert.equal(t.lines[1].text, 'يلا نراجع الطلب');
+  assert.ok(!JSON.stringify(t).includes('get_order_details') && !JSON.stringify(t).includes('[[أزرار'), 'no tool call and no button markup reach the inbox');
+  // Lines are sent once: the ids never repeat however many relays it took.
+  assert.equal(new Set(t.lines.map((l: any) => l.id)).size, t.lines.length);
+  // A test chat from the owner's screen reaches no inbox.
+  const before = (await j(await fetch(`${MOCK}/__mock/chat`))).threads.length;
+  assert.equal((await admin('/assistant/test', { method: 'POST', body: JSON.stringify({ productId: 'prod-honey' }) })).status, 200);
+  await new Promise((r) => setTimeout(r, 800));
+  assert.equal((await j(await fetch(`${MOCK}/__mock/chat`))).threads.length, before);
+});
+
+test('inbox: a staff reply reaches the window; the assistant stays silent until the team gives the conversation back', async () => {
+  const ch = await newChat();
+  await waitFor(async () => !!(await mockThread(ch.id)));
+  assert.equal((await staffPoll(ch)).staff, false);
+  await fetch(`${MOCK}/__mock/chat/reply`, { method: 'POST', body: JSON.stringify({ sessionId: ch.id, text: 'أهلين، معك ريم من فريق الدعم' }) });
+  await waitFor(async () => (await staffPoll(ch)).messages.length === 1);
+  const p = await staffPoll(ch);
+  assert.equal(p.staff, true);
+  assert.equal(p.messages[0].text, 'أهلين، معك ريم من فريق الدعم');
+  assert.equal(p.messages[0].by, 'staff');
+  assert.deepEqual((await staffPoll(ch, p.messages[0].id)).messages, [], 'nothing again after the last one seen');
+  // A reload shows it too, labelled, with no buttons from the assistant while the team holds the conversation.
+  const v = await j(await chatGet(ch, ch.token));
+  assert.equal(v.staff, true);
+  assert.deepEqual(v.messages.at(-1), { id: p.messages[0].id, role: 'assistant', by: 'staff', text: 'أهلين، معك ريم من فريق الدعم', at: v.messages.at(-1).at });
+  assert.deepEqual(v.quick, []);
+  // The customer writes: the team gets it, the model is not asked at all.
+  const calls = claudeCalls.length, labels = topicCalls.length;
+  const r = await say(ch, 'إيمتى بيوصل الطلب؟', { text: 'ما لازم ينقال' });
+  assert.equal(r.status, 200);
+  assert.equal(evs(r, 'staff').length, 1);
+  assert.equal(evs(r, 'bubble').length, 0, 'the assistant says nothing');
+  assert.equal(claudeCalls.length, calls);
+  assert.equal(topicCalls.length, labels, 'not even the topic check runs');
+  await waitFor(async () => (await mockThread(ch.id)).lines.some((l: any) => l.text === 'إيمتى بيوصل الطلب؟'));
+  // «رجّع للبوت»: the next message gets an answer, and the model has read what the team said.
+  await fetch(`${MOCK}/__mock/chat/resume`, { method: 'POST', body: JSON.stringify({ sessionId: ch.id }) });
+  await waitFor(async () => (await staffPoll(ch)).staff === false);
+  const back = await say(ch, 'تمام شكرًا', { text: 'العفو! إذا بدك شي تاني أنا هون.' });
+  assert.equal(evs(back, 'bubble').at(-1).text, 'العفو! إذا بدك شي تاني أنا هون.');
+  const seen = JSON.stringify(claudeCalls.at(-1).messages);
+  assert.ok(seen.includes('أهلين، معك ريم من فريق الدعم'), 'the team’s reply is in the conversation the model reads');
+  assert.ok(seen.includes('الفريق رجّعلك هالمحادثة'), 'and so is the hand-back');
+  await waitFor(async () => (await mockThread(ch.id)).lines.some((l: any) => l.text === 'العفو! إذا بدك شي تاني أنا هون.'));
+});
+
+test('inbox: a staff reply to a conversation the assistant closed opens it again', async () => {
+  const ch = await newChat();
+  await waitFor(async () => !!(await mockThread(ch.id)));
+  await say(ch, 'خلص شكرا', { tools: [{ name: 'end_chat_session', input: {} }] }, { text: 'مع السلامة' });
+  assert.equal((await j(await chatGet(ch, ch.token))).state, 'CLOSED');
+  await fetch(`${MOCK}/__mock/chat/reply`, { method: 'POST', body: JSON.stringify({ sessionId: ch.id, text: 'بس سؤال صغير عن العنوان' }) });
+  await waitFor(async () => (await staffPoll(ch)).state === 'WAITING_FOR_CUSTOMER');
+  const r = await say(ch, 'تفضلي');
+  assert.equal(r.status, 200, 'the customer can answer the team');
+});
+
+test('inbox: an OMS without the door, or one that is down, never breaks the chat; the lines follow once it is back', async () => {
+  await fetch(`${MOCK}/__mock/chat-off`, { method: 'POST', body: JSON.stringify({ off: true }) });
+  let ch: Chat;
+  try {
+    ch = await newChat();
+    const r = await say(ch, 'مرحبا', { text: 'أهلين فيك' });
+    assert.equal(evs(r, 'bubble').at(-1).text, 'أهلين فيك', 'the assistant answers as before');
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(await mockThread(ch.id), undefined);
+  } finally {
+    await fetch(`${MOCK}/__mock/chat-off`, { method: 'POST', body: JSON.stringify({ off: false }) });
+  }
+  // The door arrives (a newer OMS): after the short rest, everything that waited goes, in order.
+  await waitFor(async () => (await mockThread(ch!.id))?.lines.length === 3, 15000);
+  assert.deepEqual((await mockThread(ch!.id)).lines.map((l: any) => l.role), ['bot', 'customer', 'bot']);
+  // Down for a moment: the turn still answers, and the line is retried until it lands.
+  await fetch(`${MOCK}/__mock/down`, { method: 'POST', body: JSON.stringify({ down: true }) });
+  let r2;
+  try { r2 = await say(ch!, 'سؤال تاني', { text: 'تفضل' }); } finally { await fetch(`${MOCK}/__mock/down`, { method: 'POST', body: JSON.stringify({ down: false }) }); }
+  assert.equal(evs(r2, 'bubble').at(-1).text, 'تفضل');
+  await waitFor(async () => (await mockThread(ch!.id))?.lines.length === 5, 20000);
 });
 
 test("assistant: a page's own product information reaches the assistant's product answers", async () => {

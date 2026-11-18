@@ -163,6 +163,16 @@ export interface ChatOrder {
 }
 export type ChatAction = 'confirm' | 'cancel' | 'address' | 'offer' | 'follow-up';
 
+/** §11: one thing the staff did in the OMS inbox «رسائل اللاندينج», in `seq` order. */
+export interface OmsChatUpdate {
+  seq: string;
+  id: string;
+  sessionId: string;
+  kind: 'staff' | 'paused' | 'resumed';
+  text?: string;
+  at: string;
+}
+
 export interface OmsError {
   error: string;
   fieldErrors?: Record<string, string>;

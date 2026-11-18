@@ -101,16 +101,18 @@ adminApp.get('/chats', (c) => {
 adminApp.get('/chats/:id', (c) => {
   const s = get('SELECT * FROM chat_sessions WHERE id=? AND workspace_id=?', c.req.param('id'), ws(c));
   if (!s) return c.json({ error: 'المحادثة غير موجودة' }, 404);
-  const msgs = all('SELECT role, api, shown, at FROM chat_messages WHERE session_id=? ORDER BY id', s.id).flatMap((m) => {
+  const msgs = all('SELECT role, api, shown, at, author FROM chat_messages WHERE session_id=? ORDER BY id', s.id).flatMap((m) => {
     const api = JSON.parse(m.api);
     const out: { kind: string; text: string; at: number }[] = [];
+    // A line from the team in the OMS inbox «رسائل اللاندينج» (§11), or the conversation handed back to the assistant.
+    if (m.author === 'staff') return [{ kind: 'note', text: m.shown ? `فريق الدعم (من نظام الطلبات): ${m.shown}` : 'رجعت المحادثة للمساعدة من نظام الطلبات', at: m.at }];
     if (m.shown) out.push({ kind: m.role === 'user' ? 'user' : 'assistant', text: m.shown, at: m.at });
     for (const t of api.tool_calls ?? []) out.push({ kind: 'tool', text: `${t.function.name}(${t.function.arguments})`, at: m.at });
     if (m.role === 'tool') out.push({ kind: 'result', text: String(api.content).slice(0, 600), at: m.at });
     if (m.role === 'system') out.push({ kind: 'note', text: api.content, at: m.at });
     return out;
   });
-  return c.json({ id: s.id, orderNumber: s.order_number, state: s.state, outcome: s.outcome, details: s.details ?? '', sandbox: !!s.sandbox, blocked: !!s.blocked_at, offtopic: Number(s.offtopic ?? 0), order: JSON.parse(s.order_json), messages: msgs });
+  return c.json({ id: s.id, orderNumber: s.order_number, state: s.state, outcome: s.outcome, details: s.details ?? '', sandbox: !!s.sandbox, blocked: !!s.blocked_at, staff: !!s.staff_paused, offtopic: Number(s.offtopic ?? 0), order: JSON.parse(s.order_json), messages: msgs });
 });
 
 /** A blocked conversation goes on: the off-topic count starts from zero. The order was never touched. Test chats too. */

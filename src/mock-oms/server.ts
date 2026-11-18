@@ -373,6 +373,57 @@ api.post('/abandoned-carts/:id/recovered', async (c) => {
   cart.status = 'RECOVERED'; cart.orderNumber = b.orderNumber ?? null;
   return c.json({ status: 'RECOVERED' });
 });
+// §11: «رسائل اللاندينج» — every chat conversation relayed line by line (each line once, by its id), and what the staff do
+// read back in order behind a cursor. The staff's side is driven by the dev controls below.
+type ChatThread = { meta: Record<string, unknown>; lines: { id: string; role: string; text: string }[]; botPaused: boolean; relays: number };
+export const chatThreads = new Map<string, ChatThread>();
+const chatEvents: { seq: number; id: string; sessionId: string; kind: 'staff' | 'paused' | 'resumed'; text?: string; at: string }[] = [];
+let chatOff = false;
+api.post('/chat/messages', async (c) => {
+  if (chatOff) return c.html('<h1>404</h1>', 404); // an OMS that has not built the door yet
+  if (!c.req.header('idempotency-key')) return c.json(envelope('IDEMPOTENCY_KEY_REQUIRED'), 400);
+  const b = await c.req.json().catch(() => ({}));
+  if (typeof b.sessionId !== 'string' || !b.sessionId) return c.json({ error: 'المحادثة تحتاج معرّفها (sessionId).' }, 400);
+  const had = chatThreads.get(b.sessionId);
+  const t: ChatThread = had ?? { meta: {}, lines: [], botPaused: false, relays: 0 };
+  const { messages, ...meta } = b;
+  for (const [k, v] of Object.entries(meta)) if (v !== null && v !== undefined && v !== '') t.meta[k] = v;
+  let written = 0;
+  for (const m of Array.isArray(messages) ? messages : []) {
+    if (t.lines.some((x) => x.id === m.id)) continue;
+    t.lines.push({ id: String(m.id), role: String(m.role), text: String(m.text) }); written++;
+  }
+  t.relays++;
+  chatThreads.set(b.sessionId, t);
+  return c.json({ threadId: `th-${b.sessionId.slice(0, 8)}`, botPaused: t.botPaused, written }, had ? 200 : 201);
+});
+api.get('/chat/updates', (c) => {
+  if (chatOff) return c.html('<h1>404</h1>', 404);
+  const after = Number(c.req.query('after') ?? 0);
+  const out = chatEvents.filter((e) => e.seq > after).slice(0, 200);
+  return c.json({ updates: out.map((e) => ({ ...e, seq: String(e.seq) })), cursor: String(out.at(-1)?.seq ?? after), more: false });
+});
+const chatEvent = (sessionId: string, kind: 'staff' | 'paused' | 'resumed', text?: string) =>
+  chatEvents.push({ seq: chatEvents.length + 1, id: randomUUID(), sessionId, kind, ...(text ? { text } : {}), at: new Date().toISOString() });
+app.get('/__mock/chat', (c) => c.json({ threads: [...chatThreads.entries()].map(([sessionId, t]) => ({ sessionId, ...t })) }));
+app.post('/__mock/chat-off', async (c) => { chatOff = (await c.req.json()).off; return c.json({ chatOff }); });
+/** A staff reply from the inbox: the first one pauses the bot, as the real OMS does. */
+app.post('/__mock/chat/reply', async (c) => {
+  const { sessionId, text } = await c.req.json();
+  const t = chatThreads.get(sessionId);
+  if (!t) return c.json({ error: 'nf' }, 404);
+  if (!t.botPaused) { t.botPaused = true; chatEvent(sessionId, 'paused'); }
+  chatEvent(sessionId, 'staff', text);
+  return c.json({ ok: true });
+});
+/** «رجّع للبوت». */
+app.post('/__mock/chat/resume', async (c) => {
+  const { sessionId } = await c.req.json();
+  const t = chatThreads.get(sessionId);
+  if (!t) return c.json({ error: 'nf' }, 404);
+  if (t.botPaused) { t.botPaused = false; chatEvent(sessionId, 'resumed'); }
+  return c.json({ ok: true });
+});
 app.get('/__mock/carts', (c) => c.json({ carts: [...carts.entries()].map(([id, v]) => ({ id, ...v })) }));
 app.post('/__mock/carts-off', async (c) => { cartsOff = (await c.req.json()).off; return c.json({ cartsOff }); });
 app.post('/__mock/cart-status', async (c) => { const { id, status } = await c.req.json(); const cart = carts.get(id); if (cart) cart.status = status; return c.json({ ok: !!cart }); });

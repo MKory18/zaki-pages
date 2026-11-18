@@ -23,6 +23,9 @@ export const CHAT_CSS = `.zc{position:fixed;inset:0;z-index:70;background:#0b141
 .zc-b.u::before{inset-inline-start:-8px;background:linear-gradient(to bottom right,#d9fdd3 50%,transparent 50%)}
 .zc-b.a::before{inset-inline-end:-8px;background:linear-gradient(to bottom left,#fff 50%,transparent 50%)}
 .zc-b+.zc-b.u,.zc-b+.zc-b.a{margin-top:2px}
+.zc-b.a.zc-s{background:#e7f0fd}.zc-b.a.zc-s::before{background:linear-gradient(to bottom left,#e7f0fd 50%,transparent 50%)}
+.zc-by{display:block;font-size:12.5px;font-weight:700;color:#1d5fbf;margin-bottom:1px}
+.zc-open.zc-new{background:#1d5fbf;animation:zcm .25s ease both}
 .zc-t{display:flex;gap:4px;padding:12px 14px}.zc-t span{width:7px;height:7px;border-radius:50%;background:#8696a0;animation:zcd 1s infinite}.zc-t span:nth-child(2){animation-delay:.15s}.zc-t span:nth-child(3){animation-delay:.3s}
 .zc-n{align-self:center;max-width:88%;margin:6px 0;background:#fffffff2;color:#54656f;font-size:12.5px;padding:5px 12px;border-radius:7.5px;text-align:center;box-shadow:0 1px .5px #0b141a21}
 .zc-ok{align-self:flex-end;max-width:86%;margin-top:6px;background:#fff;border-radius:7.5px;padding:10px 12px;display:grid;gap:6px;box-shadow:0 1px .5px #0b141a21;animation:zcm .25s ease both}

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { config } from './config.ts';
 import { get, run } from './db.ts';
 import { omsToken, scrubToken } from './oms-token.ts';
-import type { ChatAction, ChatOrder, OmsError, OmsGeo, OmsOrderCreated, OmsOrderInput, OmsProduct, OmsQuote, OmsOfferSwap } from '../shared/oms-types.ts';
+import type { ChatAction, ChatOrder, OmsChatUpdate, OmsError, OmsGeo, OmsOrderCreated, OmsOrderInput, OmsProduct, OmsQuote, OmsOfferSwap } from '../shared/oms-types.ts';
 
 const BASE = '/api/v1/landing';
 
@@ -24,7 +24,8 @@ async function call<T>(method: string, path: string, body?: unknown, extra: Reco
   }
   if (res.status >= 500 || (res.status >= 300 && res.status < 400)) throw new OmsDown(`status ${res.status}`);
   const json = await res.json().catch(() => null) as (T & { error?: unknown }) | null;
-  if (json === null) throw new OmsDown('bad json');
+  // A 404 page that is not JSON is a door this OMS does not have (an older release): named, so a caller can tell.
+  if (json === null) throw new OmsDown(res.status === 404 ? 'status 404' : 'bad json');
   if (res.ok) return json as T;
   // An Arabic sentence is a refusal the visitor reads. The machine envelope
   // ({ error: { code } }) is a fault between the two systems: a bad key or a
@@ -96,6 +97,12 @@ export const oms = {
   /** A decision the customer made in the chat. Idempotent per key; the OMS writes the status, never this system. */
   chatAction: (orderNumber: string, action: ChatAction, body: Record<string, unknown>, idem: string) =>
     call<{ order: ChatOrder; already?: boolean }>('POST', `/orders/${encodeURIComponent(orderNumber)}/${action}`, body, { 'idempotency-key': idem }, 9000),
+  /** §11: one conversation's new lines into the OMS inbox «رسائل اللاندينج». Idempotent per line id on the OMS side. */
+  chatRelay: (body: Record<string, unknown>, idem: string) =>
+    call<{ threadId: string; botPaused: boolean; written: number }>('POST', '/chat/messages', body, { 'idempotency-key': idem }, 8000),
+  /** §11: what the staff did since `after` (replies, the bot paused or given back), for every conversation of this company. */
+  chatUpdates: (after: string) =>
+    call<{ updates: OmsChatUpdate[]; cursor: string; more?: boolean }>('GET', `/chat/updates?${new URLSearchParams({ after })}`, undefined, {}, 6000),
   invalidate(productId?: string) {
     if (productId) mem.delete(`p:${productId}`);
     else for (const k of mem.keys()) if (k.startsWith('p:')) mem.delete(k);
