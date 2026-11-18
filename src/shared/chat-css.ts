@@ -43,6 +43,7 @@ export const CHAT_CSS = `.zc{position:fixed;inset:0;z-index:70;background:#0b141
 .zc-f button:disabled{opacity:.55;cursor:default}
 .zc-f button svg{transform:scaleX(-1)}
 .zc-open{position:fixed;inset-block-end:16px;inset-inline-start:16px;z-index:65;display:flex;align-items:center;gap:8px;border:0;border-radius:999px;padding:11px 16px;background:#00a884;color:#fff;font-weight:700;box-shadow:0 12px 30px -10px #0006;cursor:pointer;font-family:-apple-system,"Segoe UI",Roboto,"Noto Sans Arabic",Tahoma,sans-serif}
+body:has(#lp-sticky:not([data-away])) .zc-open{inset-block-end:calc(84px + env(safe-area-inset-bottom,0px))}
 @keyframes zcf{from{opacity:0}}@keyframes zcu{from{transform:translateY(24px);opacity:0}}@keyframes zcm{from{transform:translateY(4px);opacity:0}}@keyframes zcd{0%,60%,100%{opacity:.3}30%{opacity:1}}
 @media (max-width:639px){.zc{padding:0;place-items:stretch;background:#0b141a}.zc-p{position:fixed;inset-inline:0;top:0;max-width:none;height:100dvh;border-radius:0}}
 @media (prefers-reduced-motion:reduce){.zc,.zc-p,.zc-b,.zc-ok{animation:none}.zc-t span{animation:none}}`;

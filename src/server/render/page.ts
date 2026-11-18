@@ -37,6 +37,8 @@ export interface RenderInput {
   customCode?: { head: string; foot: string };
   /** ATTRIBUTION_COOKIE_DAYS: how long the island keeps the ad a visitor came from (the zp_attr cookie). */
   attrDays?: number;
+  /** «عندك سؤال؟»: the assistant is offered before the order (decided by the server: page setting and an AI key). */
+  preChat?: boolean;
 }
 
 function ctxFor(i: RenderInput): BlockCtx {
@@ -88,6 +90,7 @@ export function renderPage(i: RenderInput): string {
     cc: !!i.brand.consentRequired,
     ad: i.attrDays ?? 7,
     st: i.page.kind === 'store',
+    ...(i.preChat && i.page.kind !== 'store' ? { pc: true } : {}),
   } : null;
   // Sizes and colours: the island redraws one picker per piece. Left out entirely for a product without them.
   const vr = variantsOf(p);

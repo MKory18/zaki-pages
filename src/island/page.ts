@@ -1,6 +1,6 @@
 // The only JavaScript a shopper downloads. Displays numbers the server returns; computes none.
 import { createEngine, type Px } from './tracking.ts';
-import { mountChat, rememberChat, storedChat, type ChatHandle } from './chat.ts';
+import { dropChat, mountAsk, mountChat, rememberChat, storedChat, type ChatHandle } from './chat.ts';
 import { mountLooks, mountRails } from './rail.ts';
 import { attrCookie, captureAttribution, DEFAULT_ATTR_DAYS, readAttrCookie } from '../shared/attribution.ts';
 import { canPick, choiceOf, choosePieceMessage, piecesHtml, pieceNote, resizePieces, settle, unitOf, type PieceChoice } from '../shared/variants.ts';
@@ -19,6 +19,8 @@ interface Cfg {
   ty: { t: string; m: string };
   cc: boolean;
   st?: boolean;
+  /** «عندك سؤال؟»: the assistant is offered on this landing page before the order. */
+  pc?: boolean;
   /** ATTRIBUTION_COOKIE_DAYS. */
   ad?: number;
   /** Sizes and colours (§1), and each offer's [paid, free] pieces; absent for a product without them. */
@@ -102,24 +104,27 @@ let intakeBusy = false;
 function onPlaced(d: { orderNumber?: string; total?: number; currency?: string; eventId?: string }) {
   if (d.orderNumber && d.total != null) track('Purchase', { ids: c.p ? [c.p.id] : undefined, name: c.p?.name, value: d.total, currency: d.currency, orderId: d.orderNumber, eventId: d.eventId });
 }
-async function startIntake(offerId: string) {
+async function startIntake(offerId: string, ask = false) {
   // The same visitor comes back to the same conversation; a new one only for a new visit.
   const earlier = storedChat(c.id);
-  if (earlier) { mountChat(earlier, money, true, onPlaced); return; }
+  if (earlier) { mountChat(earlier, money, true, onPlaced); askBtn?.remove(); return; }
   if (intakeBusy) return;
   intakeBusy = true;
   try {
     const r = await fetch(`/lp-api/store-chat/${c.slug}`, {
       method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'omit',
-      body: JSON.stringify({ offerId, attr: attrOut() }),
+      body: JSON.stringify({ offerId, attr: attrOut(), variant: c.v }),
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.id) { storeNote(j.error || 'تعذر فتح المحادثة، جرّب كمان مرة'); return; }
-    ic();
+    // A question is not a checkout: only «اطلب الآن» on a store page counts as one.
+    if (!ask) ic();
     rememberChat(c.id, j);
+    askBtn?.remove(); askBtn = null;
     mountChat(j, money, true, onPlaced);
   } catch { storeNote('تعذر الاتصال، تحقق من الإنترنت وجرّب كمان مرة'); } finally { intakeBusy = false; }
 }
+let askBtn: HTMLButtonElement | null = null;
 function storeNote(msg: string) {
   const n = document.createElement('div');
   n.setAttribute('role', 'alert');
@@ -374,6 +379,8 @@ async function submit(ev: Event) {
         offerId: offer, website: v('website'), ms: Date.now() - started, variant: c.v,
         attr: attrOut(),
         ...(vr ? { units: unitIds() ?? [] } : {}),
+        // A conversation from before the order goes on about it (the server checks it is this page's, and still open).
+        ...(storedChat(c.id) ? { chat: storedChat(c.id) } : {}),
       }),
     });
     const j = await r.json().catch(() => ({}));
@@ -417,9 +424,12 @@ function placed(j: any, v: (n: string) => string) {
   form!.scrollIntoView({ behavior: 'smooth', block: 'center' });
   void v;
   // The confirmation chat opens by itself, after the one-time offer if there is one.
-  const chat = j.chat as ChatHandle | undefined;
-  if (chat) rememberChat(c.id, chat);
-  const talk = () => { if (chat) mountChat(chat, money, true); };
+  const chat = j.chat as (ChatHandle & { open?: boolean }) | undefined;
+  if (chat) rememberChat(c.id, { id: chat.id, token: chat.token });
+  // The conversation from before the order now carries it: its window is read again, with the order in it.
+  if (chat) dropChat(chat.id);
+  askBtn?.remove(); askBtn = null;
+  const talk = () => { if (chat) mountChat(chat, money, chat.open !== false); };
   if (j.postOrderOffer && j.addonToken) upsell(j, talk); else talk();
 }
 
@@ -475,6 +485,8 @@ function upsell(j: any, then: () => void) {
 // A conversation started on an earlier visit waits behind a small button.
 const earlier = storedChat(c.id);
 if (earlier) mountChat(earlier, money, false, onPlaced);
+// «عندك سؤال؟ احكي معنا» on a landing page, from the first moment; the conversation starts only when pressed.
+else if (c.pc && !c.st && form) askBtn = mountAsk(() => void startIntake(offer, true));
 
 // ── sections rise in as they reach the screen ──
 if (document.body.hasAttribute('data-anim') && 'IntersectionObserver' in window && !matchMedia('(prefers-reduced-motion:reduce)').matches) {

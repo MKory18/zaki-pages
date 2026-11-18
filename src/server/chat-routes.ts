@@ -6,8 +6,8 @@ import { hasAiKey } from './ai-key.ts';
 import { oms } from './oms.ts';
 import { config } from './config.ts';
 import { omsAttribution } from '../shared/attribution.ts';
-import { clientIp, publicApp, sameOrigin } from './public.ts';
-import { ChatBusy, ChatDuplicate, chatView, closeChat, ENDED, MAX_LEN, MAX_USER_MSGS, openIntake, runTurn, sessionFor, shownState, staffSince } from './chat.ts';
+import { clientIp, publicApp, sameOrigin, servedContent } from './public.ts';
+import { ChatBusy, ChatDuplicate, chatView, closeChat, ENDED, MAX_LEN, MAX_USER_MSGS, openIntake, preChatEnabled, runTurn, sessionFor, shownState, staffSince } from './chat.ts';
 
 const CID = /^[A-Za-z0-9-]{8,64}$/;
 /** Messages a customer may send while a person from the team holds the conversation (no model is asked meanwhile). */
@@ -63,18 +63,25 @@ publicApp.post('/lp-api/chat/:id/messages', async (c) => {
   });
 });
 
-// A store product page: «اطلب الآن» starts a chat that takes the order.
+// A store product page: «اطلب الآن» starts a chat that takes the order. A landing page whose form leaves
+// «محادثة سارة قبل الطلب» on: «عندك سؤال؟» starts the same chat before any order (same limits, same inbox).
 publicApp.post('/lp-api/store-chat/:slug', async (c) => {
   if (!sameOrigin(c)) return c.json({ error: 'طلب غير مسموح' }, 403);
   const ip = clientIp(c);
   if (!rateLimit(`store_chat:${ip}`, 20, 600_000).ok) return c.json({ error: 'محاولات كثيرة جدًا، جرّب بعد شوي' }, 429);
   if (!hasAiKey()) return c.json({ error: 'المحادثة مش متاحة هلأ' }, 503);
   const slug = c.req.param('slug');
-  const page = /^[a-z0-9-]{2,60}$/.test(slug) ? get(`SELECT * FROM pages WHERE slug=? AND status='published' AND kind='store'`, slug) : undefined;
+  const page = /^[a-z0-9-]{2,60}$/.test(slug) ? get(`SELECT * FROM pages WHERE slug=? AND status='published'`, slug) : undefined;
   if (!page?.product_id) return c.json({ error: 'الصفحة غير موجودة' }, 404);
+  const b = await c.req.json().catch(() => ({})) as { offerId?: unknown; attr?: unknown; variant?: unknown };
+  // A landing page opens it only where the served version of its form leaves it on.
+  if (page.kind !== 'store') {
+    let on = false;
+    try { on = preChatEnabled(servedContent(page, b.variant), page); } catch { /* an unreadable page: off */ }
+    if (!on) return c.json({ error: 'الصفحة غير موجودة' }, 404);
+  }
   const product = await oms.product(page.product_id).catch(() => null);
   if (!product || product.status !== 'ACTIVE' || !product.storeActive) return c.json({ error: 'هذا المنتج غير متاح للطلب حاليًا' }, 409);
-  const b = await c.req.json().catch(() => ({})) as { offerId?: unknown; attr?: unknown };
   // The ad this visit came from, shaped for the OMS; kept with the session for the order, never shown to the model.
   const attribution = omsAttribution(b.attr, `${config.publicBase}/lp/${page.slug}`) as Record<string, string>;
   const chat = await openIntake(page, product, typeof b.offerId === 'string' ? b.offerId.slice(0, 64) : '', { ip, ua: (c.req.header('user-agent') ?? '').slice(0, 300), attribution });

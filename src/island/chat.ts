@@ -55,6 +55,24 @@ async function readSSE(body: ReadableStream<Uint8Array>, on: (ev: string, data: 
   }
 }
 
+function ensureCss() {
+  if (!document.getElementById('zc-css')) { const st = el('style'); st.id = 'zc-css'; st.textContent = CHAT_CSS; document.head.appendChild(st); }
+}
+
+/** Takes a conversation's window off the page (the next mount reads it fresh from the server). */
+export function dropChat(id: string) {
+  document.querySelector<HTMLElement>(`.zc[data-chat="${CSS.escape(id)}"]`)?.dispatchEvent(new Event('zc-drop'));
+}
+
+/** «عندك سؤال؟ احكي معنا»: the button that opens the assistant before any order. Nothing is asked of the server until it is pressed. */
+export function mountAsk(onPress: (b: HTMLButtonElement) => void): HTMLButtonElement {
+  ensureCss();
+  const b = el('button', 'zc-open zc-ask'); b.type = 'button'; b.innerHTML = CHAT_ICON; b.append(el('span', '', 'عندك سؤال؟ احكي معنا'));
+  b.onclick = () => onPress(b);
+  document.body.appendChild(b);
+  return b;
+}
+
 /** Opens (or reopens) the conversation for one order. */
 export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean, onPlaced?: (d: { orderNumber?: string; total?: number; currency?: string; eventId?: string; queued?: boolean }) => void) {
   // One window per order: the same order reopens it, a new order replaces whatever was on the page.
@@ -63,7 +81,7 @@ export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean, onPlac
     if (old.dataset.chat === h.id) { if (autoOpen) old.dispatchEvent(new Event('zc-open')); return; }
     old.dispatchEvent(new Event('zc-drop'));
   }
-  if (!document.getElementById('zc-css')) { const st = el('style'); st.id = 'zc-css'; st.textContent = CHAT_CSS; document.head.appendChild(st); }
+  ensureCss();
   const root = el('div', 'zc'); root.dataset.chat = h.id; root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true'); root.setAttribute('aria-labelledby', 'zc-n'); root.hidden = true;
   const panel = el('div', 'zc-p');
   const head = el('header', 'zc-h');
@@ -73,7 +91,7 @@ export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean, onPlac
   head.append(x, av, who);
   const log = el('div', 'zc-m'); log.setAttribute('role', 'log'); log.setAttribute('aria-live', 'polite');
   // The day, and who the customer is talking to, before the first message.
-  log.append(el('div', 'zc-day', 'اليوم'), el('div', 'zc-sys', '🤖 هذه محادثة مع مساعدة آلية لتأكيد طلبك. بتقدر تطلب موظف بأي وقت.'));
+  log.append(el('div', 'zc-day', 'اليوم'), el('div', 'zc-sys', '🤖 هذه محادثة مع مساعدة آلية. بتقدر تطلب موظف بأي وقت.'));
   const quickBox = el('div', 'zc-q');
   const f = el('form', 'zc-f');
   const ta = el('textarea'); ta.rows = 1; ta.maxLength = 1000; ta.placeholder = 'اكتب رسالتك هنا...'; ta.setAttribute('aria-label', 'رسالتك'); ta.dir = 'rtl';

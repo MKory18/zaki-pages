@@ -9,7 +9,7 @@ import { all, audit, get, run, uid, type Row } from './db.ts';
 import { hmac, safeEqual, sha256 } from './secrets.ts';
 import { oms, OmsRejected } from './oms.ts';
 import { esc, notifyText } from './telegram.ts';
-import { INTAKE_PROMPT, INTAKE_TOOLS, TOOLS, TOPIC_PROMPT } from './chat-prompt.ts';
+import { INTAKE_PROMPT, INTAKE_TOOLS, LANDING_INTAKE_NOTE, TOOLS, TOPIC_PROMPT } from './chat-prompt.ts';
 import { draftOrder, placeChatOrder, type Visit } from './store.ts';
 import type { OmsProduct, OmsVariants } from '../shared/oms-types.ts';
 import { comboById, piecesOf, variantsOf } from '../shared/variants.ts';
@@ -50,6 +50,12 @@ export function chatEnabled(content: PageContent | null | undefined, workspaceId
   return profileOf(workspaceId).allPages || !!content?.sections.some((s) => s.type === 'form' && s.enabled && (s as { aiChat?: boolean }).aiChat);
 }
 
+/** «عندك سؤال؟» before the order: a landing page (not a store page) with a product, whose form leaves it on (the default). */
+export function preChatEnabled(content: PageContent | null | undefined, page: { kind?: string | null; product_id?: string | null }): boolean {
+  if (!hasAiKey() || page.kind === 'store' || !page.product_id) return false;
+  return !!content?.sections.some((s) => s.type === 'form' && s.enabled && (s as { preChat?: boolean }).preChat !== false);
+}
+
 // ── storage: every row is one message exactly as the model saw it ──
 function addMsg(sessionId: string, api: LlmMessage, shown: string | null, quick: string[] = [], cid: string | null = null): number {
   const id = Number(run('INSERT INTO chat_messages(session_id,role,api,shown,quick,cid,at) VALUES(?,?,?,?,?,?,?)',
@@ -61,7 +67,10 @@ function addMsg(sessionId: string, api: LlmMessage, shown: string | null, quick:
 /** The conversation for the model. Notes from the system go in as marked user text: not every server takes a late system message. */
 function history(s: Row): LlmMessage[] {
   const base = systemPromptFor(profileFor(s.workspace_id, s.page_id, !!s.sandbox), pageNotesOf(s.page_id, !!s.sandbox));
-  const out: LlmMessage[] = [{ role: 'system', content: current(s.id).mode === 'intake' ? `${base}\n\n${INTAKE_PROMPT}` : base }];
+  const intake = current(s.id).mode === 'intake';
+  // Opened with «عندك سؤال؟» on a landing page, not with «اطلب الآن» on a store page.
+  const landing = intake && get('SELECT kind FROM pages WHERE id=?', s.page_id)?.kind !== 'store';
+  const out: LlmMessage[] = [{ role: 'system', content: intake ? `${base}\n\n${INTAKE_PROMPT}${landing ? `\n\n${LANDING_INTAKE_NOTE}` : ''}` : base }];
   for (const r of all('SELECT api FROM chat_messages WHERE session_id=? ORDER BY id', s.id)) {
     let m = JSON.parse(r.api) as LlmMessage;
     if (m.role === 'system') m = { role: 'user', content: `${SYSTEM_NOTE} ${m.content}` };
@@ -116,19 +125,57 @@ function greet(id: string, workspaceId: string, pageId: string, draft: boolean, 
   setState(id, 'ACTIVE');
 }
 
-/** A visitor pressed «اطلب الآن» on a store product page: a conversation that takes the order itself. */
+/** A visitor pressed «اطلب الآن» on a store product page, or «عندك سؤال؟» on a landing page before ordering:
+ *  a conversation that answers questions and can take the order itself. */
 export async function openIntake(page: Row, product: OmsProduct, offerId: string, visit: Visit, sandbox = false): Promise<{ id: string; token: string }> {
   const id = uid(), now = Date.now();
   const draft = draftOrder(product, offerId);
   run(`INSERT INTO chat_sessions(id,workspace_id,page_id,order_id,order_number,state,order_json,created_at,updated_at,expires_at,mode,attr,sandbox) VALUES(?,?,?,'',?,'INITIALIZING',?,?,?,?,'intake',?,?)`,
     id, page.workspace_id, page.id, `draft-${id}`, JSON.stringify(draft), now, now, now + CHAT_TTL, JSON.stringify(visit), sandbox ? 1 : 0);
   const p = profileFor(page.workspace_id, page.id, sandbox);
+  if (page.kind !== 'store') {
+    // A landing page: the visitor came to ask, and the page's form stays the main way to order.
+    const hello = `أهلاً وسهلاً فيك ❤️ أنا ${p.name}. إذا عندك أي سؤال عن «${product.name}» أو العروض أو التوصيل، اسألني هون. وإذا حابب، بقدر سجّلك الطلب من هون كمان.`;
+    addMsg(id, { role: 'user', content: `${SYSTEM_NOTE} زائر فتح المحادثة من صفحة الهبوط «${page.name}» بزر «عندك سؤال؟» قبل ما يطلب. لسا ما في طلب: جاوب أسئلته، وإذا بده يطلب فيك تاخد الطلب هون، أو بيقدر يعبّي استمارة الصفحة.` }, null);
+    addMsg(id, { role: 'assistant', content: hello }, hello, ['شو العروض؟', 'كيف التوصيل؟', 'بدي أطلب']);
+    setState(id, 'ACTIVE');
+    return { id, token: chatToken(id) };
+  }
   const chose = offerId && draft.items[0].offerId === offerId ? ` اخترت «${draft.items[0].offerName}»، اختيار موفّق 👌` : '';
   const welcome = `أهلاً وسهلاً فيك ❤️ أنا ${p.name}، رح ساعدك تطلب «${product.name}» بدقيقة وحدة.${chose} شو حابب نعمل؟`;
   addMsg(id, { role: 'user', content: `${SYSTEM_NOTE} زائر جاي من إعلان فتح المحادثة من صفحة المنتج «${page.name}» وضغط «اطلب الآن». لسا ما في طلب: ساعده يطلب.${chose ? ` اختار العرض ${draft.items[0].offerName} (${draft.items[0].offerId}).` : ''}` }, null);
   addMsg(id, { role: 'assistant', content: welcome }, welcome, chose ? ['يلا نكمل الطلب', 'شو باقي العروض؟', 'عندي سؤال'] : ['بدي أطلب', 'شو العروض؟', 'عندي سؤال']);
   setState(id, 'ACTIVE');
   return { id, token: chatToken(id) };
+}
+
+/** The visitor talked with the assistant before ordering, then ordered through the page's form: the same conversation
+ *  goes on, now about that order, so the OMS inbox shows one thread with the order number. Null when it cannot
+ *  (the caller then opens a separate confirmation chat, as before). `review`: the page has the confirmation chat on. */
+export async function continueChat(s: Row, page: Row, orderIdem: string, review: boolean): Promise<{ id: string; token: string; open: boolean } | null> {
+  const o = get(`SELECT * FROM orders WHERE idem=? AND status='sent'`, orderIdem);
+  if (!o?.order_number || s.sandbox || s.mode !== 'intake' || s.page_id !== page.id || s.blocked_at || ENDED.has(s.state)) return null;
+  if (get('SELECT 1 x FROM chat_sessions WHERE order_number=?', o.order_number)) return null;
+  const addon = (() => { try { return JSON.parse(o.receipt).addonToken as string; } catch { return ''; } })();
+  let order: ChatOrder | null = null;
+  if (addon) { try { order = await oms.chatOrder(o.order_number, addon, 4000); } catch { /* its details follow on the next turn */ } }
+  const held: ChatOrder = order ?? { ...(JSON.parse(s.order_json) as ChatOrder), orderNumber: o.order_number, confirmationStatus: 'NEW' };
+  const live = ['NEW', 'IN_PROGRESS'].includes(held.confirmationStatus);
+  const now = Date.now();
+  try {
+    const moved = run(`UPDATE chat_sessions SET mode='confirm', order_id=?, order_number=?, order_json=?, quote=NULL, state='ACTIVE', expires_at=?, updated_at=?,
+        changed_msg=(SELECT COALESCE(MAX(id),0) FROM chat_messages WHERE session_id=?) WHERE id=? AND mode='intake'`,
+      o.id, o.order_number, JSON.stringify(held), now + CHAT_TTL, now, s.id, s.id).changes;
+    if (!moved) return null;
+  } catch { return null; } // the order already has a conversation (two presses at once)
+  const open = review && live;
+  addMsg(s.id, { role: 'user', content: `${SYSTEM_NOTE} الزبون أرسل الطلب رقم ${o.order_number} من استمارة صفحة «${page.name}» قبل لحظات، بعد ما حكى معك هون. صار في طلب: من هلأ هالمحادثة عن هالطلب.` }, null);
+  const line = open
+    ? `تمام، وصلني طلبك رقم ${o.order_number} ✅ خلينا نراجع التفاصيل سوا حتى نجهزه إلك بأسرع وقت؟`
+    : `تمام، وصلني طلبك رقم ${o.order_number} ✅ فريقنا رح يتواصل معك لتأكيده، وإذا عندك أي سؤال أنا هون.`;
+  addMsg(s.id, { role: 'assistant', content: line }, line, open ? ['يلا نراجع الطلب', 'بدي أحكي مع موظف'] : []);
+  audit(page.workspace_id, 'المساعد الذكي', 'chat.open', o.order_number);
+  return { id: s.id, token: chatToken(s.id), open };
 }
 
 /** A practice conversation for the owner: a real product and real prices, and no order anywhere.

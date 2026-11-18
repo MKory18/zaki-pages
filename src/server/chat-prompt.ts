@@ -83,7 +83,10 @@ How to take the order
 - Don't ask for anything the order doesn't need, and never for card details.
 - If they want a person instead, ask for their name and phone first and put both in transfer_to_human's reason, so the team can call them.`;
 
-const INTAKE_DEFS: { name: string; description: string; input_schema: object }[] = [
+/** A landing page with its own order form: the visitor opened the chat before ordering, usually to ask something. */
+export const LANDING_INTAKE_NOTE = `This visitor did not press «اطلب الآن»: they opened the chat with «عندك سؤال؟» on a landing page that also has its own order form, before ordering. Answer their questions first, briefly and warmly, from your tools, then invite them to order without pressure. If they want to order, take the order here exactly as described above, or tell them they can fill the form on the page if they prefer.`;
+
+const INTAKE_DEFS:{ name: string; description: string; input_schema: object }[] = [
   { name: 'list_cities', description: 'The cities and regions delivery goes to for this product. The city on the order must be exactly one of them.', input_schema: obj({}) },
   { name: 'place_order', description: "Place the order in the order system, with the customer's details, once they clearly said yes to your full summary with the amount from calculate_order_total. The order is then confirmed. Only once.", input_schema: obj({
     full_name: { type: 'string' }, phone: { type: 'string', description: 'As the customer wrote it' }, city: { type: 'string', description: 'Exactly one name from list_cities' },
