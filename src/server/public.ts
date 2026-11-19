@@ -16,7 +16,7 @@ import { renderPage } from './render/page.ts';
 import { isValidPhone, phoneError, phoneForMatching } from '../shared/phone-rules.ts';
 import type { PageContent } from '../shared/sections.ts';
 import { escapeHtml } from '../shared/rich-text.ts';
-import { chatEnabled, openChat } from './chat.ts';
+import { chatEnabled, continueChat, openChat, preChatEnabled, sessionFor } from './chat.ts';
 import { cartBecameOrder } from './carts.ts';
 import { omsAttribution } from '../shared/attribution.ts';
 import { comboById, piecesOf, unitsCountError, variantsOf } from '../shared/variants.ts';
@@ -122,7 +122,7 @@ function chooseVariant(c: Context, page: Row): { variant: 'a' | 'b'; content: Pa
 export async function buildPublicHtml(page: Row, content: PageContent, canonical = `${config.publicBase}/lp/${page.slug}`, known: { product?: Awaited<ReturnType<typeof oms.product>>; customCode?: { head: string; foot: string } } = {}): Promise<string> {
   const product = known.product !== undefined ? known.product : page.product_id ? await oms.product(page.product_id).catch(() => null) : null;
   const geo = product ? await oms.geo(product.country).catch(() => null) : null;
-  return renderPage({ mode: 'public', page: page as any, variant: 'a', content, product, geo, brand: brandOf(page.workspace_id), catalog: catalogFor(page.workspace_id, page.id), pixels: pixelsForPage(page.workspace_id, page.id), canonical, islandSrc: `/a/${manifest.lp}`, customCode: known.customCode ?? customCodeFor(page), attrDays: config.attributionCookieDays });
+  return renderPage({ mode: 'public', page: page as any, variant: 'a', content, product, geo, brand: brandOf(page.workspace_id), catalog: catalogFor(page.workspace_id, page.id), pixels: pixelsForPage(page.workspace_id, page.id), canonical, islandSrc: `/a/${manifest.lp}`, customCode: known.customCode ?? customCodeFor(page), attrDays: config.attributionCookieDays, preChat: preChatEnabled(content, page) });
 }
 
 async function servePage(c: Context, page: Row, canonical: string) {
@@ -178,6 +178,8 @@ const orderBody = z.object({
   attr: z.unknown().optional(),
   // One variant id per piece when the product has sizes or colours; checked below, against the product and offer.
   units: z.unknown().optional(),
+  // The conversation this visitor had with the assistant before ordering («عندك سؤال؟»): it goes on about this order.
+  chat: z.object({ id: z.string().max(64), token: z.string().max(128) }).optional().catch(undefined),
 });
 const IDEM = /^[A-Za-z0-9-]{16,64}$/;
 /** Variant ids from the page: strings only, a sane number of them. Null when the shape is wrong. */
@@ -185,12 +187,14 @@ function unitIds(v: unknown): string[] | null {
   return Array.isArray(v) && v.length <= 60 && v.every((x) => typeof x === 'string' && x.length > 0 && x.length <= 64 && !x.includes(',')) ? v as string[] : null;
 }
 
+/** The content of the version a visitor was served: the live page, or B while an experiment runs. */
+export function servedContent(page: Row, variant: unknown): PageContent {
+  return parseStored(variant === 'b' ? get(`SELECT content FROM experiments WHERE page_id=? AND status='running'`, page.id)?.content ?? page.live : page.live);
+}
+
 /** The served version of the page asks for «العنوان» alone, with no city list. */
 function addressOnly(page: Row, variant: 'a' | 'b'): boolean {
-  try {
-    const json = variant === 'b' ? get(`SELECT content FROM experiments WHERE page_id=? AND status='running'`, page.id)?.content ?? page.live : page.live;
-    return parseStored(json).sections.some((s) => s.type === 'form' && s.cityField === 'address');
-  } catch { return false; }
+  try { return servedContent(page, variant).sections.some((s) => s.type === 'form' && s.cityField === 'address'); } catch { return false; }
 }
 
 const arKey = (s: string) => s.normalize('NFKC').replace(/[ً-ْـ]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').toLowerCase();
@@ -338,8 +342,11 @@ publicApp.post('/lp-api/order/:slug', async (c) => {
   if (result.kind === 'sent' || result.kind === 'queued' || result.kind === 'held') cartBecameOrder(page.id, idem, sha256(matchPhone), result.kind === 'sent' ? result.receipt.orderNumber : null);
   if (result.kind === 'sent') {
     // The confirmation chat opens only on a real order number, and only where this page switched it on.
-    const content = v.variant === 'b' ? parseStored(get(`SELECT content FROM experiments WHERE page_id=? AND status='running'`, page.id)?.content ?? page.live) : parseStored(page.live);
-    const chat = chatEnabled(content, page.workspace_id) ? await openChat(page, `lp:${page.id}:${idem}`).catch(() => null) : null;
+    const review = chatEnabled(servedContent(page, v.variant), page.workspace_id);
+    // A visitor who talked with the assistant before ordering keeps that conversation: it goes on about this order.
+    const before = v.chat ? sessionFor(v.chat.id, v.chat.token) : null;
+    const chat = (before ? await continueChat(before, page, `lp:${page.id}:${idem}`, review).catch(() => null) : null)
+      ?? (review ? await openChat(page, `lp:${page.id}:${idem}`).catch(() => null) : null);
     return c.json(chat ? { ...result.receipt, chat } : result.receipt);
   }
   if (result.kind === 'held') return c.json(result.receipt);

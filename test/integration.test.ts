@@ -1428,7 +1428,6 @@ test('store page: from an ad, «اطلب الآن» opens the assistant, which t
   const html = await (await fetch(`${BASE}/lp/${made.slug}`)).text();
   assert.ok(html.includes('st-card') && html.includes('"st":true'), 'a product page with the chat button in place of the form');
   assert.ok(!/name="phone"/.test(html), 'no order form on a store page');
-  assert.equal((await fetch(`${BASE}/lp-api/store-chat/${slug}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 404, 'only store pages open an ordering chat');
 
   const r = await fetch(`${BASE}/lp-api/store-chat/${made.slug}`, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': 'Mozilla/5.0 (iPhone) Mobile', ...ipHdr() }, body: JSON.stringify({ offerId: 'of-h2', attr: { utm_source: 'facebook', fbclid: 'ad123', utm_content: '123', utm_campaign: '120210000000000009', utm_term: '120210000000000555', fbc: 'fb.1.1763380000000.ad123', fbp: 'fb.1.1763380000000.77', evil: 'x' } }) });
   const ch = { ...(await j(r)), orderNumber: '' };
@@ -1467,6 +1466,118 @@ test('store page: from an ad, «اطلب الآن» opens the assistant, which t
   const pg = store.pages.find((p: any) => p.id === made.id);
   assert.equal(pg.chats, 1); assert.equal(pg.orders, 1); assert.equal(pg.confirmed, 1);
   assert.equal(store.orders.find((x: any) => x.orderNumber === placed.orderNumber).state, 'CONFIRMED');
+});
+
+// ── «عندك سؤال؟»: the assistant on a landing page before any order, in the OMS inbox from its first line ──
+const askChat = async (pageSlug: string, body: object = {}) => fetch(`${BASE}/lp-api/store-chat/${pageSlug}`, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': 'Mozilla/5.0 (iPhone) Mobile', ...ipHdr() }, body: JSON.stringify({ offerId: 'of-h2', attr: { utm_source: 'facebook', fbclid: 'ad9' }, variant: 'a', ...body }) });
+
+test('landing chat: «عندك سؤال؟» is offered before any order; every line reaches the OMS inbox; a staff reply comes back; the form order goes on in the same thread', async () => {
+  const pg = await chatPage();
+  const page = await fetch(`${BASE}/lp/${pg}`);
+  const csp = page.headers.get('content-security-policy')!;
+  assert.ok(!/script-src[^;]*unsafe/.test(csp), 'the strict script policy stays');
+  const html = await page.text();
+  assert.ok(html.includes('"pc":true'), 'a form page offers the assistant from the first moment, by default');
+  assert.ok(/name="phone"/.test(html), 'and keeps its form');
+
+  const r = await askChat(pg);
+  assert.equal(r.status, 200);
+  const ch = { ...(await j(r)), orderNumber: '' } as Chat;
+  const v = await j(await chatGet(ch, ch.token));
+  assert.equal(v.state, 'ACTIVE');
+  assert.match(v.messages[0].text, /عندك أي سؤال عن «عسل السدر الجبلي»/);
+  assert.deepEqual(v.quick, ['شو العروض؟', 'كيف التوصيل؟', 'بدي أطلب']);
+  assert.equal(v.order.orderNumber, '', 'no order yet');
+
+  const res = await say(ch, 'شو العروض؟', { tools: [{ name: 'get_product_information', input: {} }] }, { text: 'عندنا عبوة بـ12 دينار، وعبوتين بـ22 دينار والتوصيل مجاني.' });
+  assert.equal(evs(res, 'bubble').at(-1).text, 'عندنا عبوة بـ12 دينار، وعبوتين بـ22 دينار والتوصيل مجاني.');
+  const sys = claudeCalls.at(-1).messages[0].content as string;
+  assert.ok(sys.includes('There is NO order yet') && sys.includes('opened the chat with «عندك سؤال؟» on a landing page'), 'the assistant knows the visitor came to ask, and may take the order');
+  assert.ok(claudeCalls.at(-1).tools.some((t: any) => t.function.name === 'place_order'), 'the same tools as a store page');
+
+  // The OMS inbox: the welcome, the question and the answer, with the page and the product, and no order number yet.
+  await waitFor(async () => (await mockThread(ch.id))?.lines.length === 3);
+  const t = await mockThread(ch.id);
+  assert.deepEqual(t.lines.map((l: any) => l.role), ['bot', 'customer', 'bot']);
+  assert.equal(t.lines[1].text, 'شو العروض؟');
+  assert.equal(t.meta.mode, 'intake');
+  assert.equal(t.meta.page.slug, pg);
+  assert.equal(t.meta.page.url, `${BASE}/lp/${pg}`);
+  assert.equal(t.meta.productId, 'prod-honey');
+  assert.equal(t.meta.productName, 'عسل السدر الجبلي');
+  assert.ok(!t.meta.orderNumber, 'no order number yet');
+  assert.ok(!JSON.stringify(t).includes('get_product_information'), 'no tool call reaches the inbox');
+
+  // The team answers from the OMS: the window's poll shows it, and the assistant stays quiet.
+  await fetch(`${MOCK}/__mock/chat/reply`, { method: 'POST', body: JSON.stringify({ sessionId: ch.id, text: 'أهلين، معك ريم. العرض الأوفر العبوتين' }) });
+  await waitFor(async () => (await staffPoll(ch)).messages.length === 1);
+  const p = await staffPoll(ch);
+  assert.equal(p.staff, true);
+  assert.equal(p.messages[0].text, 'أهلين، معك ريم. العرض الأوفر العبوتين');
+  const calls = claudeCalls.length;
+  assert.equal(evs(await say(ch, 'تمام بدي العبوتين'), 'staff').length, 1);
+  assert.equal(claudeCalls.length, calls, 'the model is not asked while the team holds it');
+  await fetch(`${MOCK}/__mock/chat/resume`, { method: 'POST', body: JSON.stringify({ sessionId: ch.id }) });
+  await waitFor(async () => (await staffPoll(ch)).staff === false);
+
+  // Then the visitor orders through the form: the same conversation goes on about this order, one thread in the OMS.
+  const order = await j(await post(pg, form({ chat: { id: ch.id, token: ch.token } })));
+  assert.ok(order.orderNumber, JSON.stringify(order));
+  assert.equal(order.chat.id, ch.id, 'the confirmation chat is the conversation from before');
+  assert.equal(order.chat.token, ch.token);
+  assert.equal(order.chat.open, true, 'this page has the confirmation chat on: the window opens');
+  const after = await j(await chatGet(ch, ch.token));
+  assert.equal(after.order.orderNumber, order.orderNumber);
+  assert.ok(after.messages.some((m: any) => m.text === 'أهلين، معك ريم. العرض الأوفر العبوتين'), 'what was said before is still there');
+  assert.match(after.messages.at(-1).text, new RegExp(`وصلني طلبك رقم ${order.orderNumber}`));
+  await waitFor(async () => (await mockThread(ch.id))?.meta.orderNumber === order.orderNumber);
+  const t2 = await mockThread(ch.id);
+  assert.equal(t2.meta.mode, 'confirm');
+  assert.equal(t2.meta.customerName, 'أحمد علي', 'the order’s customer goes with the thread');
+  const all = (await j(await fetch(`${MOCK}/__mock/chat`))).threads as any[];
+  assert.equal(all.filter((x) => x.meta.orderNumber === order.orderNumber).length, 1, 'one thread for the order, not a second confirmation chat');
+
+  // The review that follows is the confirmation chat's, on the real order.
+  const rv = await say(ch, 'يلا نراجع الطلب', ...review);
+  assert.ok(!claudeCalls.at(-1).messages[0].content.includes('There is NO order yet'));
+  assert.ok(claudeCalls.at(-1).tools.some((x: any) => x.function.name === 'request_order_confirmation'));
+  assert.equal(evs(rv, 'bubble').at(-1).text, 'تمام، عندك عبوتان والإجمالي 22 دينار مع التوصيل لعمّان. هيك صحيح؟');
+});
+
+test('landing chat: without the confirmation chat the form order still joins the thread, quietly; another page’s chat is never taken over', async () => {
+  // `slug`: a form page with the confirmation chat off, and «محادثة سارة قبل الطلب» on by default.
+  const r = await askChat(slug);
+  assert.equal(r.status, 200);
+  const ch = { ...(await j(r)), orderNumber: '' } as Chat;
+  const order = await j(await post(slug, form({ chat: { id: ch.id, token: ch.token } })));
+  assert.equal(order.chat.id, ch.id);
+  assert.equal(order.chat.open, false, 'the window does not open by itself');
+  const v = await j(await chatGet(ch, ch.token));
+  assert.match(v.messages.at(-1).text, /فريقنا رح يتواصل معك لتأكيده/);
+  await waitFor(async () => (await mockThread(ch.id))?.meta.orderNumber === order.orderNumber);
+
+  // A conversation from another page, or a wrong token, leaves the order exactly as before.
+  const other = { ...(await j(await askChat(slug))), orderNumber: '' } as Chat;
+  const plain = await j(await post(slug, form({ chat: { id: other.id, token: 'x'.repeat(64) } })));
+  assert.ok(plain.orderNumber && !plain.chat, 'a guessed token reaches nothing');
+  const elsewhere = await j(await post(await chatPage(), form({ chat: { id: other.id, token: other.token } })));
+  assert.ok(elsewhere.chat && elsewhere.chat.id !== other.id, 'another page’s conversation is not moved; its own confirmation chat opens');
+  assert.equal((await j(await chatGet(other, other.token))).order.orderNumber, '', 'and the other stays as it was');
+  // Junk in the field never refuses an order.
+  assert.ok((await j(await post(slug, form({ chat: 'nonsense' })))).orderNumber);
+});
+
+test('landing chat: switched off in the page editor, nothing renders and the door refuses', async () => {
+  const c = await j(await admin('/pages', { method: 'POST', body: JSON.stringify({ name: 'عسل بلا سارة', slug: 'honey-no-ask', productId: 'prod-honey', structure: 'offer-first', design: 'cod-clean' }) }));
+  const d = await j(await admin(`/pages/${c.id}`));
+  assert.equal(d.content.sections.find((s: any) => s.type === 'form').preChat, true, 'a new page has it on');
+  d.content.sections = d.content.sections.map((s: any) => (s.type === 'form' ? { ...s, preChat: false } : s));
+  assert.equal((await admin(`/pages/${c.id}/draft`, { method: 'PUT', body: JSON.stringify({ content: d.content, baseRev: d.rev }) })).status, 200);
+  assert.equal((await admin(`/pages/${c.id}/publish`, { method: 'POST' })).status, 200);
+  const html = await (await fetch(`${BASE}/lp/${c.slug}`)).text();
+  assert.ok(!html.includes('"pc":true'), 'no button');
+  assert.equal((await askChat(c.slug)).status, 404, 'and no conversation through the door either');
+  assert.ok((await j(await post(c.slug, form()))).orderNumber, 'the form works as before');
 });
 
 test('a page can ask for «العنوان» alone: no city list, and a city the address names still goes along', async () => {

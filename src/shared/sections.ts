@@ -113,6 +113,8 @@ const sectionVariants = [
     messengerLabel: text(40, 'راسلنا على ماسنجر'),
     messengerMessage: text(300, 'مرحبًا، طلبي رقم {رقم_الطلب}'),
     aiChat: z.boolean().default(false),
+    /** «عندك سؤال؟»: the assistant on the page before any order (questions, or the order itself in the chat). On unless the owner turns it off. */
+    preChat: z.boolean().default(true),
     // This page's own assistant; anything left empty falls back to the general profile.
     aiName: text(30),
     aiAvatar: imageUrl,

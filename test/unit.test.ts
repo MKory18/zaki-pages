@@ -17,7 +17,7 @@ import { themeSchema } from '../src/shared/sections.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { attrCookie, captureAttribution, cleanAttr, contractView, LEGACY_KEYS, omsAttribution, readAttrCookie } from '../src/shared/attribution.ts';
 import { isPrivateAddress } from '../src/server/net-guard.ts';
-import { INTAKE_PROMPT, SYSTEM_PROMPT, TOPIC_PROMPT } from '../src/server/chat-prompt.ts';
+import { INTAKE_PROMPT, LANDING_INTAKE_NOTE, SYSTEM_PROMPT, TOPIC_PROMPT } from '../src/server/chat-prompt.ts';
 import { relayBody } from '../src/shared/chat-relay.ts';
 import { CHAT_CSS } from '../src/shared/chat-css.ts';
 
@@ -687,4 +687,29 @@ test('chat inbox (§11): a relay names the page, the product, the order once pla
   // The window draws the team's lines apart from the assistant's.
   assert.match(CHAT_CSS, /\.zc-b\.a\.zc-s\{/);
   assert.match(CHAT_CSS, /\.zc-by\{/);
+});
+
+test('«عندك سؤال؟»: on by default on every form, offered only where the server says so, never on a store page or a preview', () => {
+  assert.equal((landingSectionSchema.parse({ id: 'f', type: 'form' }) as { preChat?: boolean }).preChat, true, 'on for every form page, old and new');
+  assert.equal((landingSectionSchema.parse({ id: 'f', type: 'form', preChat: false }) as { preChat?: boolean }).preChat, false);
+  const c = buildContent('offer-first', 'cod-clean', product);
+  const cfg = (html: string) => JSON.parse(/<script type="application\/json" id="lp-cfg">(.*?)<\/script>/s.exec(html)![1]);
+  assert.equal(cfg(renderPage({ ...input(c), preChat: true })).pc, true);
+  assert.equal(cfg(renderPage(input(c))).pc, undefined, 'off unless the server offers it (the page setting and an AI key)');
+  const i = input(c);
+  assert.equal(cfg(renderPage({ ...i, page: { ...i.page, kind: 'store' }, preChat: true })).pc, undefined, 'a store page orders in the chat already');
+  assert.ok(!renderPage({ ...input(c, 'preview'), preChat: true }).includes('lp-cfg'), 'a preview runs no script at all');
+  // The button's words, and the chat button making room for the sticky order bar.
+  assert.match(readFileSync('src/island/chat.ts', 'utf8'), /عندك سؤال؟ احكي معنا/);
+  assert.match(CHAT_CSS, /body:has\(#lp-sticky:not\(\[data-away\]\)\) \.zc-open\{/);
+  assert.ok(LANDING_INTAKE_NOTE.includes('عندك سؤال؟') && !INTAKE_PROMPT.includes(LANDING_INTAKE_NOTE), 'the landing note is added for landing pages only');
+  // In the OMS inbox: the page and the product from the first line, the order number once the form or the chat placed one.
+  const pg = { id: 'p1', slug: 'kamaa-water', name: 'كمأة', product_id: 'prod-honey' };
+  const order = JSON.stringify({ items: [{ productId: 'prod-honey', name: 'عسل' }], customer: { name: '', phone: '' } });
+  const before = relayBody({ id: 's9', mode: 'intake', order_number: 'draft-s9', order_json: order }, pg, [], 'https://pages.test');
+  assert.equal(before.page?.url, 'https://pages.test/lp/kamaa-water');
+  assert.equal(before.productId, 'prod-honey'); assert.equal(before.productName, 'عسل');
+  assert.equal(before.orderNumber, null); assert.equal(before.mode, 'intake');
+  const after = relayBody({ id: 's9', mode: 'confirm', order_number: 'JO-77', order_json: order }, pg, [], 'https://pages.test');
+  assert.equal(after.sessionId, 's9', 'one thread'); assert.equal(after.orderNumber, 'JO-77'); assert.equal(after.mode, 'confirm');
 });
