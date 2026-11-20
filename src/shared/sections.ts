@@ -115,6 +115,8 @@ const sectionVariants = [
     aiChat: z.boolean().default(false),
     /** «عندك سؤال؟»: the assistant on the page before any order (questions, or the order itself in the chat). On unless the owner turns it off. */
     preChat: z.boolean().default(true),
+    /** «فتح الكيبورد عند الضغط على اطلب»: an order button scrolls to the offer chooser and also puts the cursor in the name box. Off: the scroll alone, no keyboard. */
+    autoFocus: z.boolean().default(false),
     // This page's own assistant; anything left empty falls back to the general profile.
     aiName: text(30),
     aiAvatar: imageUrl,

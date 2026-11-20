@@ -32,8 +32,26 @@ adminApp.get('/analytics', (c) => {
   const sources = all(`SELECT s.source, SUM(s.views) views, SUM(s.orders) orders FROM stats_source s JOIN pages p ON p.id=s.page_id WHERE p.workspace_id=? ${scope} AND s.day>=${since} GROUP BY s.source ORDER BY views DESC LIMIT 15`, ...a);
   const currency = get(`SELECT currency FROM orders WHERE workspace_id=? AND currency IS NOT NULL ORDER BY created_at DESC LIMIT 1`, ws)?.currency ?? '';
 
+  // «فتح الكيبورد عند الضغط على اطلب»: visits and orders split by the setting each one ran with. Whatever the period
+  // counted without the mark (before it existed, an older cached page, an order taken in the chat) is «unknown»: never guessed.
+  // Visits: the beacon's mark (stats_dim, dim 'af'); the rest of the period's visits are unknown.
+  // Orders: each order row's own autofocus column (orders that reached the OMS, by the day they were placed); NULL is unknown.
+  const afViews = new Map(dim('af', 5).map((r) => [String(r.key), Number(r.views)]));
+  const orderRows = all(`SELECT o.autofocus af, COUNT(*) n, COALESCE(SUM(o.total),0) revenue FROM orders o JOIN pages p ON p.id=o.page_id
+    WHERE p.workspace_id=? ${pageId ? 'AND o.page_id=?' : ''} AND o.status='sent' AND o.created_at>=? GROUP BY o.autofocus`, ...a, sinceMs);
+  const ord = (af: number | null) => orderRows.find((r) => (r.af ?? null) === af) ?? { n: 0, revenue: 0 };
+  const row = (key: string, views: number, o: Row) => ({ key, views, orders: Number(o.n), revenue: Number(o.revenue) });
+  const on = row('on', afViews.get('on') ?? 0, ord(1)), off = row('off', afViews.get('off') ?? 0, ord(0));
+  const unknown = row('unknown', Math.max(0, Number(totals.views) - on.views - off.views), ord(null));
+  let now: boolean | null = null;
+  if (pageId) {
+    const p = get(`SELECT live FROM pages WHERE id=? AND workspace_id=?`, pageId, ws);
+    try { now = p?.live ? (JSON.parse(p.live).sections ?? []).some((s: any) => s.type === 'form' && s.autoFocus === true) : null; } catch { now = null; }
+  }
+  const autoFocus = { now, rows: [on, off, unknown] };
+
   return c.json({
-    days, currency, series, prevSeries, totals, prev, leads,
+    days, currency, series, prevSeries, totals, prev, leads, autoFocus,
     dims: { country: dim('country'), device: dim('device', 5), os: dim('os', 8), app: dim('app', 16) },
     heat, pages, sources,
   });

@@ -440,6 +440,49 @@ test('beacon: bots are not visits, people are', async () => {
   assert.equal(await views(), v0 + 1);
 });
 
+test('«فتح الكيبورد»: off by default, on once published; visits and orders carry it, old ones stay unknown', async () => {
+  const c = await j(await admin('/pages', { method: 'POST', body: JSON.stringify({ name: 'كيبورد', slug: 'af-test', productId: 'prod-honey', structure: 'offer-first', design: 'cod-clean' }) }));
+  await admin(`/pages/${c.id}/publish`, { method: 'POST' });
+  const cfgOf = (html: string) => JSON.parse(/<script type="application\/json" id="lp-cfg">(.*?)<\/script>/s.exec(html)![1]);
+  const off = await (await fetch(`${BASE}/lp/af-test`)).text();
+  assert.equal(cfgOf(off).af, 0, 'a page that never set it runs with it off');
+  assert.equal(off.match(/id="lp-form-anchor"/g)?.length, 1, 'one anchor, above the quantity chooser');
+  // The owner turns it on.
+  const d = await j(await admin(`/pages/${c.id}`));
+  d.content.sections = d.content.sections.map((s: any) => (s.type === 'form' ? { ...s, autoFocus: true } : s));
+  assert.equal((await admin(`/pages/${c.id}/draft`, { method: 'PUT', body: JSON.stringify({ content: d.content, baseRev: d.rev }) })).status, 200);
+  await admin(`/pages/${c.id}/publish`, { method: 'POST' });
+  assert.equal(cfgOf(await (await fetch(`${BASE}/lp/af-test`)).text()).af, 1);
+
+  const beacon = (extra: object) => fetch(`${BASE}/lp-api/e`, { method: 'POST', headers: { 'user-agent': 'Mozilla/5.0 (iPhone) Mobile', ...ipHdr() }, body: JSON.stringify({ p: c.id, v: 'a', t: 'view', u: '', ...extra }) });
+  await beacon({ f: 1 }); await beacon({ f: 1 }); await beacon({ f: 0 }); await beacon({}); await beacon({ f: 'yes' });
+  const on = await j(await post('af-test', form({ af: 1 })));
+  const offOrder = await j(await post('af-test', form({ af: 0 })));
+  const old = await j(await post('af-test', form()));
+  const junk = await j(await post('af-test', form({ af: 'yes' })));
+  for (const o of [on, offOrder, old, junk]) assert.ok(o.orderNumber, JSON.stringify(o));
+  // Nothing about it reaches the OMS: the order contract is unchanged.
+  const sent = (await mockOrders()).find((o) => o.orderNumber === on.orderNumber);
+  assert.ok(sent && !JSON.stringify(sent).includes('"af"') && !/autofocus/i.test(JSON.stringify(sent)));
+
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(join(dir, 'zaki-pages.db'));
+  const flag = (n: string) => (db.prepare('SELECT autofocus FROM orders WHERE order_number=?').get(n) as any).autofocus;
+  assert.equal(flag(on.orderNumber), 1); assert.equal(flag(offOrder.orderNumber), 0);
+  assert.equal(flag(old.orderNumber), null, 'an order without the mark is unknown, never guessed');
+  assert.equal(flag(junk.orderNumber), null);
+  db.close();
+
+  const a = await j(await admin(`/analytics?days=1&pageId=${c.id}`));
+  assert.equal(a.autoFocus.now, true);
+  const row = (k: string) => a.autoFocus.rows.find((r: any) => r.key === k);
+  assert.deepEqual([row('on').views, row('on').orders], [2, 1]);
+  assert.deepEqual([row('off').views, row('off').orders], [1, 1]);
+  assert.deepEqual([row('unknown').views, row('unknown').orders], [2, 2]);
+  assert.ok(row('on').revenue > 0);
+  await admin(`/pages/${c.id}`, { method: 'DELETE' });
+});
+
 test('schedule: a future publish fires on its own', async () => {
   const c = await j(await admin('/pages', { method: 'POST', body: JSON.stringify({ name: 'مجدولة', productId: 'prod-honey', structure: 'origin', design: 'organic-olive' }) }));
   assert.equal((await admin(`/pages/${c.id}/schedule`, { method: 'POST', body: JSON.stringify({ at: Date.now() - 5000 }) })).status, 400);

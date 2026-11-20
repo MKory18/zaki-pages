@@ -713,3 +713,53 @@ test('«عندك سؤال؟»: on by default on every form, offered only where t
   const after = relayBody({ id: 's9', mode: 'confirm', order_number: 'JO-77', order_json: order }, pg, [], 'https://pages.test');
   assert.equal(after.sessionId, 's9', 'one thread'); assert.equal(after.orderNumber, 'JO-77'); assert.equal(after.mode, 'confirm');
 });
+
+test('«فتح الكيبورد عند الضغط على اطلب»: off by default, old pages run with it off, the page tells the island', () => {
+  assert.equal((landingSectionSchema.parse({ id: 'f', type: 'form' }) as { autoFocus?: boolean }).autoFocus, false, 'missing = off, no migration');
+  assert.equal((landingSectionSchema.parse({ id: 'f', type: 'form', autoFocus: true }) as { autoFocus?: boolean }).autoFocus, true);
+  const cfg = (html: string) => JSON.parse(/<script type="application\/json" id="lp-cfg">(.*?)<\/script>/s.exec(html)![1]);
+  const c = buildContent('offer-first', 'cod-clean', product);
+  // A page saved before the setting existed: its form has no autoFocus key at all.
+  const old = { ...c, sections: c.sections.map((s) => { if (s.type !== 'form') return s; const { autoFocus: _a, ...rest } = s as typeof s & { autoFocus?: boolean }; return rest as typeof s; }) };
+  assert.equal(cfg(renderPage(input(old))).af, 0);
+  assert.equal(cfg(renderPage(input(contentSchema.parse(JSON.parse(JSON.stringify(old)))))).af, 0);
+  const on = { ...c, sections: c.sections.map((s) => (s.type === 'form' ? { ...s, autoFocus: true } : s)) };
+  assert.equal(cfg(renderPage(input(on))).af, 1);
+  const i = input(on);
+  assert.equal(cfg(renderPage({ ...i, page: { ...i.page, kind: 'store' } })).af, undefined, 'a store page has no form to focus');
+  // The island: focus only when on, keyboard-aware scroll with a 300ms fallback and cleanup, the flag on the visit and the order.
+  const island = readFileSync('src/island/page.ts', 'utf8');
+  assert.match(island, /if \(c\.af === 1\) \$<HTMLInputElement>\('\[data-first\]', f\)\?\.focus\(\{ preventScroll: true \}\)/);
+  assert.match(island, /\$\('#lp-form-anchor'\)/);
+  assert.match(island, /visualViewport/);
+  assert.match(island, /setTimeout\(fire, 300\)/);
+  assert.match(island, /removeEventListener\('resize', fire\)/);
+  assert.match(island, /\{ f: c\.af \}/);
+  assert.match(island, /\{ af: c\.af \}/);
+});
+
+test('form: the dropdown looks pressable, one chevron at the start side, the anchor sits above it, fields stack on phones', () => {
+  const c = buildContent('offer-first', 'cod-clean', product);
+  const sel = { ...c, sections: c.sections.map((s) => (s.type === 'form' ? { ...s, offerStyle: 'select' as const } : s)) };
+  const html = renderPage(input(sel));
+  assert.equal(html.match(/id="lp-form-anchor"/g)?.length, 1);
+  assert.match(html, /<div class="fa" id="lp-form-anchor"><p class="fa-h">اختر الكمية<\/p><\/div><div class="fld ofs" data-f="offer"><label for="f-offer">👇 اضغط هنا للطلب<\/label><div class="osel"><select id="f-offer" name="offer">/);
+  // Offer, price, the gift and the best value, from the OMS offer as it is.
+  assert.match(html, /<option value="a">عبوة — 15[^<]*<\/option>/);
+  assert.match(html, /<option value="b" selected>عبوتان 🎁 — 22[^<]*\(الأوفر\)<\/option>/);
+  const css = /<style id="lp-css">([^]*?)<\/style>/.exec(html)![1];
+  assert.match(css, /\.fld \.osel select\{[^}]*border:2px solid var\(--accent\)[^}]*background-image:none[^}]*-webkit-appearance:none;-moz-appearance:none;appearance:none/);
+  assert.match(css, /\.fld \.osel select\{[^}]*font-size:18px/);
+  assert.match(css, /\.osel::after\{[^}]*inset-inline-end:16px[^}]*border-inline:10px solid transparent;border-top:12px solid var\(--accent\)[^}]*pointer-events:none/);
+  // Name and phone side by side only on wide screens, never on a phone.
+  assert.match(css, /@media\(min-width:641px\)\{\.compact \.row2\{grid-template-columns:1fr 1fr\}\}/);
+  assert.ok(!/(^|\})\.compact \.row2\{grid-template-columns/.test(css));
+  // Name, phone, then the address — in both city modes.
+  for (const cityField of ['select', 'address'] as const) {
+    const h = renderPage(input({ ...c, sections: c.sections.map((s) => (s.type === 'form' ? { ...s, cityField } : s)) }));
+    const at = (id: string) => h.indexOf(`id="f-${id}"`);
+    assert.ok(at('full_name') > 0 && at('full_name') < at('phone') && at('phone') < at('address'), cityField);
+  }
+  // Cards keep their legend as the heading, with the anchor on it.
+  assert.match(renderPage(input(c)), /<fieldset class="opk" id="lp-form-anchor"><legend>اختر الكمية<\/legend>/);
+});
