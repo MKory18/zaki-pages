@@ -26,6 +26,8 @@ interface Cfg {
   /** Sizes and colours (§1), and each offer's [paid, free] pieces; absent for a product without them. */
   vr?: OmsVariants;
   vq?: Record<string, [number, number]>;
+  /** «فتح الكيبورد عند الضغط على اطلب»: 1 on, 0 off; absent on a store page. Sent with the visit and the order. */
+  af?: 0 | 1;
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = document) => r.querySelector<T>(s);
@@ -34,6 +36,7 @@ document.documentElement.classList.add('js');
 const cfgEl = $('#lp-cfg');
 const c: Cfg = JSON.parse(cfgEl!.textContent!);
 const money = (v: number, cur = c.cur, lab = c.lab) => `${Number(v).toLocaleString('en-US', { maximumFractionDigits: c.min })} ${cur === c.cur ? lab : cur}`;
+const smooth = (): ScrollBehavior => (matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth');
 const ss = { get(k: string) { try { return sessionStorage.getItem(k); } catch { return null; } }, set(k: string, v: string) { try { sessionStorage.setItem(k, v); } catch { /* private mode */ } } };
 
 // ── consent gate ──
@@ -71,7 +74,7 @@ const seenKey = `lp_seen_${c.id}`, now = new Date(), dayKey = now.toISOString().
 let isNew = 0;
 try { if (localStorage.getItem(seenKey) !== dayKey) { localStorage.setItem(seenKey, dayKey); isNew = 1; } } catch { isNew = 1; }
 function beacon(t: string) {
-  const body = JSON.stringify({ p: c.id, v: c.v, t, u: attr.utm_source || '', w: now.getDay(), h: now.getHours(), n: t === 'view' ? isNew : 0 });
+  const body = JSON.stringify({ p: c.id, v: c.v, t, u: attr.utm_source || '', w: now.getDay(), h: now.getHours(), n: t === 'view' ? isNew : 0, ...(c.af === 0 || c.af === 1 ? { f: c.af } : {}) });
   if (!navigator.sendBeacon?.('/lp-api/e', body)) fetch('/lp-api/e', { method: 'POST', body, keepalive: true }).catch(() => {});
 }
 beacon('view');
@@ -79,11 +82,15 @@ track('PageView');
 if (c.p) track('ViewContent', { ids: [c.p.id], name: c.p.name, value: c.p.base, currency: c.cur });
 
 // ── smooth jump to the form ──
+// Every order button lands on #lp-form-anchor, right above «اختر الكمية». With «فتح الكيبورد» on (c.af), the name box
+// takes the cursor too — inside the press itself, the only moment iOS Safari opens a keyboard for a script — and the
+// keyboard-aware scroll below brings it above the keyboard. Off: the scroll alone, nothing focused, no keyboard.
 function goForm() {
   const f = $('#lp-form');
   if (!f) return;
-  f.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  setTimeout(() => $<HTMLInputElement>('[data-first]', f)?.focus({ preventScroll: true }), 450);
+  const anchor = $('#lp-form-anchor') ?? f;
+  anchor.scrollIntoView({ behavior: smooth(), block: 'start' });
+  if (c.af === 1) $<HTMLInputElement>('[data-first]', f)?.focus({ preventScroll: true });
   // Light the card up once it has arrived, so the eye lands on it.
   const card = f.closest('.card') ?? f;
   card.removeAttribute('data-hl');
@@ -151,6 +158,8 @@ function setOffer(id: string) {
     const sp = $('#lp-sp'); if (sp) sp.textContent = money(o.pr);
   }
   drawUnits();
+  // The button shows the new offer's price at once; the OMS quote (with delivery) replaces it when it answers.
+  lastCod = null; syncSubmit();
   void quote();
 }
 
@@ -319,8 +328,28 @@ function saveLead() {
 }
 const LEAD_FIELDS = new Set(['full_name', 'phone', 'city']);
 
+// ── keyboard-aware scrolling: a focused box ends up in the middle of what the keyboard leaves visible ──
+// Waits for the keyboard (the visual viewport shrinking) where the browser reports it, else 300ms, then scrolls once.
+// A newer focus cancels the wait of the one before; nothing loops, and every listener and timer is removed.
+const TYPED = /^(text|tel|email|number|search|url)$/;
+let kbCancel: (() => void) | null = null;
+function scrollAboveKeyboard(el: HTMLElement) {
+  kbCancel?.();
+  const vv = window.visualViewport;
+  let timer = 0;
+  const done = () => { kbCancel = null; clearTimeout(timer); vv?.removeEventListener('resize', fire); };
+  const fire = () => { done(); if (document.activeElement === el) el.scrollIntoView({ behavior: smooth(), block: 'center' }); };
+  vv?.addEventListener('resize', fire);
+  timer = window.setTimeout(fire, 300);
+  kbCancel = done;
+}
+function typedBox(t: EventTarget | null): HTMLElement | null {
+  if (t instanceof HTMLTextAreaElement) return t;
+  return t instanceof HTMLInputElement && TYPED.test(t.type) && t.name !== 'website' ? t : null;
+}
+
 if (form) {
-  form.addEventListener('focusin', atc);
+  form.addEventListener('focusin', (ev) => { atc(); const box = typedBox(ev.target); if (box) scrollAboveKeyboard(box); });
   form.addEventListener('change', (ev) => {
     const t = ev.target as HTMLInputElement;
     if (pickUnit(t, pieces)) {
@@ -379,6 +408,8 @@ async function submit(ev: Event) {
         offerId: offer, website: v('website'), ms: Date.now() - started, variant: c.v,
         attr: attrOut(),
         ...(vr ? { units: unitIds() ?? [] } : {}),
+        // The «فتح الكيبورد» setting this visitor's page ran with: kept with the order in Pages, never sent to the OMS.
+        ...(c.af === 0 || c.af === 1 ? { af: c.af } : {}),
         // A conversation from before the order goes on about it (the server checks it is this page's, and still open).
         ...(storedChat(c.id) ? { chat: storedChat(c.id) } : {}),
       }),

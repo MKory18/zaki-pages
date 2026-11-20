@@ -35,6 +35,7 @@ interface Data {
   series: (Row & { day: string })[]; prevSeries: (Row & { day: string })[]; totals: Row; prev: Row;
   dims: Record<'country' | 'device' | 'os' | 'app', { key: string; views: number; ics: number; orders: number; revenue: number }[]>;
   heat: { key: string; views: number }[];
+  autoFocus?: { now: boolean | null; rows: { key: string; views: number; orders: number; revenue: number }[] };
   pages: (Row & { id: string; name: string; slug: string })[]; sources: { source: string; views: number; orders: number }[];
 }
 
@@ -92,6 +93,8 @@ export function Analytics() {
         <section className="an-card"><div className="an-h"><h3><Lightbulb size={16} /> ملاحظات سريعة</h3></div><Insights a={a} /></section>
       </div>
 
+      {a.autoFocus && <AutoFocusCard af={a.autoFocus} currency={a.currency} paged={!!pageId} />}
+
       <section className="an-card"><div className="an-h"><h3><Globe2 size={16} /> البلدان</h3><small>من عنوان الزائر، والعنوان نفسه ما بينحفظ</small></div>
         <BarList rows={a.dims.country} name={countryName} code currency={a.currency} empty="لسا ما في زيارات مسجّلة بالبلد." /></section>
 
@@ -117,6 +120,17 @@ export function Analytics() {
           <tbody>{[...a.series].reverse().map((r) => <tr key={r.day}><td dir="ltr" style={{ textAlign: 'right' }}>{r.day}</td><td className="num">{fmt(r.visitors)}</td><td className="num">{fmt(r.views)}</td><td className="num">{fmt(r.ics)}</td><td className="num">{fmt(r.orders)}</td><td className="num">{fmt(r.confirmed)}</td><td className="num">{fmt(r.delivered)}</td></tr>)}</tbody></table></details>
     </div>}
   </div>;
+}
+
+const AF_NAMES: Record<string, string> = { on: 'الكيبورد بيفتح (شغّال)', off: 'بدون كيبورد (مطفي)', unknown: 'غير معروف' };
+/** «فتح الكيبورد عند الضغط على اطلب»: visits, orders and conversion for each setting; «غير معروف» is what was counted without the mark. */
+function AutoFocusCard({ af, currency, paged }: { af: NonNullable<Data['autoFocus']>; currency: string; paged: boolean }) {
+  const now = af.now === null ? '' : af.now ? 'شغّال' : 'مطفي';
+  return <section className="an-card af-cmp"><div className="an-h"><div><h3>فتح الكيبورد عند الضغط على اطلب</h3>
+    <small>{paged && now ? `الإعداد هلق: ${now}. ` : ''}كل زيارة وكل طلب محسوبين على الإعداد اللي كان شغّال وقتها. «غير معروف»: قبل ما نبلّش نسجّل، أو طلب من المحادثة.</small></div></div>
+    <table className="tbl"><thead><tr><th>الإعداد</th><th className="num">زيارات</th><th className="num">طلبات</th><th className="num">نسبة التحويل</th><th className="num">قيمة الطلبات</th></tr></thead>
+      <tbody>{af.rows.map((r) => <tr key={r.key} data-af={r.key}><td>{AF_NAMES[r.key] ?? r.key}</td><td className="num">{fmt(r.views)}</td><td className="num">{fmt(r.orders)}</td><td className="num">{r.views ? p1(pct(r.orders, r.views)) : '—'}</td><td className="num">{compact(r.revenue)}{currency ? ` ${currency}` : ''}</td></tr>)}</tbody></table>
+  </section>;
 }
 
 function Delta({ v, pv, ratio }: { v: number; pv: number; ratio?: boolean }) {

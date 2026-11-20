@@ -88,6 +88,8 @@ addColumn('stats_daily', 'visitors', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('orders', 'visitor', 'TEXT');
 // The Purchase event id, chosen before the OMS push so the OMS is told it (contract §4). NULL on older orders: theirs is `<orderNumber>:Purchase`.
 addColumn('orders', 'event_id', 'TEXT');
+// «فتح الكيبورد عند الضغط على اطلب» as the visitor's page ran it: 1 on, 0 off. NULL on older orders and chat orders: unknown, never guessed.
+addColumn('orders', 'autofocus', 'INTEGER');
 // Visits and orders split by one coarse fact at a time: country, device, system, app, weekday-hour.
 db.exec(`CREATE TABLE IF NOT EXISTS stats_dim (page_id TEXT NOT NULL, day TEXT NOT NULL, dim TEXT NOT NULL, key TEXT NOT NULL, views INTEGER NOT NULL DEFAULT 0, ics INTEGER NOT NULL DEFAULT 0, orders INTEGER NOT NULL DEFAULT 0, revenue REAL NOT NULL DEFAULT 0, PRIMARY KEY(page_id, day, dim, key));`);
 
@@ -156,7 +158,8 @@ export function audit(workspaceId: string, actor: string, action: string, target
 
 export const today = (t = Date.now()) => new Date(t).toISOString().slice(0, 10);
 
-export type Dims = Partial<Record<'country' | 'device' | 'os' | 'app' | 'hw', string>>;
+/** af: the «فتح الكيبورد» setting the visit or order ran with ('on'/'off'); absent when unknown. */
+export type Dims = Partial<Record<'country' | 'device' | 'os' | 'app' | 'hw' | 'af', string>>;
 /** One visit, form start or order counted under each of its facts. */
 export function bumpDims(pageId: string, dims: Dims, field: 'views' | 'ics' | 'orders', revenue = 0, day = today()) {
   for (const [dim, raw] of Object.entries(dims)) {

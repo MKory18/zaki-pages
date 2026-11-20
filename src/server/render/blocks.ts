@@ -254,12 +254,15 @@ const form: R<'form'> = (s, c) => {
   const sel = defaultOffer(c);
   const best = bestValueId(offers);
   const r = c.product ? PHONE_RULES[c.product.country] : undefined;
-  let picker = '';
+  // #lp-form-anchor: where every order button lands — right above the quantity chooser, under «اختر الكمية».
+  let picker = '<div class="fa" id="lp-form-anchor"></div>';
   if (offers.length) {
     if (s.offerStyle === 'select') {
-      picker = field('offer', 'العرض المختار', `<select id="f-offer" name="offer">${offers.map((o) => `<option value="${e(o.id)}"${o.id === sel?.id ? ' selected' : ''}>${e(o.name)} — ${e(pieces(o))} — ${e(money(c, o.price))}</option>`).join('')}</select>`);
+      // A real dropdown, made to look pressable: the native arrow is hidden and the wrapper draws one chevron in the accent colour.
+      const label = (o: OmsOffer) => `${o.name}${o.freeQuantity ? ' 🎁' : ''} — ${money(c, o.price)}${o.id === best ? ' (الأوفر)' : ''}`;
+      picker = `<div class="fa" id="lp-form-anchor"><p class="fa-h">اختر الكمية</p></div>${field('offer', '👇 اضغط هنا للطلب', `<div class="osel"><select id="f-offer" name="offer">${offers.map((o) => `<option value="${e(o.id)}"${o.id === sel?.id ? ' selected' : ''}>${e(label(o))}</option>`).join('')}</select></div>`).replace('class="fld"', 'class="fld ofs"')}`;
     } else {
-      picker = `<fieldset class="opk"><legend>اختر الكمية</legend>${offers.map((o) => {
+      picker = `<fieldset class="opk" id="lp-form-anchor"><legend>اختر الكمية</legend>${offers.map((o) => {
         const w = strike(o);
         return `<label class="oc">${o.id === best ? '<span class="tag">الأوفر</span>' : ''}<input type="radio" name="offer" value="${e(o.id)}"${o.id === sel?.id ? ' checked' : ''}><span><b>${e(o.name)}</b><small>${e(pieces(o))}${o.deliveryIncluded ? ' · توصيل مجاني' : ''}</small></span><span class="pr">${e(money(c, o.price))}${w ? `<s>${e(money(c, w))}</s>` : ''}</span></label>`;
       }).join('')}</fieldset>`;
@@ -290,7 +293,7 @@ ${picker}<div class="row2">${name}${phone}</div>${alt}${where}${notes}
 <div class="sum" id="lp-sum"><div class="tot"><span>المجموع</span><span id="lp-total">${e(money(c, initial))}</span></div><div class="n" id="lp-del">${sel?.deliveryIncluded ? 'السعر شامل التوصيل' : 'تظهر أجرة التوصيل بعد اختيار المدينة'}</div></div>
 <div class="gerr" id="lp-gerr" role="alert" hidden></div>
 <button class="btn wide" id="lp-sub">${e(s.submitLabel)}</button><p class="hint">الدفع عند الاستلام. سيتواصل معك فريقنا لتأكيد الطلب.</p></form>`;
-  return `<section class="s fs" id="lp-form-anchor" data-sid="${e(s.id)}"${lookStyle(s.look)}><div class="w">${h2(c, s.title)}${s.subtitle ? `<p class="sub"${ed(c, 'subtitle')}>${rich(s.subtitle)}</p>` : ''}${inner}</div></section>`;
+  return `<section class="s fs" data-sid="${e(s.id)}"${lookStyle(s.look)}><div class="w">${h2(c, s.title)}${s.subtitle ? `<p class="sub"${ed(c, 'subtitle')}>${rich(s.subtitle)}</p>` : ''}${inner}</div></section>`;
 };
 
 const trust: R<'trust'> = (s, c) => {

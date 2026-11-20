@@ -180,6 +180,8 @@ const orderBody = z.object({
   units: z.unknown().optional(),
   // The conversation this visitor had with the assistant before ordering («عندك سؤال؟»): it goes on about this order.
   chat: z.object({ id: z.string().max(64), token: z.string().max(128) }).optional().catch(undefined),
+  // «فتح الكيبورد عند الضغط على اطلب» as this visitor's page ran it (1/0). Kept with the order in Pages only; anything else is unknown.
+  af: z.union([z.literal(0), z.literal(1)]).optional().catch(undefined),
 });
 const IDEM = /^[A-Za-z0-9-]{16,64}$/;
 /** Variant ids from the page: strings only, a sane number of them. Null when the shape is wrong. */
@@ -326,9 +328,9 @@ publicApp.post('/lp-api/order/:slug', async (c) => {
   if (result.kind === 'sent' || result.kind === 'queued') {
     const vd = visitorDims(ip, ua);
     // A second press with the same key answers with the same order; it is counted and announced once.
-    const first = run('UPDATE orders SET visitor=? WHERE idem=? AND visitor IS NULL', JSON.stringify(vd), `lp:${page.id}:${idem}`).changes > 0;
+    const first = run('UPDATE orders SET visitor=?, autofocus=? WHERE idem=? AND visitor IS NULL', JSON.stringify(vd), v.af ?? null, `lp:${page.id}:${idem}`).changes > 0;
     if (first) {
-      bumpDims(page.id, vd, 'orders', result.kind === 'sent' ? orderValue(result.receipt) : 0);
+      bumpDims(page.id, v.af === undefined ? vd : { ...vd, af: v.af ? 'on' : 'off' }, 'orders', result.kind === 'sent' ? orderValue(result.receipt) : 0);
       const offer = product.offers.find((o) => o.id === v.offerId);
       notifyOrder(page.workspace_id, {
         orderNumber: result.kind === 'sent' ? result.receipt.orderNumber : undefined, queued: result.kind === 'queued',
@@ -412,6 +414,8 @@ publicApp.post('/lp-api/e', async (c) => {
   const dims = visitorDims(ip, c.req.header('user-agent') ?? '');
   // The visitor's own clock: when people in that market browse, not when the server does.
   if (Number.isInteger(j.w) && Number.isInteger(j.h) && j.w >= 0 && j.w <= 6 && j.h >= 0 && j.h <= 23) dims.hw = `${j.w}-${j.h}`;
+  // The «فتح الكيبورد» setting the page ran with; an older island sends none, and the visit stays unknown.
+  if (j.f === 0 || j.f === 1) dims.af = j.f ? 'on' : 'off';
   if (j.t === 'view') {
     bumpStats(j.p, j.v, 'views'); bumpSource(j.p, typeof j.u === 'string' ? j.u : '', 'views'); bumpDims(j.p, dims, 'views');
     if (j.n === 1) bumpStats(j.p, j.v, 'visitors');

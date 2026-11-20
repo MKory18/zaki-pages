@@ -91,6 +91,8 @@ export function renderPage(i: RenderInput): string {
     ad: i.attrDays ?? 7,
     st: i.page.kind === 'store',
     ...(i.preChat && i.page.kind !== 'store' ? { pc: true } : {}),
+    // «فتح الكيبورد عند الضغط على اطلب»: 1/0 on a landing page (the visit and the order are counted under it); absent on a store page.
+    ...(i.page.kind !== 'store' ? { af: form?.autoFocus === true ? 1 : 0 } : {}),
   } : null;
   // Sizes and colours: the island redraws one picker per piece. Left out entirely for a product without them.
   const vr = variantsOf(p);
