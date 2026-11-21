@@ -1921,7 +1921,7 @@ test('OMS token: write-only, encrypted, owner-only; it wins over the environment
   const { DatabaseSync } = await import('node:sqlite');
   const db = new DatabaseSync(join(dir, 'zaki-pages.db'));
   db.exec('PRAGMA busy_timeout=5000');
-  const stored = db.prepare(`SELECT value FROM app_secrets WHERE name='oms_api_token'`).get() as { value: string };
+  const stored = db.prepare(`SELECT value FROM app_secrets WHERE name='oms_api_token:SY'`).get() as { value: string };
   const audits = JSON.stringify(db.prepare(`SELECT * FROM audit_log WHERE action='settings.oms_token'`).all());
   const errors = JSON.stringify(db.prepare(`SELECT last_error FROM orders WHERE last_error IS NOT NULL`).all());
   db.close();

@@ -5,7 +5,9 @@ import { drainCarts, retryCartsNow } from './carts.ts';
 import { drainChatRelay, pullStaffUpdates, retryChatRelayNow } from './chat-inbox.ts';
 import { config } from './config.ts';
 import { decrypt, domainToken, encrypt, sha256 } from './secrets.ts';
-import { oms, OmsDown, OmsRejected } from './oms.ts';
+import { invalidate, omsFor, OmsDown, OmsRejected } from './oms.ts';
+import { fingerprint, omsToken } from './oms-token.ts';
+import { orDefault } from './countries.ts';
 import { contentSchema, type PageContent } from '../shared/sections.ts';
 import { phoneForMatching } from '../shared/phone-rules.ts';
 import type { OmsOrderCreated, OmsOrderInput } from '../shared/oms-types.ts';
@@ -168,11 +170,13 @@ export async function placeOrder(p: PlaceInput): Promise<PlaceResult> {
   const eventId = `ev-${uid()}`;
   const ua = (JSON.parse(matchJson) as { ua?: string }).ua;
   const input: OmsOrderInput = { ...p.input, event_id: eventId, ...(ua ? { client_user_agent: ua } : {}), ...matchingFields(p, matchJson, eventId) };
-  run(`INSERT INTO orders(id,workspace_id,page_id,variant,idem,status,payload,country,match,attribution,dedupe,event_id,created_at)
-       VALUES(?,?,?,?,?,'sending',?,?,?,?,?,?,?)`, id, p.page.workspace_id, p.page.id, p.variant, p.idem,
-    encrypt(JSON.stringify(input)), p.country, matchJson, JSON.stringify(p.input.attribution ?? {}), p.dedupe ?? null, eventId, Date.now());
+  // The page's country picks the token; the key it first went with is remembered for its retries.
+  const cc = orDefault(p.page.country), key = fingerprint(omsToken(cc).token);
+  run(`INSERT INTO orders(id,workspace_id,page_id,variant,idem,status,payload,country,match,attribution,dedupe,event_id,oms_key,created_at)
+       VALUES(?,?,?,?,?,'sending',?,?,?,?,?,?,?,?)`, id, p.page.workspace_id, p.page.id, p.variant, p.idem,
+    encrypt(JSON.stringify(input)), p.country, matchJson, JSON.stringify(p.input.attribution ?? {}), p.dedupe ?? null, eventId, key || null, Date.now());
   try {
-    const r = await oms.createOrder(input, p.idem);
+    const r = await omsFor(cc, key).createOrder(input, p.idem);
     return { kind: 'sent', receipt: recordSent(id, p.page, p.variant, p.source, r) };
   } catch (e) {
     if (e instanceof OmsRejected) {
@@ -187,12 +191,17 @@ export async function placeOrder(p: PlaceInput): Promise<PlaceResult> {
 const OUTBOX_BACKOFF = [30, 60, 120, 300, 600, 1800, 3600, 3600, 3600, 7200, 14400];
 
 export async function drainOutbox(): Promise<number> {
-  const due = all(`SELECT o.*, p.slug FROM orders o JOIN pages p ON p.id=o.page_id WHERE o.status='queued' AND o.next_at<=? ORDER BY o.next_at LIMIT 25`, Date.now());
+  const due = all(`SELECT o.*, p.slug, p.country page_country FROM orders o JOIN pages p ON p.id=o.page_id WHERE o.status='queued' AND o.next_at<=? ORDER BY o.next_at LIMIT 25`, Date.now());
   let done = 0;
+  // An OMS that is down for one country's key is not hammered again this tick; another country's orders still go.
+  const down = new Set<string>();
   for (const o of due) {
+    const cc = orDefault(o.page_country);
+    if (down.has(cc)) continue;
     try {
       const input = JSON.parse(decrypt(o.payload)) as OmsOrderInput;
-      const r = await oms.createOrder(input, o.idem);
+      // The page's country, and the same key the order first went with while it is still held (the OMS's idempotency is per key).
+      const r = await omsFor(cc, o.oms_key).createOrder(input, o.idem);
       const page = get('SELECT * FROM pages WHERE id=?', o.page_id)!;
       recordSent(o.id, page, o.variant, input.attribution?.utm_source ?? '', r);
       done++;
@@ -201,7 +210,7 @@ export async function drainOutbox(): Promise<number> {
       const attempts = o.attempts + 1;
       if (attempts > OUTBOX_BACKOFF.length) { run(`UPDATE orders SET status='dead', attempts=?, last_error=? WHERE id=?`, attempts, String(e), o.id); continue; }
       run(`UPDATE orders SET attempts=?, next_at=?, last_error=? WHERE id=?`, attempts, Date.now() + Math.min(OUTBOX_BACKOFF[attempts - 1] * 1000, config.jobMs * 3 * 2 ** attempts), String(e), o.id);
-      if (e instanceof OmsDown) break; // no point hammering a dead OMS this tick
+      if (e instanceof OmsDown) down.add(cc); // no point hammering a dead OMS this tick
     }
   }
   return done;
@@ -313,7 +322,7 @@ const STATE_FIELD: Record<string, 'confirmed' | 'delivered' | 'cancelled' | 'ret
 
 export function handleOmsEvent(event: string, data: Record<string, any>): void {
   if (event === 'product.changed' || event === 'offers.changed') {
-    oms.invalidate(data.productId);
+    invalidate(data.productId);
     purgePage();
     return;
   }

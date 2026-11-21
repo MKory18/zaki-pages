@@ -505,3 +505,9 @@ html[data-mode=dark] .stage.t-good{background:#0b2e1d;color:#75e0a7}html[data-mo
 .px-how{display:grid;gap:8px;background:var(--bg2);border-radius:8px;padding:12px;margin-top:8px;font-size:calc(13px*var(--fs));line-height:1.7;list-style:none}.px-how-note{border-top:1px solid var(--line);padding-top:8px;color:var(--muted)}
 @media(max-width:720px){.px-tabs{grid-template-columns:1fr 1fr}.px-ctrls select{flex:1 1 100%}.px-conv{flex-direction:column}}
 .px-diag{margin-top:12px}.px-diag-list{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;margin:8px 0 0}.px-diag-list dt{color:var(--muted);font-size:calc(12.5px*var(--fs))}.px-diag-list dd{margin:0;word-break:break-word}
+/* the country switcher (topbar): one country at a time, like the OMS */
+.tb-country{flex:none}.tb-cc{display:flex;align-items:center;gap:6px;height:38px;padding:0 12px;border-radius:10px;border:1px solid var(--hd-line);background:var(--hd-btn);color:var(--hd-ink);cursor:pointer;font-weight:700;font-size:calc(13.5px*var(--fs));white-space:nowrap}.tb-cc:hover{background:var(--hd-btn-h)}
+.tb-cc-menu{inset-inline-end:auto;inset-inline-start:0;min-width:240px}.tb-cc-menu small{line-height:1.5}.tb-cc-menu button.on{outline:2px solid var(--brand)}.tb-cc-menu button svg:last-child{margin-inline-start:auto}
+.cc-code{font-size:calc(11px*var(--fs));font-weight:800;padding:1px 6px;border-radius:6px;background:var(--hover,rgba(0,0,0,.06));color:var(--ink2,inherit)}
+.cc-block{border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-block:10px;display:grid;gap:8px}.cc-title{display:flex;align-items:center;gap:6px;margin:0;font-size:calc(14.5px*var(--fs))}
+.cc-add{color:var(--brand)}

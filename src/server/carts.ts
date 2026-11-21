@@ -4,7 +4,8 @@
 import { all, run, type Row } from './db.ts';
 import { decrypt } from './secrets.ts';
 import { config } from './config.ts';
-import { oms, OmsDown, OmsRejected } from './oms.ts';
+import { omsFor, OmsDown, OmsRejected } from './oms.ts';
+import { rowCountry } from './countries.ts';
 import { omsAttribution, type OmsAttribution } from '../shared/attribution.ts';
 
 export const quietMs = () => Number(process.env.ZP_LEAD_QUIET_MS ?? 15 * 60_000);
@@ -37,6 +38,8 @@ export async function drainCarts(limit = 25): Promise<number> {
     WHERE l.status='new' AND l.recovered_at IS NULL AND l.updated_at<? AND (l.oms_synced_at IS NULL OR l.oms_synced_at<l.updated_at) AND l.oms_next_at<=?
     ORDER BY l.updated_at LIMIT ?`, now - quietMs(), now, limit);
   for (const l of due) {
+    // The cart's country (its page's): its token, and the country it is stamped with in the OMS.
+    const cc = rowCountry(l), oms = omsFor(cc);
     const product = l.product_id ? await oms.product(l.product_id).catch(() => null) : null;
     let name = '', phone = '';
     try { name = decrypt(l.name_enc); phone = decrypt(l.phone_enc); } catch { continue; }
@@ -48,7 +51,7 @@ export async function drainCarts(limit = 25): Promise<number> {
         ...(Object.keys(attribution).length ? { attribution } : {}),
         externalId: l.id, landingPageId: l.page_id, landingPageName: l.page_name, landingPageUrl: `${config.publicBase}/lp/${l.slug}`,
         productId: l.product_id ?? null, productName: product?.name ?? '', customerName: name, phone, city: l.city ?? '',
-        country: product?.country ?? '', firstSeenAt: new Date(l.created_at).toISOString(), lastSeenAt: new Date(l.updated_at).toISOString(),
+        country: product?.country || cc, firstSeenAt: new Date(l.created_at).toISOString(), lastSeenAt: new Date(l.updated_at).toISOString(),
       }, `cart:${l.id}:${l.updated_at}`);
       run('UPDATE leads SET oms_synced_at=?, oms_attempts=0, oms_next_at=0, oms_error=NULL WHERE id=?', l.updated_at, l.id);
       sent++;
@@ -60,7 +63,7 @@ export async function drainCarts(limit = 25): Promise<number> {
   // A cart the OMS already holds, whose order came after: tell the OMS it was recovered.
   for (const l of all(`SELECT * FROM leads WHERE recovered_at IS NOT NULL AND oms_synced_at IS NOT NULL AND oms_recovered_at IS NULL AND oms_next_at<=? LIMIT ?`, now, limit)) {
     try {
-      await oms.cartRecovered(l.id, l.recovered_order || null, `cart-recovered:${l.id}`);
+      await omsFor(rowCountry(l)).cartRecovered(l.id, l.recovered_order || null, `cart-recovered:${l.id}`);
       run('UPDATE leads SET oms_recovered_at=?, oms_attempts=0, oms_next_at=0, oms_error=NULL WHERE id=?', Date.now(), l.id);
       sent++;
     } catch (e) {

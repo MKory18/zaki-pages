@@ -1,8 +1,8 @@
 // The products screen: every product in the order system, and what the assistant should know about each.
 import type { Context, Next } from 'hono';
-import { adminApp } from './admin.ts';
+import { adminApp, here } from './admin.ts';
 import { all, audit, get, run } from './db.ts';
-import { oms, OmsDown, OmsRejected } from './oms.ts';
+import { omsFor, OmsDown, OmsRejected } from './oms.ts';
 import { infoFromSections, mergeInfo, productInfoSchema, INFO_KEYS, type ProductInfo } from '../shared/product-info.ts';
 
 const RANK: Record<string, number> = { viewer: 0, editor: 1, publisher: 2, owner: 3 };
@@ -23,9 +23,9 @@ function omsFail(c: Context, e: unknown) {
 
 adminApp.get('/product-info', async (c) => {
   let products;
-  try { products = await oms.listProducts(); } catch (e) { return omsFail(c, e); }
+  try { products = await omsFor(here(c)).listProducts(); } catch (e) { return omsFail(c, e); }
   const infos = new Map(all('SELECT product_id, info, updated_at FROM product_info WHERE workspace_id=?', ws(c)).map((r) => [r.product_id, r]));
-  const pages = new Map(all(`SELECT product_id, COUNT(*) n, SUM(status='published') live FROM pages WHERE workspace_id=? AND product_id IS NOT NULL GROUP BY product_id`, ws(c)).map((r) => [r.product_id, r]));
+  const pages = new Map(all(`SELECT product_id, COUNT(*) n, SUM(status='published') live FROM pages WHERE workspace_id=? AND country=? AND product_id IS NOT NULL GROUP BY product_id`, ws(c), here(c)).map((r) => [r.product_id, r]));
   return c.json({
     total: INFO_KEYS.length + 1,
     products: products.map((p) => {
@@ -44,7 +44,7 @@ adminApp.get('/product-info', async (c) => {
 adminApp.get('/product-info/:id', async (c) => {
   const id = c.req.param('id');
   let product;
-  try { product = await oms.product(id); } catch (e) { return omsFail(c, e); }
+  try { product = await omsFor(here(c)).product(id); } catch (e) { return omsFail(c, e); }
   if (!product) return c.json({ error: 'المنتج غير موجود بنظام الطلبات' }, 404);
   const pages = all('SELECT id, name, slug, status FROM pages WHERE workspace_id=? AND product_id=? ORDER BY updated_at DESC', ws(c), id);
   // The library pictures linked to this product, for the assistant to send: how many of each kind, and a few to show.
@@ -68,7 +68,7 @@ adminApp.put('/product-info/:id', atLeast('publisher'), async (c) => {
 /** A starting point from what is already written: the order system's description and this product's landing pages. */
 adminApp.get('/product-info/:id/suggest', async (c) => {
   const id = c.req.param('id');
-  const product = await oms.product(id).catch(() => null);
+  const product = await omsFor(here(c)).product(id).catch(() => null);
   const parts = all('SELECT live, draft FROM pages WHERE workspace_id=? AND product_id=? ORDER BY status=\'published\' DESC, updated_at DESC', ws(c), id).map((p) => {
     try { return infoFromSections(JSON.parse(p.live ?? p.draft).sections ?? []); } catch { return {}; }
   });
