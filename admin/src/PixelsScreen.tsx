@@ -4,7 +4,7 @@
 // kept; the moments; how to switch it on) and the OMS order-status hook they listen on.
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, ChevronDown, Copy, KeyRound, Pencil, PlugZap, PlusCircle, Radar, RefreshCw, Target, Trash2 } from 'lucide-react';
-import { api, fmt } from './api.ts';
+import { api, ApiError, fmt } from './api.ts';
 import { DailyTable, PixelWarnings, SendLog, TestEvent, type Health } from './PixelHealth.tsx';
 
 type Platform = 'META' | 'TIKTOK' | 'SNAPCHAT' | 'GOOGLE';
@@ -16,6 +16,29 @@ interface PixelRow {
 interface PageOpt { id: string; name: string; kind: string }
 interface Country { code: string; name: string }
 type Msg = { ok: boolean; text: string } | null;
+
+/** What Meta says the token is (`debug_token`) — never the token itself. */
+interface TokenDiagnostic { app: string | null; type: string | null; valid: boolean | null; scopes: string[]; expiresAt: number | null; business: string | null }
+
+/**
+ * 21/11: why a token was kept or refused, in plain words — the app it belongs to, its kind, its permissions and its
+ * expiry, as Meta reports them. «(#100) Missing Permission» alone told the owner nothing.
+ */
+function TokenDiagnosticBox({ d }: { d: TokenDiagnostic }) {
+  const kind = d.type === 'SYSTEM_USER' ? 'مستخدم نظام (SYSTEM_USER)' : d.type === 'USER' ? 'مستخدم عادي (USER) — ينتهي ويتعطّل مع كلمة السر' : d.type ?? '—';
+  const expiry = d.expiresAt === 0 ? 'لا ينتهي' : d.expiresAt ? new Date(d.expiresAt * 1000).toLocaleDateString('ar', { dateStyle: 'medium', numberingSystem: 'latn' } as Intl.DateTimeFormatOptions) : '—';
+  return <div className="px-box px-diag" role="note">
+    <p className="px-label"><Radar size={15} /> ماذا تقول ميتا عن هذا الرمز</p>
+    <dl className="px-diag-list">
+      <dt>التطبيق</dt><dd dir="auto">{d.app ?? '—'}</dd>
+      <dt>النوع</dt><dd>{kind}</dd>
+      {d.business && <><dt>البزنس</dt><dd dir="ltr" className="mono">{d.business}</dd></>}
+      <dt>صالح</dt><dd>{d.valid === null ? '—' : d.valid ? 'نعم' : 'لا'}</dd>
+      <dt>الصلاحيات</dt><dd dir="ltr" className="mono">{d.scopes.length ? d.scopes.join(', ') : '—'}</dd>
+      <dt>الانتهاء</dt><dd>{expiry}</dd>
+    </dl>
+  </div>;
+}
 
 const PLATFORMS: { key: Platform; label: string; placeholder: string; mark: string; bg: string; fg: string }[] = [
   { key: 'META', label: 'Meta', placeholder: '123456789012345', mark: 'f', bg: '#1877f2', fg: '#fff' },
@@ -171,7 +194,7 @@ function PixelDetails({ p, health, send }: { p: PixelRow; health?: Health; send:
       <button type="button" className="link-btn" onClick={() => void send(`/pixels/${p.id}`, 'PATCH', { capiOn: 'created' }, 'صار حدث الطلب يُرسل لحظة الطلب، من المتصفح والخادم بنفس الرقم.')}>أرسله لحظة الطلب</button>
       <span className="hint"> — للتأكيد والتسليم استعمل «التحويلات المخصّصة» تحت.</span></div>}
     {p.platform !== 'META' && canServer && <div className="field"><label>{p.platform === 'GOOGLE' ? 'API secret للخادم' : 'رمز الوصول للخادم'}</label>
-      <div className="row"><input dir="ltr" type="password" autoComplete="off" value={token} placeholder={p.capiHint ? `محفوظ ${p.capiHint}` : ''} onChange={(e) => setToken(e.target.value)} />
+      <div className="row"><input dir="ltr" type="password" name="zp-server-access-key" autoComplete="new-password" data-lpignore="true" data-1p-ignore="true" value={token} placeholder={p.capiHint ? `محفوظ ${p.capiHint}` : ''} onChange={(e) => setToken(e.target.value)} />
         <button type="button" className="btn ghost" disabled={!token} onClick={async () => { if (await send(`/pixels/${p.id}`, 'PATCH', { capiToken: token }, 'حُفظ الرمز.')) setToken(''); }}>حفظ</button></div>
       <p className="hint">يُخزَّن مشفّراً ولا يعود للمتصفح. الخادم يرسل حدث الطلب بنفس رقم حدث المتصفح.</p></div>}
     {p.platform === 'META' && p.capiHint && <TestEvent pixelId={p.id} savedCode={p.capiTestCode} onDone={() => {}} />}
@@ -216,10 +239,19 @@ function CustomConversionsCard({ pixels, reload }: { pixels: PixelRow[] | null; 
     catch (e) { setMsg({ ok: false, text: (e as Error).message || 'تعذر الحفظ' }); } finally { setBusy(''); }
   };
   const capi = (body: object) => api(`/pixels/${pixel!.id}/capi`, 'PUT', body);
+  // Shown after «اربط», kept or refused: Meta's own view of the token (app, kind, permissions, expiry).
+  const [diag, setDiag] = useState<TokenDiagnostic | null>(null);
   const saveToken = () => act('token', async () => {
-    const r = await capi({ token: token.trim(), ...(ds.trim() ? { datasetId: ds.trim() } : {}) });
-    setToken(''); setDataset(null);
-    return `تم الربط بـ «${r.metaName ?? pixel!.name}».`;
+    setDiag(null);
+    try {
+      const r = await capi({ token: token.trim(), ...(ds.trim() ? { datasetId: ds.trim() } : {}) });
+      setDiag(r.diagnostic ?? null);
+      setToken(''); setDataset(null);
+      return `ربط ✓ — وصل حدث التحقق «ZakiVerify» إلى ميتا (يظهر في Test Events بالرمز ZAKIVERIFY).`;
+    } catch (e) {
+      if (e instanceof ApiError && e.data?.diagnostic) setDiag(e.data.diagnostic as TokenDiagnostic);
+      throw e;
+    }
   });
   const pick = (m: Moment) => setForm((f) => ({ moment: m.value, name: f.name || m.label, eventName: f.eventName && !moments.some((x) => x.suggested === f.eventName) ? f.eventName : m.suggested }));
   const ready = !!form.moment && form.name.trim().length >= 2 && form.eventName.trim().length >= 3;
@@ -235,21 +267,24 @@ function CustomConversionsCard({ pixels, reload }: { pixels: PixelRow[] | null; 
           <p className="as-ok"><CheckCircle2 size={15} /> واجهة التحويلات مربوطة <span dir="ltr" className="mono muted">{pixel!.capiHint}</span>
             <button type="button" className="icon-btn" aria-label="فصل" title="فصل" onClick={() => { if (confirm(`فصل واجهة التحويلات عن «${pixel!.name}»؟ التحويلات المعرَّفة والـ Dataset يبقون كما هم، لكن الإرسال يتوقف حتى تضيف رمزاً جديداً.`)) void act('rm', async () => { await capi({ remove: true }); return 'فُصلت واجهة التحويلات.'; }); }}><Trash2 size={15} /></button></p>
           <div className="field"><label>رمز الاختبار (اختياري)</label>
-            <div className="row"><input dir="ltr" value={tc} placeholder="TEST12345" onChange={(e) => setTestCode(e.target.value)} />
+            <div className="row"><input dir="ltr" name="zp-capi-test-code" autoComplete="off" data-lpignore="true" data-1p-ignore="true" value={tc} placeholder="TEST12345" onChange={(e) => setTestCode(e.target.value)} />
               <button type="button" className="btn small ghost" disabled={busy === 'test'} onClick={() => void act('test', async () => { await capi({ testCode: tc.trim() }); setTestCode(null); return tc.trim() ? 'وضع الاختبار مفعّل — الأحداث تظهر في Test Events ولا تُحتسب تحويلات. امسح الرمز حين تنتهي.' : 'أُوقف وضع الاختبار. الأحداث تُحتسب الآن.'; })}>حفظ</button></div>
             <p className="hint">من Events Manager ← Test Events. حين يكون موجوداً تظهر الأحداث في لوحة الاختبار و<b>لا تُحتسب تحويلات</b> — فامسحه حين تنتهي.</p></div>
           <div className="field"><label>Dataset ID (اختياري)</label>
-            <div className="row"><input dir="ltr" inputMode="numeric" value={ds} placeholder={pixel!.pixelId} onChange={(e) => setDataset(e.target.value.replace(/\D/g, ''))} />
+            <div className="row"><input dir="ltr" inputMode="numeric" name="zp-capi-dataset-no" autoComplete="off" data-lpignore="true" data-1p-ignore="true" value={ds} placeholder={pixel!.pixelId} onChange={(e) => setDataset(e.target.value.replace(/\D/g, ''))} />
               <button type="button" className="btn small ghost" disabled={busy === 'ds' || ds === (pixel!.capiDataset ?? '')} onClick={() => void act('ds', async () => { await capi({ datasetId: ds.trim() }); setDataset(null); return ds.trim() ? `الأحداث تذهب الآن إلى الـ Dataset ${ds.trim()}.` : 'الأحداث تذهب إلى البكسل نفسه.'; })}>حفظ</button></div>
             <p className="hint">فارغ = الأحداث تذهب إلى البكسل نفسه. عبّئه فقط إن أنشأت في Events Manager مجموعة بيانات منفصلة لأحداث الخادم.</p></div>
         </> : <>
           <label className="px-label"><KeyRound size={15} /> رمز واجهة التحويلات</label>
-          <input dir="ltr" type="password" autoComplete="off" spellCheck={false} value={token} placeholder="EAAG..." onChange={(e) => setToken(e.target.value)} />
-          <p className="hint">يُشفَّر قبل الحفظ ولا يُعرَض بعدها أبداً، ولا يُكتب في سجل التدقيق. نتحقق منه مع ميتا قبل حفظه — الخلل هنا لا يظهر إلا بعد أيام داخل عامل لا يراقبه أحد.</p>
+          {/* Names and autocomplete that no browser or password manager fills: a saved password or phone landing here
+              looked like a refused token, or sent events to a «Dataset» that was somebody's number (21/11). */}
+          <input dir="ltr" type="password" name="zp-capi-access-key" autoComplete="new-password" data-lpignore="true" data-1p-ignore="true" spellCheck={false} value={token} placeholder="EAAG..." onChange={(e) => setToken(e.target.value)} />
+          <p className="hint">يُشفَّر قبل الحفظ ولا يُعرَض بعدها أبداً، ولا يُكتب في سجل التدقيق. نتحقق منه بإرسال حدث تجريبي واحد «ZakiVerify» لا يظهر إلا في Test Events — الخلل هنا لا يظهر إلا بعد أيام داخل عامل لا يراقبه أحد.</p>
           <label className="px-label">Dataset ID (اختياري)</label>
-          <input dir="ltr" inputMode="numeric" value={ds} placeholder={`فارغ = ${pixel?.pixelId ?? 'رقم البكسل'}`} onChange={(e) => setDataset(e.target.value.replace(/\D/g, ''))} />
+          <input dir="ltr" inputMode="numeric" name="zp-capi-dataset-no" autoComplete="off" data-lpignore="true" data-1p-ignore="true" value={ds} placeholder={`فارغ = ${pixel?.pixelId ?? 'رقم البكسل'}`} onChange={(e) => setDataset(e.target.value.replace(/\D/g, ''))} />
           <button type="button" className="btn primary mt" disabled={busy === 'token' || token.trim().length < 20} onClick={() => void saveToken()}><PlugZap size={15} /> {busy === 'token' ? 'نتحقق مع ميتا…' : 'اربط'}</button>
         </>}
+        {diag && <TokenDiagnosticBox d={diag} />}
       </div>
 
       {mine.length > 0 && <div className="px-convs">{mine.map((c) => <div key={c.id} className="px-conv">

@@ -480,7 +480,7 @@ adminApp.patch('/pixels/:id', need('editor'), async (c) => {
   // A Meta token is checked with Meta first: a refused one is not kept, and nothing else in this request is saved.
   if (typeof b.capiToken === 'string' && b.capiToken.trim() && p.platform === 'META') {
     const v = await verifyMetaToken(p.capi_dataset || p.pixel_id, b.capiToken.trim());
-    if (!v.ok) return c.json({ error: v.error }, 400);
+    if (!v.ok) return c.json({ error: v.error, diagnostic: v.diagnostic }, 400);
   }
   if (b.enabled !== undefined) run('UPDATE pixels SET enabled=? WHERE id=?', b.enabled ? 1 : 0, p.id);
   if (b.name !== undefined) run('UPDATE pixels SET name=? WHERE id=?', String(b.name).slice(0, 60), p.id);
