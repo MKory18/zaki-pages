@@ -5,7 +5,6 @@ import { PagesView, type PageRow } from './PagesView.tsx';
 import { TelegramCard } from './Telegram.tsx';
 import { AiKeyCard } from './AiKey.tsx';
 import { OmsTokenCard } from './OmsToken.tsx';
-import { DailyTable, PixelWarnings, SendLog, TestEvent, type Health } from './PixelHealth.tsx';
 import { Field, ImageInput, Toggle } from './Fields.tsx';
 import { STRUCTURES } from '../../src/shared/structures.ts';
 import { DESIGNS } from '../../src/shared/designs.ts';
@@ -76,54 +75,8 @@ function Wizard({ onClose, productId: preset = '' }: { onClose: () => void; prod
   </div></div>;
 }
 
-const PLATFORM: Record<string, string> = { META: 'ميتا', TIKTOK: 'تيك توك', SNAPCHAT: 'سناب شات', GOOGLE: 'جوجل' };
-
-export function Pixels() {
-  const [list, setList] = useState<any[] | null>(null);
-  const [pages, setPages] = useState<any[]>([]);
-  const [form, setForm] = useState({ platform: 'META', pixelId: '', name: '' });
-  const [err, setErr] = useState('');
-  const [health, setHealth] = useState<Record<string, Health>>({});
-  const loadHealth = () => api('/pixels/health').then((r) => setHealth(Object.fromEntries(r.pixels.map((h: Health) => [h.id, h])))).catch(() => {});
-  const load = () => { loadHealth(); return api('/pixels').then((r) => setList(r.pixels)); };
-  useEffect(() => { load(); api('/pages').then((r) => setPages(r.pages)); }, []);
-  const patch = async (id: string, body: object) => { setErr(''); try { await api(`/pixels/${id}`, 'PATCH', body); load(); } catch (e) { setErr((e as Error).message); } };
-  return <div className="screen narrow">
-    <header className="screen-h"><div><h1>البكسل والتحويلات</h1><p>بكسل المتصفح والتحويلات من الخادم للمنصات الأربع، بمعرّف واحد لكل طلب حتى ما ينعد مرتين.</p></div></header>
-    <section className="card"><h3>إضافة بكسل</h3><div className="row wrap">
-      <select value={form.platform} aria-label="المنصة" onChange={(e) => setForm({ ...form, platform: e.target.value })}>{Object.entries(PLATFORM).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
-      <input dir="ltr" placeholder="معرّف البكسل" value={form.pixelId} onChange={(e) => setForm({ ...form, pixelId: e.target.value })} />
-      <input placeholder="اسم للتمييز" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-      <button type="button" className="btn primary" disabled={!form.pixelId} onClick={async () => { setErr(''); try { await api('/pixels', 'POST', form); setForm({ ...form, pixelId: '', name: '' }); load(); } catch (e) { setErr((e as Error).message); } }}>إضافة</button>
-    </div>{err && <p className="err-text">{err}</p>}</section>
-    {list?.map((p) => <section className="card" key={p.id}>
-      <div className="card-h"><div><b>{p.name || PLATFORM[p.platform]}</b> <span className="pill">{PLATFORM[p.platform]}</span><small dir="ltr" className="mono">{p.pixelId}</small></div>
-        <div className="row"><Toggle on={p.enabled} onChange={(v) => patch(p.id, { enabled: v })} label="مفعّل" /><button type="button" className="icon-btn" aria-label="حذف البكسل" onClick={async () => { if (confirm('حذف البكسل؟')) { await api(`/pixels/${p.id}`, 'DELETE'); load(); } }}><Trash2 size={15} /></button></div></div>
-      {health[p.id] && <PixelWarnings warnings={health[p.id].warnings} />}
-      <div className="grid2">
-        <Field label="يبلّغ عن الطلب كـ"><select value={p.orderEvent} onChange={(e) => patch(p.id, { orderEvent: e.target.value })}><option value="Purchase">شراء</option><option value="Lead">عميل محتمل</option></select></Field>
-        <Field label="الصفحات"><select value={p.pageIds?.[0] ?? ''} onChange={(e) => patch(p.id, { pageIds: e.target.value ? [e.target.value] : null })}><option value="">كل الصفحات</option>{pages.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
-        <div className="field"><Toggle on={p.sendViewContent} onChange={(v) => patch(p.id, { sendViewContent: v })} label="مشاهدة المنتج" /></div>
-        <div className="field"><Toggle on={p.sendAddToCart} onChange={(v) => patch(p.id, { sendAddToCart: v })} label="إضافة للسلة" /></div>
-        <div className="field"><Toggle on={p.sendInitiateCheckout} onChange={(v) => patch(p.id, { sendInitiateCheckout: v })} label="بدء الطلب" /></div>
-      </div>
-      {(p.platform !== 'GOOGLE' || p.pixelId.startsWith('G-')) && <CapiBox p={p} patch={patch} />}
-      {p.platform === 'META' && p.capiHint && <TestEvent pixelId={p.id} savedCode={p.capiTestCode} onDone={loadHealth} />}
-      {health[p.id] && (p.capiHint || health[p.id].lastSends.length > 0) && <details className="sub"><summary><b>المتصفح مقابل الخادم، آخر 14 يوم</b></summary><DailyTable days={health[p.id].daily} /></details>}
-      {health[p.id] && (p.capiHint || health[p.id].lastSends.length > 0) && <details className="sub"><summary><b>سجل الإرسال من الخادم</b></summary><SendLog sends={health[p.id].lastSends} /></details>}
-    </section>)}
-  </div>;
-}
-
-function CapiBox({ p, patch }: { p: any; patch: (id: string, b: object) => void }) {
-  const [token, setToken] = useState('');
-  return <div className="sub"><h4>التحويلات من الخادم</h4>
-    <div className="grid2">
-      <Field label={p.platform === 'GOOGLE' ? 'API secret' : 'رمز الوصول'} hint={p.capiHint ? `محفوظ ${p.capiHint}` : 'الرمز يُخزَّن مشفّرًا ولا يعود للمتصفح'}><div className="row"><input dir="ltr" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} /><button type="button" className="btn ghost" disabled={!token} onClick={() => { patch(p.id, { capiToken: token }); setToken(''); }}>حفظ</button></div></Field>
-      <Field label="متى يُرسل" hint="عند التأكيد أو التسليم، المتصفح لا يرسل الشراء ويرسله الخادم وحده"><select value={p.capiOn} onChange={(e) => patch(p.id, { capiOn: e.target.value })}><option value="created">عند إنشاء الطلب</option><option value="confirmed">عند تأكيد الطلب</option><option value="delivered">عند التسليم</option></select></Field>
-      {(p.platform === 'META' || p.platform === 'TIKTOK') && <Field label="رمز الاختبار (اختياري)"><input dir="ltr" defaultValue={p.capiTestCode} onBlur={(e) => e.target.value !== p.capiTestCode && patch(p.id, { capiTestCode: e.target.value })} placeholder="TEST12345" /></Field>}
-    </div></div>;
-}
+// «البكسل»: rebuilt like the OMS «بكسل الإعلانات» screen (PixelsScreen.tsx).
+export { PixelsScreen as Pixels } from './PixelsScreen.tsx';
 
 export function Domains() {
   const [list, setList] = useState<any[] | null>(null);
