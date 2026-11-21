@@ -260,7 +260,7 @@ const form: R<'form'> = (s, c) => {
     if (s.offerStyle === 'select') {
       // A real dropdown, made to look pressable: the native arrow is hidden and the wrapper draws one chevron in the accent colour.
       const label = (o: OmsOffer) => `${o.name}${o.freeQuantity ? ' 🎁' : ''} — ${money(c, o.price)}${o.id === best ? ' (الأوفر)' : ''}`;
-      picker = `<div class="fa" id="lp-form-anchor"><p class="fa-h">اختر الكمية</p></div>${field('offer', '👇 اضغط هنا للطلب', `<div class="osel"><select id="f-offer" name="offer">${offers.map((o) => `<option value="${e(o.id)}"${o.id === sel?.id ? ' selected' : ''}>${e(label(o))}</option>`).join('')}</select></div>`).replace('class="fld"', 'class="fld ofs"')}`;
+      picker = `<div class="fa" id="lp-form-anchor"><p class="fa-h">اختر الكمية</p></div>${field('offer', '👇 اضغط هنا لاختيار العرض', `<div class="osel"><select id="f-offer" name="offer">${offers.map((o) => `<option value="${e(o.id)}"${o.id === sel?.id ? ' selected' : ''}>${e(label(o))}</option>`).join('')}</select></div>`).replace('class="fld"', 'class="fld ofs"')}`;
     } else {
       picker = `<fieldset class="opk" id="lp-form-anchor"><legend>اختر الكمية</legend>${offers.map((o) => {
         const w = strike(o);

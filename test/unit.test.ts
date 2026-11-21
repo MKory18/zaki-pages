@@ -743,7 +743,9 @@ test('form: the dropdown looks pressable, one chevron at the start side, the anc
   const sel = { ...c, sections: c.sections.map((s) => (s.type === 'form' ? { ...s, offerStyle: 'select' as const } : s)) };
   const html = renderPage(input(sel));
   assert.equal(html.match(/id="lp-form-anchor"/g)?.length, 1);
-  assert.match(html, /<div class="fa" id="lp-form-anchor"><p class="fa-h">اختر الكمية<\/p><\/div><div class="fld ofs" data-f="offer"><label for="f-offer">👇 اضغط هنا للطلب<\/label><div class="osel"><select id="f-offer" name="offer">/);
+  assert.match(html, /<div class="fa" id="lp-form-anchor"><p class="fa-h">اختر الكمية<\/p><\/div><div class="fld ofs" data-f="offer"><label for="f-offer">👇 اضغط هنا لاختيار العرض<\/label><div class="osel"><select id="f-offer" name="offer">/);
+  // 21/11 (T-2026-1120-05): the label says what the press does — choose the offer — not «اضغط هنا للطلب».
+  assert.ok(!html.includes('اضغط هنا للطلب'), 'the old label is gone');
   // Offer, price, the gift and the best value, from the OMS offer as it is.
   assert.match(html, /<option value="a">عبوة — 15[^<]*<\/option>/);
   assert.match(html, /<option value="b" selected>عبوتان 🎁 — 22[^<]*\(الأوفر\)<\/option>/);
