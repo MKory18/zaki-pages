@@ -5,6 +5,7 @@ import { PagesView, type PageRow } from './PagesView.tsx';
 import { TelegramCard } from './Telegram.tsx';
 import { AiKeyCard } from './AiKey.tsx';
 import { OmsTokenCard } from './OmsToken.tsx';
+import { DailyTable, PixelWarnings, SendLog, TestEvent, type Health } from './PixelHealth.tsx';
 import { Field, ImageInput, Toggle } from './Fields.tsx';
 import { STRUCTURES } from '../../src/shared/structures.ts';
 import { DESIGNS } from '../../src/shared/designs.ts';
@@ -82,7 +83,9 @@ export function Pixels() {
   const [pages, setPages] = useState<any[]>([]);
   const [form, setForm] = useState({ platform: 'META', pixelId: '', name: '' });
   const [err, setErr] = useState('');
-  const load = () => api('/pixels').then((r) => setList(r.pixels));
+  const [health, setHealth] = useState<Record<string, Health>>({});
+  const loadHealth = () => api('/pixels/health').then((r) => setHealth(Object.fromEntries(r.pixels.map((h: Health) => [h.id, h])))).catch(() => {});
+  const load = () => { loadHealth(); return api('/pixels').then((r) => setList(r.pixels)); };
   useEffect(() => { load(); api('/pages').then((r) => setPages(r.pages)); }, []);
   const patch = async (id: string, body: object) => { setErr(''); try { await api(`/pixels/${id}`, 'PATCH', body); load(); } catch (e) { setErr((e as Error).message); } };
   return <div className="screen narrow">
@@ -96,6 +99,7 @@ export function Pixels() {
     {list?.map((p) => <section className="card" key={p.id}>
       <div className="card-h"><div><b>{p.name || PLATFORM[p.platform]}</b> <span className="pill">{PLATFORM[p.platform]}</span><small dir="ltr" className="mono">{p.pixelId}</small></div>
         <div className="row"><Toggle on={p.enabled} onChange={(v) => patch(p.id, { enabled: v })} label="مفعّل" /><button type="button" className="icon-btn" aria-label="حذف البكسل" onClick={async () => { if (confirm('حذف البكسل؟')) { await api(`/pixels/${p.id}`, 'DELETE'); load(); } }}><Trash2 size={15} /></button></div></div>
+      {health[p.id] && <PixelWarnings warnings={health[p.id].warnings} />}
       <div className="grid2">
         <Field label="يبلّغ عن الطلب كـ"><select value={p.orderEvent} onChange={(e) => patch(p.id, { orderEvent: e.target.value })}><option value="Purchase">شراء</option><option value="Lead">عميل محتمل</option></select></Field>
         <Field label="الصفحات"><select value={p.pageIds?.[0] ?? ''} onChange={(e) => patch(p.id, { pageIds: e.target.value ? [e.target.value] : null })}><option value="">كل الصفحات</option>{pages.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
@@ -104,6 +108,9 @@ export function Pixels() {
         <div className="field"><Toggle on={p.sendInitiateCheckout} onChange={(v) => patch(p.id, { sendInitiateCheckout: v })} label="بدء الطلب" /></div>
       </div>
       {(p.platform !== 'GOOGLE' || p.pixelId.startsWith('G-')) && <CapiBox p={p} patch={patch} />}
+      {p.platform === 'META' && p.capiHint && <TestEvent pixelId={p.id} savedCode={p.capiTestCode} onDone={loadHealth} />}
+      {health[p.id] && (p.capiHint || health[p.id].lastSends.length > 0) && <details className="sub"><summary><b>المتصفح مقابل الخادم، آخر 14 يوم</b></summary><DailyTable days={health[p.id].daily} /></details>}
+      {health[p.id] && (p.capiHint || health[p.id].lastSends.length > 0) && <details className="sub"><summary><b>سجل الإرسال من الخادم</b></summary><SendLog sends={health[p.id].lastSends} /></details>}
     </section>)}
   </div>;
 }

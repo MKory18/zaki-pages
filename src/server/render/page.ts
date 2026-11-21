@@ -80,7 +80,7 @@ export function renderPage(i: RenderInput): string {
     id: i.page.id, slug: i.page.slug, v: i.variant,
     p: p ? { id: p.id, name: p.name, base: p.basePrice } : null,
     cur: p?.currency ?? 'USD', lab: CURRENCY_AR[p?.currency ?? ''] ?? p?.currency ?? '', min: p?.minorUnit ?? 2,
-    o: (p?.offers ?? []).map((x) => ({ id: x.id, n: x.name, pr: x.price, d: x.deliveryIncluded })),
+    o: (p?.offers ?? []).map((x) => ({ id: x.id, n: x.name, pr: x.price, d: x.deliveryIncluded, q: x.quantity + (x.freeQuantity ?? 0) })),
     ph: rule ? { d: rule.dial, r: rule.national, f: !!rule.acceptsForeign, e: phoneError(p!.country) } : { e: phoneError('') },
     px: i.pixels,
     wa: { on: !!form?.whatsappAfter, l: form?.whatsappLabel ?? '', m: stripEmoji(form?.whatsappMessage ?? ''), n: i.brand.whatsapp },

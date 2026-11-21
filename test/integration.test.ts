@@ -47,6 +47,9 @@ function claudeSse(r: Reply): string {
 const procs: ChildProcess[] = [];
 let graph: Server;
 const graphCalls: { url: string; body: any }[] = [];
+/** Answers the fake Graph gives instead of its default, first match wins; a `once` answer is used up. */
+const graphReplies: { match: (url: string, body: any) => boolean; status: number; body: object; once?: boolean }[] = [];
+let traceN = 0;
 let cookie = '';
 let fakeIp = 0;
 const ipHdr = () => ({ 'x-forwarded-for': `10.1.${Math.floor(++fakeIp / 250)}.${fakeIp % 250}` });
@@ -98,7 +101,10 @@ before(async () => {
       res.end(JSON.stringify({ ok: true, result }));
       return;
     }
-    res.end('{"events_received":1}');
+    const body = JSON.parse(b || '{}');
+    const i = graphReplies.findIndex((r) => r.match(req.url!, body));
+    if (i >= 0) { const r = graphReplies[i]; if (r.once) graphReplies.splice(i, 1); res.writeHead(r.status, { 'content-type': 'application/json' }); res.end(JSON.stringify(r.body)); return; }
+    res.end(JSON.stringify({ events_received: 1, messages: [], fbtrace_id: `FT${++traceN}` }));
   }); }).listen(GRAPH);
   await waitFor(async () => (await fetch(`${BASE}/health`)).ok, 15000);
   const r = await fetch(`${BASE}/admin-api/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'o@x.co', password: 'password-1234' }) });
@@ -1967,4 +1973,172 @@ test('OMS token: with no key in the environment the app still starts, and runs o
     assert.equal(r.status, 200);
     assert.ok((await j(r)).products.length > 0, 'OMS_API_BASE reached, with the saved token');
   } finally { p.kill(); }
+});
+
+// ── CAPI check: delivery log, warnings, test event, daily counts; funnel custom events ──
+let capiPage = { id: '', slug: '' }, capiPx = '', firstEventId = '';
+const META_PX = '987654321098765';
+const pxLog = async (id = capiPx) => (await j(await admin(`/pixels/${id}/log?limit=200`))).sends as any[];
+const pxDaily = async (id = capiPx) => (await j(await admin(`/pixels/${id}/daily?days=2`))).days.at(-1) as any;
+const metaPurchases = (eventId: string) => graphCalls.filter((c) => c.url.startsWith(`/${META_PX}/`) && c.body.data?.[0]?.event_id === eventId);
+
+test('CAPI log: every Purchase send is logged with Meta\'s answer; a failed send is retried and Meta counts one', async () => {
+  const pg = await j(await admin('/pages', { method: 'POST', body: JSON.stringify({ name: 'فحص البكسل', productId: 'prod-honey', structure: 'offer-first', design: 'cod-clean' }) }));
+  await admin(`/pages/${pg.id}/publish`, { method: 'POST' });
+  capiPage = { id: pg.id, slug: pg.slug };
+  const px = await j(await admin('/pixels', { method: 'POST', body: JSON.stringify({ platform: 'META', pixelId: META_PX, name: 'عالمي' }) }));
+  capiPx = px.id;
+  await admin(`/pixels/${px.id}`, { method: 'PATCH', body: JSON.stringify({ capiToken: 'EAAG-capi-check-token-1234567890', pageIds: [pg.id] }) });
+  // Meta is briefly unavailable for the first try of this pixel's next Purchase.
+  graphReplies.push({ once: true, status: 500, body: { error: { message: 'Service temporarily unavailable', type: 'OAuthException', code: 2, fbtrace_id: 'TRX-500' } }, match: (u, b) => u.startsWith(`/${META_PX}/`) && b.data?.[0]?.event_name === 'Purchase' });
+  const o = await j(await post(pg.slug, form()));
+  assert.match(o.eventId, /^ev-/);
+  firstEventId = o.eventId;
+  await waitFor(async () => (await pxLog()).some((s) => s.eventId === o.eventId && s.ok), 12000);
+  const rows = (await pxLog()).filter((s) => s.eventId === o.eventId);
+  assert.equal(rows.length, 2);
+  const [okRow, failRow] = rows; // newest first
+  assert.deepEqual([okRow.ok, okRow.eventsReceived, okRow.orderNumber, okRow.eventName], [true, 1, o.orderNumber, 'Purchase']);
+  assert.match(okRow.fbtraceId, /^FT\d+$/);
+  assert.deepEqual([failRow.ok, failRow.httpStatus, failRow.errorCode, failRow.fbtraceId], [false, 500, 2, 'TRX-500']);
+  assert.ok(!JSON.stringify(rows).includes('EAAG-capi-check-token'));
+  // The browser fires the same event id (the order answer) and the server used it: Meta merges them into one.
+  const calls = metaPurchases(o.eventId);
+  assert.equal(calls.length, 2);
+  for (const c of calls) {
+    const d = c.body.data[0];
+    assert.equal(d.event_id, o.eventId); assert.equal(d.action_source, 'website'); assert.equal(d.custom_data.currency, 'JOD');
+    assert.equal(d.custom_data.value, o.total); assert.deepEqual(d.custom_data.content_ids, ['prod-honey']);
+    assert.equal(d.user_data.fbc.split('.').at(-1), 'abc'); // from the ad click's fbclid
+    assert.ok(d.user_data.client_user_agent);
+    assert.match(d.event_source_url, new RegExp(`/lp/${pg.slug}$`));
+  }
+  // No warning once the retry got through; the day counts one order, one accepted, none missing.
+  assert.deepEqual((await j(await admin('/pixels/health'))).pixels.find((p: any) => p.id === capiPx).warnings, []);
+  const today = await pxDaily();
+  assert.deepEqual([today.orders, today.serverAccepted, today.serverFailed], [1, 1, 0]);
+});
+
+test('CAPI: an order that waited out an OMS outage is sent to Meta once, with the id the OMS was told', async () => {
+  await fetch(`${MOCK}/__mock/down`, { method: 'POST', body: JSON.stringify({ down: true }) });
+  try {
+    const r = await post(capiPage.slug, form());
+    assert.equal(r.status, 202);
+  } finally { await fetch(`${MOCK}/__mock/down`, { method: 'POST', body: JSON.stringify({ down: false }) }); }
+  let mo: any;
+  await waitFor(async () => { mo = (await mockOrders()).find((x) => x.payload.landingPageId === capiPage.id && x.payload.event_id !== firstEventId); return !!mo; }, 12000);
+  const eventId = mo.payload.event_id;
+  await waitFor(async () => (await pxLog()).some((s) => s.eventId === eventId && s.ok), 12000);
+  await new Promise((r) => setTimeout(r, 1500)); // several more job ticks: the outbox and the conversions both drain again
+  assert.equal(metaPurchases(eventId).length, 1);
+  assert.equal((await pxLog()).filter((s) => s.eventId === eventId && s.ok).length, 1);
+  assert.equal((await pxDaily()).serverAccepted, 2);
+});
+
+test('browser Purchase beacon: counted once per pixel per order, blocked apart, unknown ids ignored', async () => {
+  const o = await j(await post(capiPage.slug, form()));
+  const send = (body: object) => fetch(`${BASE}/lp-api/e`, { method: 'POST', headers: { 'user-agent': 'Mozilla/5.0 (iPhone) Mobile', ...ipHdr() }, body: JSON.stringify({ p: capiPage.id, v: 'a', t: 'px', ...body }) });
+  const before = await pxDaily();
+  await send({ e: o.eventId, x: [META_PX], k: [] });
+  await send({ e: o.eventId, x: [META_PX], k: [] }); // a repeat
+  await send({ e: 'ev-00000000-0000-0000-0000-000000000000', x: [META_PX], k: [] }); // no such order
+  const o2 = await j(await post(capiPage.slug, form()));
+  await send({ e: o2.eventId, x: [], k: [META_PX] }); // Meta's library never loaded on that phone
+  const after = await pxDaily();
+  assert.equal(after.browser, before.browser + 1);
+  assert.equal(after.browserBlocked, before.browserBlocked + 1);
+  assert.equal(after.orders, before.orders + 1); // o2 (o was placed before the first count)
+  const page = await (await fetch(`${BASE}/lp/${capiPage.slug}`)).text();
+  const island = await (await fetch(BASE + /<script src="([^"]+)" defer><\/script>/.exec(page)![1])).text();
+  assert.ok(island.includes('trackSingleCustom') && island.includes('/lp-api/fx/'));
+});
+
+test('test event: one marked Purchase with Meta\'s answer shown; a refused token warns on «البكسل» and the home', async () => {
+  const noCode = await admin(`/pixels/${capiPx}/test-event`, { method: 'POST', body: '{}' });
+  assert.equal(noCode.status, 400);
+  const r = await j(await admin(`/pixels/${capiPx}/test-event`, { method: 'POST', body: JSON.stringify({ code: 'TEST98765' }) }));
+  assert.equal(r.ok, true); assert.equal(r.eventsReceived, 1); assert.match(r.fbtraceId, /^FT/);
+  const call = graphCalls.find((c) => c.body.data?.[0]?.event_id === r.eventId)!;
+  assert.equal(call.body.test_event_code, 'TEST98765');
+  const d = call.body.data[0];
+  assert.deepEqual([d.event_name, d.custom_data.value, d.custom_data.order_id], ['Purchase', 1, 'TEST']);
+  assert.deepEqual(Object.keys(d.user_data).sort(), ['client_user_agent', 'external_id', 'fbp']);
+  assert.ok((await pxLog()).find((s) => s.eventId === r.eventId)?.test);
+  // A test send is never counted as an order's send.
+  assert.equal((await pxDaily()).serverAccepted, (await pxLog()).filter((s) => s.ok && !s.test && s.orderNumber).length);
+
+  // A second pixel whose token Meta refuses, and a third with none.
+  const bad = await j(await admin('/pixels', { method: 'POST', body: JSON.stringify({ platform: 'META', pixelId: '987654321098766', name: 'منتهي' }) }));
+  await admin(`/pixels/${bad.id}`, { method: 'PATCH', body: JSON.stringify({ capiToken: 'EAAG-expired-token-0987654321', pageIds: [capiPage.id] }) });
+  graphReplies.push({ status: 400, body: { error: { message: 'Error validating access token: Session has expired. EAAG-expired-token-0987654321', type: 'OAuthException', code: 190, error_subcode: 463, fbtrace_id: 'TRX-190' } }, match: (u) => u.startsWith('/987654321098766/') });
+  const none = await j(await admin('/pixels', { method: 'POST', body: JSON.stringify({ platform: 'META', pixelId: '987654321098767', name: 'بلا رمز' }) }));
+  try {
+    const t = await j(await admin(`/pixels/${bad.id}/test-event`, { method: 'POST', body: JSON.stringify({ code: 'TEST1' }) }));
+    assert.deepEqual([t.ok, t.httpStatus, t.errorCode, t.fbtraceId], [false, 400, 190, 'TRX-190']);
+    assert.ok(!JSON.stringify(t).includes('EAAG-expired'));
+    assert.equal(t.warnings[0].code, 'token_invalid');
+    assert.equal((await admin(`/pixels/${none.id}/test-event`, { method: 'POST', body: JSON.stringify({ code: 'TEST1' }) })).status, 400);
+    const health = (await j(await admin('/pixels/health'))).pixels;
+    assert.equal(health.find((p: any) => p.id === bad.id).warnings[0].level, 'error');
+    assert.equal(health.find((p: any) => p.id === none.id).warnings[0].code, 'no_token');
+    const home = await j(await admin('/home'));
+    assert.ok(home.pixelWarnings.some((w: any) => w.pixel === 'منتهي' && w.code === 'token_invalid'));
+    assert.ok(home.pixelWarnings.some((w: any) => w.pixel === 'بلا رمز' && w.code === 'no_token'));
+    // A real order: the failed pixel retries, the healthy one is unaffected and still counts once.
+    const o = await j(await post(capiPage.slug, form()));
+    await waitFor(async () => (await pxLog(bad.id)).some((s) => s.eventId === o.eventId));
+    await waitFor(async () => (await pxLog()).some((s) => s.eventId === o.eventId && s.ok));
+    assert.equal((await pxLog(bad.id)).find((s) => s.eventId === o.eventId).errorCode, 190);
+  } finally {
+    graphReplies.length = 0;
+    await admin(`/pixels/${bad.id}`, { method: 'DELETE' }); await admin(`/pixels/${none.id}`, { method: 'DELETE' });
+  }
+});
+
+test('funnel events: Meta custom events from the server with the browser\'s id, once each, no name or phone', async () => {
+  const fx = (e: string, d: object = {}, id = `fx-${randomUUID()}`) => fetch(`${BASE}/lp-api/fx/${capiPage.slug}`, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': 'Mozilla/5.0 (iPhone) Mobile', ...ipHdr() }, body: JSON.stringify({ e, id, d, attr: { fbp: 'fb.1.1700000000000.42', fbc: 'fb.1.1700000000000.clk' } }) }).then(() => id);
+  const callsOf = (id: string) => graphCalls.filter((c) => c.url.startsWith(`/${META_PX}/`) && c.body.data?.[0]?.event_id === id);
+  const logged = (id: string) => waitFor(async () => (await pxLog()).some((s) => s.eventId === id));
+  const one = async (id: string) => { await waitFor(async () => callsOf(id).length > 0); return callsOf(id)[0]; };
+
+  const offerId = await fx('OfferSelected', { offer_id: 'of-h2', value: 1, qty: 99, offer_name: 'forged' });
+  const offer = await one(offerId);
+  assert.equal(offer.url, `/${META_PX}/events`);
+  const od = offer.body.data[0];
+  assert.equal(od.event_name, 'OfferSelected'); assert.equal(od.action_source, 'website');
+  // The OMS's own offer, not what the browser claimed.
+  assert.equal(od.custom_data.offer_id, 'of-h2'); assert.equal(od.custom_data.value, 22); assert.equal(od.custom_data.currency, 'JOD');
+  assert.notEqual(od.custom_data.offer_name, 'forged'); assert.ok(od.custom_data.qty >= 2);
+  assert.equal(od.user_data.fbp, 'fb.1.1700000000000.42'); assert.equal(od.user_data.fbc, 'fb.1.1700000000000.clk');
+  assert.ok(od.user_data.client_user_agent); assert.equal(od.user_data.ph, undefined); assert.equal(od.user_data.fn, undefined);
+
+  await logged(offerId);
+  await fx('OfferSelected', { offer_id: 'of-h2' }, offerId); // the same id again
+  const gov = await one(await fx('GovernorateSelected', { governorate: 'عمّان' }));
+  assert.equal(gov.body.data[0].custom_data.governorate, 'عمّان');
+  const typed = await one(await fx('GovernorateSelected', { governorate: 'حي النزهة شارع 5' }));
+  assert.equal(typed.body.data[0].custom_data.governorate, undefined);
+  const start = await one(await fx('FormStart', { value: 22 }));
+  assert.equal(start.body.data[0].event_name, 'FormStart');
+  const ignored = [await fx('AbandonedCart'), await fx('Purchase'), await fx('FormStart', {}, 'ev-not-a-funnel-id'), await fx('OfferSelected', { offer_id: 'no-such-offer' })];
+  await new Promise((r) => setTimeout(r, 800));
+  assert.equal(callsOf(offerId).length, 1);
+  for (const id of ignored) assert.equal(callsOf(id).length, 0);
+  assert.ok(!graphCalls.some((c) => /^\/(tt|snap|ga)\//.test(c.url) && JSON.stringify(c.body).includes(offerId)), 'Meta only');
+
+  // AbandonedCart rides with the cart itself, once the phone is valid; the phone never goes to Meta.
+  const cartId = `fx-${randomUUID()}`, phone = '0791234567';
+  const lead = (fxId: string) => fetch(`${BASE}/lp-api/lead/${capiPage.slug}`, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': 'Mozilla/5.0 (iPhone) Mobile', ...ipHdr() }, body: JSON.stringify({ key: randomUUID(), name: 'سلمى خالد', phone, city: 'عمّان', attr: { fbp: 'fb.1.1700000000000.42' }, fx: fxId, offerId: 'of-h1' }) });
+  await lead(cartId);
+  const cart = await one(cartId);
+  const raw = JSON.stringify(cart.body);
+  assert.equal(cart.body.data[0].event_name, 'AbandonedCart'); assert.equal(cart.body.data[0].custom_data.value, 15);
+  assert.ok(!raw.includes('0791234567') && !raw.includes('791234567') && !raw.includes('سلمى'));
+  assert.equal(cart.body.data[0].user_data.ph, undefined);
+  await logged(cartId);
+  await lead(cartId);
+  await new Promise((r) => setTimeout(r, 600));
+  assert.equal(callsOf(cartId).length, 1);
+  // Each send is in the delivery log, not counted as an order's.
+  assert.ok((await pxLog()).some((s) => s.eventId === cartId && s.eventName === 'AbandonedCart' && s.ok && !s.orderNumber));
 });

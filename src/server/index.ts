@@ -9,6 +9,7 @@ import { hashPassword } from './secrets.ts';
 import { publicApp } from './public.ts';
 import { adminApp } from './admin.ts';
 import './admin-home.ts';
+import './admin-capi.ts';
 import './admin-analytics.ts';
 import './admin-telegram.ts';
 import './import-youcan.ts';

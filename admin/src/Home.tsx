@@ -9,6 +9,8 @@ export interface HomeData {
   today: { orders: number; revenue: number };
   counts: { pages: number; orders: number; leads: number; held: number };
   unread: number;
+  /** Pixels whose server side is off or failing (same words as «البكسل»). */
+  pixelWarnings?: { pixel: string; level: 'error' | 'warn'; code: string; text: string }[];
   top?: { today: import('./TopPages.tsx').TopPage[]; week: import('./TopPages.tsx').TopPage[] };
 }
 
@@ -63,7 +65,8 @@ export function Home({ data, reload }: { data: HomeData | null; reload: () => vo
       <div><small>طلبات 7 أيام</small><b>{fmt(data.week.orders)}</b><span>نسبة التحويل {conv.toFixed(1)}%</span></div>
       <div><small>تأكيد وتسليم</small><b>{fmt(data.week.confirmed)} / {fmt(data.week.delivered)}</b><span>من OMS خلال 7 أيام</span></div>
     </div>
-    {(data.counts.leads > 0 || data.counts.held > 0) && <div className="alerts">
+    {(data.counts.leads > 0 || data.counts.held > 0 || !!data.pixelWarnings?.length) && <div className="alerts">
+      {data.pixelWarnings?.map((w) => <button type="button" key={`${w.pixel}:${w.code}`} title={w.text} onClick={() => navigate('/pixels')}><TriangleAlert size={16} /> البكسل «{w.pixel}»: {w.level === 'error' ? 'التحويلات من الخادم عم تفشل' : w.code === 'no_token' ? 'التحويلات من الخادم مش شغالة' : 'آخر إرسال لميتا فشل'}</button>)}
       {data.counts.leads > 0 && <button type="button" onClick={() => navigate('/leads')}><PhoneMissed size={16} /> {fmt(data.counts.leads)} سلات مهجورة بانتظار اتصال</button>}
       {data.counts.held > 0 && <button type="button" onClick={() => navigate('/orders')}><ShieldAlert size={16} /> {fmt(data.counts.held)} طلبات محجوزة بدها قرار</button>}
     </div>}

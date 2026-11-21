@@ -765,3 +765,82 @@ test('form: the dropdown looks pressable, one chevron at the start side, the anc
   // Cards keep their legend as the heading, with the anchor on it.
   assert.match(renderPage(input(c)), /<fieldset class="opk" id="lp-form-anchor"><legend>اختر الكمية<\/legend>/);
 });
+
+// ── CAPI check and funnel events ──
+import { FAILS_IN_A_ROW, failureText, pixelWarnings, type HealthSend } from '../src/shared/capi-health.ts';
+import { cleanFunnelData, fired, FX_ID, isFunnelEvent, newFunnelId, shouldFire, type FunnelState } from '../src/shared/funnel.ts';
+import { capiIp, metaOutcome, networkOutcome, scrub } from '../src/server/capi-outcome.ts';
+
+const meta = { platform: 'META', enabled: true, hasToken: true, testCode: '' };
+const okSend: HealthSend = { ok: true, httpStatus: 200, errorCode: null, test: false };
+const bad = (httpStatus: number, errorCode: number | null = null): HealthSend => ({ ok: false, httpStatus, errorCode, test: false });
+
+test('CAPI warnings: no token, one invalid-token answer, N failures in a row, a single passing failure, and a quiet pixel', () => {
+  assert.deepEqual(pixelWarnings({ ...meta, hasToken: false }, []).map((w) => [w.level, w.code]), [['warn', 'no_token']]);
+  assert.deepEqual(pixelWarnings(meta, []), []);
+  assert.deepEqual(pixelWarnings(meta, [okSend, bad(500), bad(500)]), []);
+  // Meta's code 190 is the token itself: flagged at once, with what to do.
+  const tok = pixelWarnings(meta, [bad(400, 190), okSend]);
+  assert.equal(tok[0].level, 'error'); assert.equal(tok[0].code, 'token_invalid'); assert.match(tok[0].text, /رمز/);
+  assert.equal(pixelWarnings(meta, [bad(401)])[0].code, 'token_invalid');
+  // Anything else: one failure is a warning (it is retried), N in a row is an error.
+  assert.deepEqual(pixelWarnings(meta, [bad(500), okSend]).map((w) => [w.level, w.code]), [['warn', 'last_failed']]);
+  const run = Array.from({ length: FAILS_IN_A_ROW }, () => bad(403, 200));
+  assert.deepEqual(pixelWarnings(meta, run).map((w) => [w.level, w.code]), [['error', 'permission']]);
+  assert.equal(failureText({ httpStatus: 0, errorCode: null }).code, 'network');
+  assert.equal(failureText({ httpStatus: 400, errorCode: 100 }).code, 'rejected');
+  // Only Meta and only an enabled pixel; a saved test code is a note, not an alarm.
+  assert.deepEqual(pixelWarnings({ ...meta, platform: 'TIKTOK', hasToken: false }, []), []);
+  assert.deepEqual(pixelWarnings({ ...meta, enabled: false, hasToken: false }, []), []);
+  assert.deepEqual(pixelWarnings({ ...meta, testCode: 'TEST1' }, []).map((w) => w.level), ['info']);
+});
+
+test('CAPI outcome: Meta accepted only with events_received; errors read, tokens never kept', () => {
+  const ok = metaOutcome(200, '{"events_received":1,"messages":[],"fbtrace_id":"AbC123"}');
+  assert.deepEqual([ok.ok, ok.eventsReceived, ok.fbtraceId, ok.errorMessage], [true, 1, 'AbC123', null]);
+  assert.equal(metaOutcome(200, '{"events_received":0,"fbtrace_id":"x"}').ok, false);
+  const token = 'EAABsecretTOKENvalue1234567890abcdef';
+  const e = metaOutcome(400, JSON.stringify({ error: { message: `Invalid OAuth access token - ${token}`, type: 'OAuthException', code: 190, error_subcode: 463, fbtrace_id: 'TR1' } }), token);
+  assert.deepEqual([e.ok, e.errorCode, e.errorSubcode, e.fbtraceId], [false, 190, 463, 'TR1']);
+  assert.ok(!e.errorMessage!.includes(token) && !e.errorMessage!.includes('EAAB'));
+  assert.ok(!scrub('https://x/events?access_token=abc.def&y=1').includes('abc.def'));
+  assert.ok(!scrub('failed for EAAGm0PX4ZCpsBAKZB2ZBTx9yLc4ZD long').includes('EAAG'));
+  const n = networkOutcome(new Error(`connect ECONNREFUSED ${token}`), token);
+  assert.equal(n.httpStatus, 0); assert.ok(!n.errorMessage!.includes(token));
+});
+
+test('CAPI IP: a /64-kept IPv6 goes as a real address; IPv4, full IPv6 and none are left as they are', () => {
+  assert.equal(capiIp('2a01:9700:1a2b:3c4d'), '2a01:9700:1a2b:3c4d::');
+  assert.equal(capiIp('2a01:9700::1'), '2a01:9700::1');
+  assert.equal(capiIp('2a01:9700:1:2:3:4:5:6'), '2a01:9700:1:2:3:4:5:6');
+  assert.equal(capiIp('94.249.1.2'), '94.249.1.2');
+  assert.equal(capiIp('local'), undefined); assert.equal(capiIp(undefined), undefined);
+});
+
+test('funnel: each meaning fires once per session; OfferSelected again only when the offer changes', () => {
+  let s: FunnelState = {};
+  for (const name of ['FormStart', 'GovernorateSelected', 'AbandonedCart'] as const) {
+    assert.equal(shouldFire(s, name), true);
+    s = fired(s, name);
+    assert.equal(shouldFire(s, name), false);
+    assert.equal(shouldFire(s, name, 'anything'), false);
+  }
+  assert.equal(shouldFire(s, 'OfferSelected', 'of-1'), true);
+  s = fired(s, 'OfferSelected', 'of-1');
+  assert.equal(shouldFire(s, 'OfferSelected', 'of-1'), false);
+  assert.equal(shouldFire(s, 'OfferSelected', 'of-2'), true);
+  s = fired(s, 'OfferSelected', 'of-2');
+  assert.equal(shouldFire(s, 'OfferSelected', 'of-2'), false);
+  assert.equal(shouldFire(s, 'OfferSelected', 'of-1'), true); // back to the first is a change too
+  assert.ok(isFunnelEvent('FormStart') && !isFunnelEvent('Purchase') && !isFunnelEvent('InitiateCheckout'));
+  const ids = new Set(Array.from({ length: 50 }, newFunnelId));
+  assert.equal(ids.size, 50);
+  for (const id of ids) assert.match(id, FX_ID);
+});
+
+test('funnel data: only the listed keys, checked; a name, phone or address can never ride along', () => {
+  const d = cleanFunnelData({ value: 22, currency: 'JOD', offer_id: 'of-h2', offer_name: 'عبوتان', qty: 3, governorate: 'عمّان', full_name: 'أحمد', phone: '0790000000', address: 'x', ph: 'y', em: 'z' });
+  assert.deepEqual(d, { value: 22, currency: 'JOD', offer_id: 'of-h2', offer_name: 'عبوتان', qty: 3, governorate: 'عمّان' });
+  assert.deepEqual(cleanFunnelData({ value: -1, currency: 'jod', qty: 1.5, offer_id: 'a b' }), {});
+  assert.deepEqual(cleanFunnelData('x'), {}); assert.deepEqual(cleanFunnelData(null), {});
+});

@@ -20,6 +20,9 @@ import { chatEnabled, continueChat, openChat, preChatEnabled, sessionFor } from 
 import { cartBecameOrder } from './carts.ts';
 import { omsAttribution } from '../shared/attribution.ts';
 import { comboById, piecesOf, unitsCountError, variantsOf } from '../shared/variants.ts';
+import { recordBrowserFires, sendFunnel } from './capi.ts';
+import { fbcOf } from './capi-outcome.ts';
+import { cleanFunnelData, FUNNEL_EVENTS, FX_ID, type FunnelData, type FunnelEvent } from '../shared/funnel.ts';
 
 export const manifest: Record<string, string> = existsSync('dist/public/manifest.json') ? JSON.parse(readFileSync('dist/public/manifest.json', 'utf8')) : { lp: 'missing.js', preview: 'missing.js' };
 
@@ -322,7 +325,7 @@ publicApp.post('/lp-api/order/:slug', async (c) => {
       campaign: attribution.c, deviceClass: deviceClass(ua), attribution,
       ...(units ? { units } : {}),
     },
-    match: { phone: v.phone, city: v.city, country: product.country, ip, ua, name: v.full_name, fbp: attribution.fbp, fbc: attribution.fbc, ttclid: attribution.ttclid, ttp: attribution.ttp, sccid: attribution.sccid, scid: attribution.scid, ga: attribution.ga },
+    match: { phone: v.phone, city: v.city, country: product.country, ip, ua, name: v.full_name, fbp: attribution.fbp, fbc: fbcOf(attribution), ttclid: attribution.ttclid, ttp: attribution.ttp, sccid: attribution.sccid, scid: attribution.scid, ga: attribution.ga },
     source: attribution.utm_source ?? '',
   });
   if (result.kind === 'sent' || result.kind === 'queued') {
@@ -382,7 +385,9 @@ publicApp.post('/lp-api/upsell/:slug/:number', async (c) => {
   }
 });
 
-const leadBody = z.object({ key: z.string().regex(IDEM), name: z.string().trim().max(80).default(''), phone: z.string().trim().min(6).max(25), city: z.string().trim().max(60).default(''), attr: z.unknown().optional() });
+const leadBody = z.object({ key: z.string().regex(IDEM), name: z.string().trim().max(80).default(''), phone: z.string().trim().min(6).max(25), city: z.string().trim().max(60).default(''), attr: z.unknown().optional(),
+  // The browser's AbandonedCart event id (first save of the session) and the offer on screen, for the server's copy.
+  fx: z.string().regex(FX_ID).optional(), offerId: z.string().max(64).optional() });
 
 publicApp.post('/lp-api/lead/:slug', async (c) => {
   const rl = rateLimit(`lead:${clientIp(c)}`, 40, 600_000);
@@ -399,6 +404,13 @@ publicApp.post('/lp-api/lead/:slug', async (c) => {
   run(`INSERT INTO leads(id,workspace_id,page_id,session_key,name_enc,phone_enc,phone_hash,city,attribution,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(page_id,session_key) DO UPDATE SET name_enc=excluded.name_enc, phone_enc=excluded.phone_enc, phone_hash=excluded.phone_hash, city=excluded.city, attribution=excluded.attribution, updated_at=excluded.updated_at WHERE status='new'`,
     uid(), page.workspace_id, page.id, b.key, encrypt(b.name), encrypt(phone), sha256(phone), b.city, attribution, now, now);
+  // The cart is saved with a valid phone: Meta hears AbandonedCart from the server too, with the browser's id. No name, no phone.
+  if (b.fx) {
+    const a = omsAttribution(b.attr);
+    const offer = product.offers.find((o) => o.id === b.offerId);
+    void sendFunnel(page, 'AbandonedCart', b.fx, { currency: product.currency, ...(offer ? { value: offer.price, offer_id: offer.id } : {}) },
+      { ip: clientIp(c), ua: c.req.header('user-agent') ?? '', fbp: a.fbp, fbc: fbcOf(a) }).catch(() => {});
+  }
   return c.body(null, 204);
 });
 
@@ -416,10 +428,51 @@ publicApp.post('/lp-api/e', async (c) => {
   if (Number.isInteger(j.w) && Number.isInteger(j.h) && j.w >= 0 && j.w <= 6 && j.h >= 0 && j.h <= 23) dims.hw = `${j.w}-${j.h}`;
   // The «فتح الكيبورد» setting the page ran with; an older island sends none, and the visit stays unknown.
   if (j.f === 0 || j.f === 1) dims.af = j.f ? 'on' : 'off';
+  // The order's Purchase as the browser fired it, per pixel: counted against what the server sent (capi.ts).
+  if (j.t === 'px') {
+    const ids = (x: unknown) => (Array.isArray(x) ? x.filter((s): s is string => typeof s === 'string' && s.length <= 40).slice(0, 10) : []);
+    if (typeof j.e === 'string' && j.e.length <= 64) recordBrowserFires(j.p, j.e, ids(j.x), ids(j.k));
+    return c.body(null, 204);
+  }
   if (j.t === 'view') {
     bumpStats(j.p, j.v, 'views'); bumpSource(j.p, typeof j.u === 'string' ? j.u : '', 'views'); bumpDims(j.p, dims, 'views');
     if (j.n === 1) bumpStats(j.p, j.v, 'visitors');
   } else if (j.t === 'ic') { bumpStats(j.p, j.v, 'ics'); delete dims.hw; bumpDims(j.p, dims, 'ics'); }
+  return c.body(null, 204);
+});
+
+// â”€â”€ the order-form funnel, server side (Meta custom events with the browser's own event id) â”€â”€
+const fxBody = z.object({ e: z.enum(FUNNEL_EVENTS), id: z.string().regex(FX_ID), d: z.unknown().optional(), attr: z.unknown().optional() });
+
+/** What the event carries, from the OMS's own figures where it can be: the browser only says which offer or governorate. */
+async function funnelData(page: Row, e: FunnelEvent, d: FunnelData): Promise<FunnelData | null> {
+  const product = await oms.product(page.product_id).catch(() => null);
+  if (!product) return null;
+  if (e === 'OfferSelected') {
+    const o = product.offers.find((x) => x.id === d.offer_id);
+    return o ? { offer_id: o.id, offer_name: o.name, qty: o.quantity + (o.freeQuantity ?? 0), value: o.price, currency: product.currency } : null;
+  }
+  if (e === 'GovernorateSelected') {
+    // A governorate from the page's own list goes along; typed text never does.
+    const regions = (await oms.geo(product.country).catch(() => null))?.regions ?? [];
+    return d.governorate && regions.some((r) => r.name === d.governorate) ? { governorate: d.governorate } : {};
+  }
+  return { currency: product.currency, ...(d.value != null ? { value: d.value } : {}) };
+}
+
+publicApp.post('/lp-api/fx/:slug', async (c) => {
+  const ip = clientIp(c), ua = c.req.header('user-agent') ?? '';
+  if (!rateLimit(`fx:${ip}`, 60, 600_000).ok || !sameOrigin(c) || isBot(ua)) return c.body(null, 204);
+  if (Number(c.req.header('content-length') ?? 0) > 4096) return c.body(null, 204);
+  const page = publishedBySlug(c.req.param('slug'));
+  const parsed = fxBody.safeParse(await c.req.json().catch(() => null));
+  // AbandonedCart comes only with the cart itself (/lp-api/lead), where the phone is checked.
+  if (!page?.product_id || !parsed.success || parsed.data.e === 'AbandonedCart') return c.body(null, 204);
+  const { e, id } = parsed.data;
+  const data = await funnelData(page, e, cleanFunnelData(parsed.data.d));
+  if (!data) return c.body(null, 204);
+  const a = omsAttribution(parsed.data.attr);
+  void sendFunnel(page, e, id, data, { ip, ua, fbp: a.fbp, fbc: fbcOf(a) }).catch(() => {});
   return c.body(null, 204);
 });
 
