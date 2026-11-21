@@ -1610,6 +1610,31 @@ test('landing chat: without the confirmation chat the form order still joins the
   assert.ok((await j(await post(slug, form({ chat: 'nonsense' })))).orderNumber);
 });
 
+// 21/11 (owner): a visitor who typed a name and phone in the form, then ordered with the assistant, kept an open cart —
+// it reached the OMS's «السلات المهجورة» beside his own order. An order from the chat closes the cart as the form's does.
+test('landing chat: an order placed in the chat closes the visitor’s abandoned cart, as a form order does', async () => {
+  const mockCarts = async () => (await j(await fetch(`${MOCK}/__mock/carts`))).carts as any[];
+  const pg = await chatPage();
+  const phone = `079${String(Math.floor(1e6 + Math.random() * 8e6))}`;
+  const intl = `962${phone.slice(1)}`;
+  // The visitor types in the form first: a cart, sent to the OMS after the quiet time.
+  await fetch(`${BASE}/lp-api/lead/${pg}`, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': 'Mozilla/5.0 Mobile', ...ipHdr() }, body: JSON.stringify({ key: randomUUID(), name: 'عادل', phone, city: 'عمّان' }) });
+  await waitFor(async () => (await mockCarts()).some((c) => c.phone === intl));
+  const cart = (await mockCarts()).find((c) => c.phone === intl);
+
+  // Then orders in the chat.
+  const ch = { ...(await j(await askChat(pg))), orderNumber: '' } as Chat;
+  await say(ch, `عادل شهاب، ${phone}، عمّان شارع المدينة 5`, { tools: [{ name: 'calculate_order_total', input: { offer_id: 'of-h2', city: 'عمّان' } }] }, { text: `ملخص طلبك: عبوتان، بتدفع 22 دينار عند الاستلام، لعادل شهاب ${phone} بعمّان شارع المدينة 5. هيك منثبّتلك الطلب؟` });
+  const yes = await say(ch, 'إي ثبتوه', { tools: [{ name: 'place_order', input: { full_name: 'عادل شهاب', phone, city: 'عمّان', address: 'شارع المدينة 5', offer_id: 'of-h2', customer_words: 'إي ثبتوه' } }] }, { text: 'تم ❤️' });
+  const placed = evs(yes, 'placed')[0];
+  assert.ok(placed?.orderNumber, 'the chat placed the order');
+
+  // The OMS hears the cart was recovered, with the chat's order number; Pages no longer lists it as a lead.
+  await waitFor(async () => (await mockCarts()).find((c) => c.externalId === cart.externalId).status === 'RECOVERED');
+  assert.equal((await mockCarts()).find((c) => c.externalId === cart.externalId).orderNumber, placed.orderNumber);
+  assert.ok(!(await j(await admin('/leads'))).leads.some((l: any) => l.phone === intl));
+});
+
 test('landing chat: switched off in the page editor, nothing renders and the door refuses', async () => {
   const c = await j(await admin('/pages', { method: 'POST', body: JSON.stringify({ name: 'عسل بلا سارة', slug: 'honey-no-ask', productId: 'prod-honey', structure: 'offer-first', design: 'cod-clean' }) }));
   const d = await j(await admin(`/pages/${c.id}`));

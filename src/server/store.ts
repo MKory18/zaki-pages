@@ -3,6 +3,7 @@
 import { audit, bumpDims, get, run, uid, type Row } from './db.ts';
 import { oms } from './oms.ts';
 import { placeOrder, type PlaceResult } from './services.ts';
+import { cartBecameOrder } from './carts.ts';
 import { notifyOrder } from './telegram.ts';
 import { countryOf, parseUa } from './visitor.ts';
 import { sha256 } from './secrets.ts';
@@ -81,6 +82,12 @@ export async function placeChatOrder(s: Row, f: IntakeFields): Promise<PlaceResu
       });
       audit(page.workspace_id, 'المساعد الذكي', 'chat.order', result.kind === 'sent' ? result.receipt.orderNumber : idem);
     }
+  }
+  // It became an order, so nobody should chase it as abandoned — exactly as the landing form does (public.ts). 21/11 (owner):
+  // a visitor who typed a name and phone in the form and then ordered with the assistant kept an open cart, which reached
+  // the OMS's «السلات المهجورة» beside his own order. The chat has no form session key, so the cart is matched by phone.
+  if (result.kind === 'sent' || result.kind === 'queued' || result.kind === 'held') {
+    cartBecameOrder(page.id, idem, sha256(matchPhone), result.kind === 'sent' ? result.receipt.orderNumber : null);
   }
   return result;
 }
