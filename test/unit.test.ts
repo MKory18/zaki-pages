@@ -765,3 +765,150 @@ test('form: the dropdown looks pressable, one chevron at the start side, the anc
   // Cards keep their legend as the heading, with the anchor on it.
   assert.match(renderPage(input(c)), /<fieldset class="opk" id="lp-form-anchor"><legend>اختر الكمية<\/legend>/);
 });
+
+// ── CAPI check and funnel events ──
+import { FAILS_IN_A_ROW, failureText, pixelWarnings, type HealthSend } from '../src/shared/capi-health.ts';
+import { cleanFunnelData, fired, FX_ID, isFunnelEvent, newFunnelId, shouldFire, type FunnelState } from '../src/shared/funnel.ts';
+import { capiIp, metaOutcome, networkOutcome, scrub } from '../src/server/capi-outcome.ts';
+
+const meta = { platform: 'META', enabled: true, hasToken: true, testCode: '' };
+const okSend: HealthSend = { ok: true, httpStatus: 200, errorCode: null, test: false };
+const bad = (httpStatus: number, errorCode: number | null = null): HealthSend => ({ ok: false, httpStatus, errorCode, test: false });
+
+test('CAPI warnings: no token, one invalid-token answer, N failures in a row, a single passing failure, and a quiet pixel', () => {
+  assert.deepEqual(pixelWarnings({ ...meta, hasToken: false }, []).map((w) => [w.level, w.code]), [['warn', 'no_token']]);
+  assert.deepEqual(pixelWarnings(meta, []), []);
+  assert.deepEqual(pixelWarnings(meta, [okSend, bad(500), bad(500)]), []);
+  // Meta's code 190 is the token itself: flagged at once, with what to do.
+  const tok = pixelWarnings(meta, [bad(400, 190), okSend]);
+  assert.equal(tok[0].level, 'error'); assert.equal(tok[0].code, 'token_invalid'); assert.match(tok[0].text, /رمز/);
+  assert.equal(pixelWarnings(meta, [bad(401)])[0].code, 'token_invalid');
+  // Anything else: one failure is a warning (it is retried), N in a row is an error.
+  assert.deepEqual(pixelWarnings(meta, [bad(500), okSend]).map((w) => [w.level, w.code]), [['warn', 'last_failed']]);
+  const run = Array.from({ length: FAILS_IN_A_ROW }, () => bad(403, 200));
+  assert.deepEqual(pixelWarnings(meta, run).map((w) => [w.level, w.code]), [['error', 'permission']]);
+  assert.equal(failureText({ httpStatus: 0, errorCode: null }).code, 'network');
+  assert.equal(failureText({ httpStatus: 400, errorCode: 100 }).code, 'rejected');
+  // Only Meta and only an enabled pixel; a saved test code is a note, not an alarm.
+  assert.deepEqual(pixelWarnings({ ...meta, platform: 'TIKTOK', hasToken: false }, []), []);
+  assert.deepEqual(pixelWarnings({ ...meta, enabled: false, hasToken: false }, []), []);
+  assert.deepEqual(pixelWarnings({ ...meta, testCode: 'TEST1' }, []).map((w) => w.level), ['info']);
+});
+
+test('CAPI outcome: Meta accepted only with events_received; errors read, tokens never kept', () => {
+  const ok = metaOutcome(200, '{"events_received":1,"messages":[],"fbtrace_id":"AbC123"}');
+  assert.deepEqual([ok.ok, ok.eventsReceived, ok.fbtraceId, ok.errorMessage], [true, 1, 'AbC123', null]);
+  assert.equal(metaOutcome(200, '{"events_received":0,"fbtrace_id":"x"}').ok, false);
+  const token = 'EAABsecretTOKENvalue1234567890abcdef';
+  const e = metaOutcome(400, JSON.stringify({ error: { message: `Invalid OAuth access token - ${token}`, type: 'OAuthException', code: 190, error_subcode: 463, fbtrace_id: 'TR1' } }), token);
+  assert.deepEqual([e.ok, e.errorCode, e.errorSubcode, e.fbtraceId], [false, 190, 463, 'TR1']);
+  assert.ok(!e.errorMessage!.includes(token) && !e.errorMessage!.includes('EAAB'));
+  assert.ok(!scrub('https://x/events?access_token=abc.def&y=1').includes('abc.def'));
+  assert.ok(!scrub('failed for EAAGm0PX4ZCpsBAKZB2ZBTx9yLc4ZD long').includes('EAAG'));
+  const n = networkOutcome(new Error(`connect ECONNREFUSED ${token}`), token);
+  assert.equal(n.httpStatus, 0); assert.ok(!n.errorMessage!.includes(token));
+});
+
+test('CAPI IP: a /64-kept IPv6 goes as a real address; IPv4, full IPv6 and none are left as they are', () => {
+  assert.equal(capiIp('2a01:9700:1a2b:3c4d'), '2a01:9700:1a2b:3c4d::');
+  assert.equal(capiIp('2a01:9700::1'), '2a01:9700::1');
+  assert.equal(capiIp('2a01:9700:1:2:3:4:5:6'), '2a01:9700:1:2:3:4:5:6');
+  assert.equal(capiIp('94.249.1.2'), '94.249.1.2');
+  assert.equal(capiIp('local'), undefined); assert.equal(capiIp(undefined), undefined);
+});
+
+test('funnel: each meaning fires once per session; OfferSelected again only when the offer changes', () => {
+  let s: FunnelState = {};
+  for (const name of ['FormStart', 'GovernorateSelected', 'AbandonedCart'] as const) {
+    assert.equal(shouldFire(s, name), true);
+    s = fired(s, name);
+    assert.equal(shouldFire(s, name), false);
+    assert.equal(shouldFire(s, name, 'anything'), false);
+  }
+  assert.equal(shouldFire(s, 'OfferSelected', 'of-1'), true);
+  s = fired(s, 'OfferSelected', 'of-1');
+  assert.equal(shouldFire(s, 'OfferSelected', 'of-1'), false);
+  assert.equal(shouldFire(s, 'OfferSelected', 'of-2'), true);
+  s = fired(s, 'OfferSelected', 'of-2');
+  assert.equal(shouldFire(s, 'OfferSelected', 'of-2'), false);
+  assert.equal(shouldFire(s, 'OfferSelected', 'of-1'), true); // back to the first is a change too
+  assert.ok(isFunnelEvent('FormStart') && !isFunnelEvent('Purchase') && !isFunnelEvent('InitiateCheckout'));
+  const ids = new Set(Array.from({ length: 50 }, newFunnelId));
+  assert.equal(ids.size, 50);
+  for (const id of ids) assert.match(id, FX_ID);
+});
+
+test('funnel data: only the listed keys, checked; a name, phone or address can never ride along', () => {
+  const d = cleanFunnelData({ value: 22, currency: 'JOD', offer_id: 'of-h2', offer_name: 'عبوتان', qty: 3, governorate: 'عمّان', full_name: 'أحمد', phone: '0790000000', address: 'x', ph: 'y', em: 'z' });
+  assert.deepEqual(d, { value: 22, currency: 'JOD', offer_id: 'of-h2', offer_name: 'عبوتان', qty: 3, governorate: 'عمّان' });
+  assert.deepEqual(cleanFunnelData({ value: -1, currency: 'jod', qty: 1.5, offer_id: 'a b' }), {});
+  assert.deepEqual(cleanFunnelData('x'), {}); assert.deepEqual(cleanFunnelData(null), {});
+});
+
+// ── «البكسل» like the OMS screen: scopes, the migration, custom-conversion moments ──
+import { eventNameProblem, omsStatusMoment, pixelCovers, publicPixelOf, SCOPE_MIGRATION_SQL } from '../src/shared/pixel-scope.ts';
+
+test('pixel migration: every page fires exactly the same browser pixels before and after (rendered #lp-cfg px)', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const d = new DatabaseSync(':memory:');
+  // The table as an existing database has it (before scope/country existed).
+  d.exec(`CREATE TABLE pixels (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, platform TEXT NOT NULL, pixel_id TEXT NOT NULL, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, page_ids TEXT, order_event TEXT NOT NULL DEFAULT 'Purchase', send_view INTEGER NOT NULL DEFAULT 1, send_ic INTEGER NOT NULL DEFAULT 1, capi_token TEXT, capi_test_code TEXT, capi_on TEXT NOT NULL DEFAULT 'created', created_at INTEGER NOT NULL, send_atc INTEGER NOT NULL DEFAULT 1)`);
+  const rows: [string, string, string, number, string | null, string, number, number, number, string | null, string][] = [
+    ['a', 'META', '111111111111111', 1, null, 'Purchase', 1, 1, 1, null, 'created'],
+    ['b', 'META', '222222222222222', 1, JSON.stringify(['p1']), 'Lead', 0, 1, 0, 'tok', 'created'],
+    ['c', 'TIKTOK', 'C4ABCD1234567890', 1, JSON.stringify(['p2', 'p3']), 'Purchase', 1, 0, 1, 'tok', 'confirmed'],
+    ['d', 'SNAPCHAT', '1b2c3d4e-0000-4000-8000-000000000000', 0, null, 'Purchase', 1, 1, 1, null, 'created'],
+    ['e', 'GOOGLE', 'G-ABC123', 1, JSON.stringify([]), 'Purchase', 1, 1, 1, null, 'created'],
+    ['f', 'META', '333333333333333', 1, null, 'Purchase', 1, 1, 1, 'tok', 'delivered'],
+  ];
+  rows.forEach((r, i) => d.prepare(`INSERT INTO pixels(id,workspace_id,platform,pixel_id,name,enabled,page_ids,order_event,send_view,send_atc,send_ic,capi_token,capi_on,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(r[0], 'w', r[1], r[2], r[0], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], i));
+  const pages = [{ id: 'p1', kind: 'landing', country: 'JO' }, { id: 'p2', kind: 'store', country: 'SY' }, { id: 'p3', kind: 'landing', country: null }, { id: 'p4', kind: 'landing', country: 'JO' }];
+  const select = () => d.prepare('SELECT * FROM pixels WHERE workspace_id=? AND enabled=1 ORDER BY created_at').all('w') as any[];
+  // services.ts pixelsForPage, verbatim, as it was before this change.
+  const legacy = (pageId: string) => select().filter((p) => !p.page_ids || (JSON.parse(p.page_ids) as string[]).includes(pageId)).map((p) => ({
+    platform: p.platform, pixelId: p.pixel_id, orderEvent: p.order_event, sendViewContent: !!p.send_view, sendAddToCart: !!p.send_atc, sendInitiateCheckout: !!p.send_ic,
+    purchaseOnServer: !!p.capi_token && p.capi_on !== 'created',
+  }));
+  const before = Object.fromEntries(pages.map((p) => [p.id, legacy(p.id)]));
+  d.exec(`ALTER TABLE pixels ADD COLUMN scope TEXT; ALTER TABLE pixels ADD COLUMN country TEXT; ALTER TABLE pixels ADD COLUMN capi_dataset TEXT;`);
+  d.exec(SCOPE_MIGRATION_SQL);
+  const now = (page: typeof pages[number]) => select().filter((p) => pixelCovers(p, page)).map((p) => publicPixelOf(p));
+  const cfgPx = (html: string) => JSON.parse(/id="lp-cfg"[^>]*>([^<]*)</.exec(html)![1]).px;
+  const c = buildContent('offer-first', DESIGNS[0].id, product);
+  for (const pg of pages) {
+    assert.deepEqual(now(pg), before[pg.id], `page ${pg.id}`);
+    assert.equal(JSON.stringify(cfgPx(renderPage({ ...input(c), pixels: now(pg) as any }))), JSON.stringify(cfgPx(renderPage({ ...input(c), pixels: before[pg.id] as any }))));
+  }
+  // The rows keep their page lists; only a scope was written next to them.
+  assert.deepEqual(d.prepare('SELECT id, scope, page_ids FROM pixels ORDER BY id').all().map((r: any) => [r.id, r.scope, r.page_ids]),
+    rows.map((r) => [r[0], r[4] === null ? 'ALL' : 'PAGES', r[4]]));
+});
+
+test('pixel scopes: landing pages only, one page, a country', () => {
+  const landing = { id: 'p1', kind: 'landing', country: 'JO' }, store = { id: 'p2', kind: 'store', country: 'JO' }, sy = { id: 'p3', kind: 'landing', country: 'SY' };
+  assert.deepEqual([landing, store, sy].map((p) => pixelCovers({ scope: 'LANDING' }, p)), [true, false, true]);
+  assert.deepEqual([landing, store, sy].map((p) => pixelCovers({ scope: 'COUNTRY', country: 'JO' }, p)), [true, true, false]);
+  assert.equal(pixelCovers({ scope: 'COUNTRY', country: 'JO' }, { id: 'x', country: null }), false, 'an unknown country never loads a country pixel');
+  assert.deepEqual([landing, store].map((p) => pixelCovers({ scope: 'PAGES', page_ids: '["p2"]' }, p)), [false, true]);
+  assert.equal(pixelCovers({ scope: 'ALL', page_ids: '["p9"]' }, landing), true, 'ALL ignores a kept page list');
+});
+
+test('omsStatusMoment: the one mapping from an OMS status event to a custom-conversion moment', () => {
+  const s = (status: string) => omsStatusMoment({ event: 'pages.order_status', data: { status, order_number: 'JO-1', page_id: 'p', idempotency_key: 'k', status_at: '2026-11-21T00:00:00Z' } });
+  assert.deepEqual(['confirmed', 'delivered', 'cancelled', 'returned', 'shipped'].map(s), ['confirmed', 'delivered_paid', null, null, null]);
+  assert.equal(omsStatusMoment({ event: 'order.confirmed', data: { orderNumber: 'JO-1' } }), 'confirmed');
+  assert.equal(omsStatusMoment({ event: 'order.delivered', data: { orderNumber: 'JO-1', total: 22 } }), 'delivered_paid');
+  assert.equal(omsStatusMoment({ event: 'order.cancelled', data: {} }), null);
+  assert.equal(omsStatusMoment({ event: 'product.changed', data: {} }), null);
+  assert.equal(omsStatusMoment({} as any), null);
+});
+
+test('custom conversion names: own names only, never a standard event the pixel already sends', () => {
+  assert.equal(eventNameProblem('OrderDelivered'), '');
+  assert.match(eventNameProblem('Purchase'), /قياسي/);
+  assert.match(eventNameProblem('lead'), /قياسي/);
+  assert.notEqual(eventNameProblem('طلب'), '');
+  assert.notEqual(eventNameProblem('a b'), '');
+  assert.notEqual(eventNameProblem('1Order'), '');
+});

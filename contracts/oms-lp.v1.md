@@ -115,6 +115,24 @@ OMS قبل هذا التعديل يتجاهل الحقول التي لا يعر�
 
 نفس الكائن `attribution` صار يحمل أيضًا مفاتيح العقد: `method` (`url_tags`)، `ad_id` (من `utm_content`)، `adset_id` (من `utm_term`)، `campaign_id` (من `utm_campaign`) — أرقام 6 لـ 25 خانة فقط، وغير ذلك لا يُرسل — و`ad_name` (120)، `utm_source` (40)، `utm_medium` (60)، `fbclid` و`fbc` و`fbp` (200)، و`landing_url` (300، عنوان الصفحة بلا query). المفاتيح القديمة (`utm_content` و`utm_campaign` و`utm_term` و`c`…) تبقى كما هي لأن فرع OMS الحالي يقرأها. نفس الكائن يُرسل مع السلة المهجورة (§9). لا اسم ولا رقم ولا عنوان زبون فيه أبدًا.
 
+#### بيانات المطابقة (إضافة، حقول اختيارية في أعلى جسم الطلب)
+
+بجانب `productId` و`landingPageId` ترسل الصفحات هذه الحقول في أعلى الجسم، كلها اختيارية، ليرسل OMS أحداث الخادم الخاصة به بنفس المطابقة. القيمة السيئة يُهملها OMS ولا يرفض الطلب بسببها، وOMS الأقدم يتجاهلها:
+
+| الحقل | المعنى والحد |
+|---|---|
+| `fbp`، `fbc` | كوكيز ميتا بشكل `fb.<n>.<time>.<value>` (200 / 500). `fbc` يُبنى من `fbclid` حين لا يوجد الكوكي |
+| `client_user_agent` | متصفح الزائر (512)، كما كان |
+| `event_source_url` | عنوان الصفحة `https://…/lp/<slug>` (OMS يحذف الـ query) |
+| `browser_event_id` | رقم حدث الطلب في البكسل (100)، وهو نفسه `event_id`؛ OMS يتجاهله إن وصل `event_id` |
+| `pixel_id` | أول بكسل ميتا مفعّل يعمل على هذه الصفحة (أرقام، 32) |
+| `utm_source`، `utm_medium`، `utm_campaign`، `utm_content`، `utm_term` | من رابط الإعلان (100) |
+| `ad_id` (100، يغلب `utm_content`)، `ad_name` (120) | الإعلان |
+| `page_id` (64)، `page_slug` (120) | صفحة الهبوط؛ `landingPageId` يبقى يُرسل |
+| `cc_sender: "pages"` | يُرسل **فقط** حين تكون «التحويلات المخصّصة» مفعّلة لبكسل يعمل على صفحة هذا الطلب: الصفحات ترسلها بنفسها، وOMS يعلّم تحويله المخصّص لهذا الطلب «تُرسَل من صفحات ذكي» ولا يرسله |
+
+`client_ip` لا يُرسل (OMS يتجاهله). كائن `attribution` يبقى كما هو، ويغلب عند التكرار. لا اسم ولا رقم ولا عنوان في هذه الحقول.
+
 ## 5. العرض بعد الطلب
 
 `POST /orders/:orderNumber/post-order-offer` مع `Idempotency-Key` وبالجسم `{ "token": "<addonToken>", "offerId": "…" }`.
@@ -132,6 +150,20 @@ OMS قبل هذا التعديل يتجاهل الحقول التي لا يعر�
 يُستهلك `order.confirmed` و`order.shipped` و`order.delivered` و`order.cancelled` و`order.returned`، ويُطابق الطلب بـ `data.orderNumber`.
 
 عقد الأحداث لا يُوسَّع من هذا الجانب، فلا يوجد حدث لتغيّر المنتج: الصفحة تقرأ المنتج من جديد خلال دقيقة من أي تعديل.
+
+### حالة الطلب لـ «صفحات ذكي» (إضافة، للتحويلات المخصّصة)
+
+باب منفصل لا يمس الباب أعلاه: `POST <PUBLIC_BASE_URL>/webhooks/oms/order-status`. الرابط والسر يُنسخان من شاشة «البكسل» بالصفحات إلى بطاقة «صفحات ذكي» في «بكسل الإعلانات» بنظام الطلبات. السر تولّده الصفحات (عشوائي، يُخزَّن مشفّرًا، يظهر مرة واحدة عند توليده، ولا يُكتب في أي سجل)، و«ولّد سراً جديداً» يبطل القديم فورًا.
+
+الترويسات: `X-Zaki-Event: pages.order_status`، `X-Zaki-Delivery` (ثابت عبر الإعادات)، `X-Zaki-Timestamp` (ميلي ثانية)، `X-Zaki-Signature: sha256=<hex HMAC-SHA256(secret, "<timestamp>.<raw body>")>`. الجسم:
+
+```json
+{ "event": "pages.order_status", "at": "…",
+  "data": { "idempotency_key": "pages.order_status:<companyId>:<orderId>:<status>", "order_id": "…", "order_number": "JO-2026-0007",
+            "page_id": "<landingPageId>", "status": "confirmed|delivered|cancelled|returned", "status_at": "…" } }
+```
+
+الصفحات: توقيع خاطئ أو طابع زمني أبعد من 5 دقائق ← 401. حدث آخر ← 200 ويُتجاهل. `idempotency_key` المكرر ← 200 بلا أثر. يُطابق الطلب بـ `order_number` ومعه `page_id`. `confirmed` ← لحظة «تأكّد الطلب»، و`delivered` ← «استلم ودفع» (الدفع عند الاستلام)؛ `cancelled` و`returned` تُسجَّل فقط. طلب وصل لحظته بعد أكثر من 7 أيام من إنشائه (`status_at` مقابل وقت الطلب) يُسجَّل «متأخّر» ولا يُرسل لميتا. كل لحظة تُرسل مرة واحدة لكل طلب وبكسل، مهما وصلت من البابين.
 
 ## 8. محادثة تأكيد الطلب (سارة)
 

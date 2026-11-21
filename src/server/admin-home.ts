@@ -4,6 +4,7 @@ import { all, get, run, type Row } from './db.ts';
 import { oms } from './oms.ts';
 import { decrypt } from './secrets.ts';
 import { workspaceSettings } from './public.ts';
+import { pixelHealth } from './capi.ts';
 
 const quietMs = () => Number(process.env.ZP_LEAD_QUIET_MS ?? 15 * 60_000);
 const count = (sql: string, ...a: unknown[]) => Number(get(sql, ...a)?.n ?? 0);
@@ -64,6 +65,8 @@ adminApp.get('/home', async (c) => {
       held: count('SELECT COUNT(*) n FROM held_orders WHERE workspace_id=?', ws),
     },
     unread: notifications(ws).filter((n) => n.at > seen).length,
+    // A pixel whose server side is off or failing: the same words as on آ«ط§ظ„ط¨ظƒط³ظ„آ».
+    pixelWarnings: all('SELECT * FROM pixels WHERE workspace_id=? ORDER BY created_at', ws).flatMap((p) => pixelHealth(p).filter((w) => w.level !== 'info').map((w) => ({ pixel: p.name || p.pixel_id, ...w }))),
     top: { today: topPages(ws, `date('now')`), week: topPages(ws, `date('now','-6 day')`) },
   });
 });

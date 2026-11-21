@@ -7,6 +7,8 @@ import { config } from './config.ts';
 import { domainToken, encrypt, hashPassword, secretHint, decrypt, sha256, signPreview, verifyPassword } from './secrets.ts';
 import { oms, OmsDown, OmsRejected, pingOms } from './oms.ts';
 import { clearOmsToken, omsToken, omsTokenProblem, omsTokenView, saveOmsToken } from './oms-token.ts';
+import { COUNTRIES, SCOPES, scopeOf } from '../shared/pixel-scope.ts';
+import { pixelStatus, verifyMetaToken } from './capi.ts';
 import { retryCartsNow } from './carts.ts';
 import { pageCache, parseStored, publishPage, purgePage, releaseHeld, verifyDomain } from './services.ts';
 import { compressNow, storeMedia, toWebp } from './images.ts';
@@ -69,7 +71,7 @@ const requireAuth: MiddlewareHandler<Env> = async (c, next) => {
   c.set('user', u);
   await next();
 };
-const need = (role: 'editor' | 'publisher' | 'owner'): MiddlewareHandler<Env> => async (c, next) => {
+export const need = (role: 'editor' | 'publisher' | 'owner'): MiddlewareHandler<Env> => async (c, next) => {
   if (ROLE_RANK[c.get('user').role] < ROLE_RANK[role]) return c.json({ error: 'ليس لديك صلاحية لهذا الإجراء' }, 403);
   await next();
 };
@@ -434,9 +436,20 @@ const PIXEL_RULES: Record<string, RegExp> = {
   SNAPCHAT: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
   GOOGLE: /^(G|AW|GT)-[A-Z0-9]+(\/[\w-]+)?$/,
 };
-const pixelView = (p: Row) => ({ id: p.id, platform: p.platform, pixelId: p.pixel_id, name: p.name, enabled: !!p.enabled, pageIds: p.page_ids ? JSON.parse(p.page_ids) : null, orderEvent: p.order_event, sendViewContent: !!p.send_view, sendAddToCart: !!p.send_atc, sendInitiateCheckout: !!p.send_ic, capiOn: p.capi_on, capiTestCode: p.capi_test_code ?? '', capiHint: p.capi_token ? secretHint(decrypt(p.capi_token)) : '' });
+export const pixelView = (p: Row) => ({ id: p.id, platform: p.platform, pixelId: p.pixel_id, name: p.name, enabled: !!p.enabled, pageIds: p.page_ids ? JSON.parse(p.page_ids) : null,
+  scope: scopeOf(p), country: p.country ?? null, capiDataset: p.capi_dataset ?? '',
+  orderEvent: p.order_event, sendViewContent: !!p.send_view, sendAddToCart: !!p.send_atc, sendInitiateCheckout: !!p.send_ic, capiOn: p.capi_on, capiTestCode: p.capi_test_code ?? '', capiHint: p.capi_token ? secretHint(decrypt(p.capi_token)) : '',
+  status: pixelStatus(p) });
 
-adminApp.get('/pixels', (c) => c.json({ pixels: all('SELECT * FROM pixels WHERE workspace_id=? ORDER BY created_at', c.get('user').workspace_id).map(pixelView) }));
+adminApp.get('/pixels', (c) => {
+  const ws = c.get('user').workspace_id;
+  return c.json({
+    pixels: all('SELECT * FROM pixels WHERE workspace_id=? ORDER BY created_at', ws).map(pixelView),
+    // What the scope picker offers: the pages, and the markets.
+    pages: all('SELECT id, name, kind FROM pages WHERE workspace_id=? ORDER BY updated_at DESC', ws).map((p) => ({ id: p.id, name: p.name, kind: p.kind ?? 'landing' })),
+    countries: COUNTRIES,
+  });
+});
 
 adminApp.post('/pixels', need('editor'), async (c) => {
   const b = await c.req.json().catch(() => ({})) as Record<string, any>;
@@ -460,6 +473,15 @@ adminApp.patch('/pixels/:id', need('editor'), async (c) => {
   const b = await c.req.json().catch(() => ({})) as Record<string, any>;
   if (b.orderEvent !== undefined && !['Purchase', 'Lead'].includes(b.orderEvent)) return c.json({ error: 'قيمة غير صالحة' }, 400);
   if (b.capiOn !== undefined && !['created', 'confirmed', 'delivered'].includes(b.capiOn)) return c.json({ error: 'قيمة غير صالحة' }, 400);
+  if (b.scope !== undefined && !(SCOPES as string[]).includes(b.scope)) return c.json({ error: 'قيمة غير صالحة' }, 400);
+  if (b.scope === 'COUNTRY' && !COUNTRIES.some((x) => x.code === b.country)) return c.json({ error: 'اختر البلد' }, 400);
+  if (b.scope === 'PAGES' && !(Array.isArray(b.pageIds) && b.pageIds.length) && !p.page_ids) return c.json({ error: 'اختر الصفحة' }, 400);
+  if (b.pageIds !== undefined && b.pageIds !== null && !(Array.isArray(b.pageIds) && b.pageIds.every((x: unknown) => typeof x === 'string' && x.length <= 64))) return c.json({ error: 'قيمة غير صالحة' }, 400);
+  // A Meta token is checked with Meta first: a refused one is not kept, and nothing else in this request is saved.
+  if (typeof b.capiToken === 'string' && b.capiToken.trim() && p.platform === 'META') {
+    const v = await verifyMetaToken(p.capi_dataset || p.pixel_id, b.capiToken.trim());
+    if (!v.ok) return c.json({ error: v.error }, 400);
+  }
   if (b.enabled !== undefined) run('UPDATE pixels SET enabled=? WHERE id=?', b.enabled ? 1 : 0, p.id);
   if (b.name !== undefined) run('UPDATE pixels SET name=? WHERE id=?', String(b.name).slice(0, 60), p.id);
   if (b.orderEvent !== undefined) run('UPDATE pixels SET order_event=? WHERE id=?', b.orderEvent, p.id);
@@ -467,6 +489,9 @@ adminApp.patch('/pixels/:id', need('editor'), async (c) => {
   if (b.sendAddToCart !== undefined) run('UPDATE pixels SET send_atc=? WHERE id=?', b.sendAddToCart ? 1 : 0, p.id);
   if (b.sendInitiateCheckout !== undefined) run('UPDATE pixels SET send_ic=? WHERE id=?', b.sendInitiateCheckout ? 1 : 0, p.id);
   if (b.pageIds !== undefined) run('UPDATE pixels SET page_ids=? WHERE id=?', b.pageIds ? JSON.stringify(b.pageIds) : null, p.id);
+  // The old way to scope: a page list (or null = all pages) sets the scope with it, as it always meant.
+  if (b.pageIds !== undefined && b.scope === undefined) run('UPDATE pixels SET scope=? WHERE id=?', b.pageIds ? 'PAGES' : 'ALL', p.id);
+  if (b.scope !== undefined) run('UPDATE pixels SET scope=?, country=? WHERE id=?', b.scope, b.scope === 'COUNTRY' ? b.country : null, p.id);
   if (b.capiOn !== undefined) run('UPDATE pixels SET capi_on=? WHERE id=?', b.capiOn, p.id);
   if (b.capiTestCode !== undefined) run('UPDATE pixels SET capi_test_code=? WHERE id=?', String(b.capiTestCode).trim().slice(0, 40) || null, p.id);
   if (typeof b.capiToken === 'string') {
@@ -483,6 +508,8 @@ adminApp.delete('/pixels/:id', need('editor'), (c) => {
   const p = get('SELECT * FROM pixels WHERE id=? AND workspace_id=?', c.req.param('id'), u.workspace_id);
   if (!p) return c.json({ error: 'البكسل غير موجود' }, 404);
   run('DELETE FROM conversions WHERE pixel_row=?', p.id);
+  run('DELETE FROM cc_sends WHERE pixel_row=?', p.id);
+  run('DELETE FROM custom_conversions WHERE pixel_row=?', p.id);
   run('DELETE FROM pixels WHERE id=?', p.id);
   audit(u.workspace_id, u.email, 'pixel.delete', p.id);
   purgePage();

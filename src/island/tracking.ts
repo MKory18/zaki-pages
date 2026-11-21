@@ -8,6 +8,8 @@ export interface Params { ids?: string[]; name?: string; value?: number; currenc
 declare global { interface Window { fbq?: any; _fbq?: any; ttq?: any; snaptr?: any; dataLayer?: any[]; gtag?: any; TiktokAnalyticsObject?: string } }
 
 const loaded = new Set<string>();
+/** Pixels already initialised, shared by the standard and the custom events (one `init` per pixel per page). */
+const ready = new Set<string>();
 function load(src: string) {
   if (loaded.has(src)) return;
   loaded.add(src);
@@ -76,15 +78,39 @@ function send(p: Px, ev: string, a: Params) {
   }
 }
 
+/** Did Meta's own library arrive (an ad blocker stops it)? The stub above has no callMethod until it does. */
+export const metaLoaded = () => typeof window.fbq?.callMethod === 'function';
+
+/**
+ * Meta custom events (the order-form funnel), browser half: the server sends the same name with the same
+ * event id, so Meta keeps one. Meta only; TikTok, Snapchat and Google get no funnel events. Returns the pixels it fired on.
+ */
+export function createCustom(pixels: Px[], allowed: () => boolean) {
+  return (name: string, data: Record<string, unknown>, eventId: string): string[] => {
+    if (!allowed()) return [];
+    const out: string[] = [];
+    for (const p of pixels) {
+      if (p.platform !== 'META') continue;
+      try {
+        if (!ready.has(p.platform + p.pixelId)) { init(p); ready.add(p.platform + p.pixelId); }
+        window.fbq('trackSingleCustom', p.pixelId, name, data, { eventID: eventId });
+        out.push(p.pixelId);
+      } catch { /* a broken pixel must never break the page */ }
+    }
+    return out;
+  };
+}
+
 export function createEngine(pixels: Px[], allowed: () => boolean) {
   const fired = new Set<string>();
-  const ready = new Set<string>();
   const key = (p: Px, ev: string, a: Params) => {
     const who = p.platform === 'SNAPCHAT' ? '*' : p.pixelId;
     return `${p.platform}:${who}:${ev}:${ev === 'ViewContent' ? a.ids?.[0] ?? '' : ev === 'Purchase' || ev === 'Lead' ? a.orderId ?? '' : ''}`;
   };
-  return (event: Ev, a: Params = {}) => {
-    if (!allowed()) return;
+  /** Returns the pixels this call fired on. */
+  return (event: Ev, a: Params = {}): Px[] => {
+    const out: Px[] = [];
+    if (!allowed()) return out;
     for (const p of pixels) {
       try {
         if (event === 'ViewContent' && (!p.sendViewContent || !a.ids?.length)) continue;
@@ -97,7 +123,9 @@ export function createEngine(pixels: Px[], allowed: () => boolean) {
         fired.add(k);
         if (!ready.has(p.platform + p.pixelId)) { init(p); ready.add(p.platform + p.pixelId); }
         send(p, reported, a);
+        out.push(p);
       } catch { /* a broken pixel must never break the page */ }
     }
+    return out;
   };
 }

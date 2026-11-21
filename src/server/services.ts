@@ -12,6 +12,9 @@ import type { OmsOrderCreated, OmsOrderInput } from '../shared/oms-types.ts';
 import type { PublicPixel } from './render/page.ts';
 import { GOOGLE_EVENT, SNAP_EVENT, TIKTOK_EVENT } from '../shared/pixel-events.ts';
 import { compressNow, drainImages } from './images.ts';
+import { capiIp, logCapi, metaOutcome, metaUserData, networkOutcome, scrub, type Outcome } from './capi.ts';
+import { omsStatusMoment, pixelCovers, publicPixelOf } from '../shared/pixel-scope.ts';
+import { ccOnForPage, drainCustomConversions, enqueueCustom, firstMetaPixel } from './custom-conversions.ts';
 
 // ── page HTML cache ─────────────────────────────────────────────────────
 export const pageCache = new Map<string, { html: string; etag: string; at: number }>();
@@ -46,14 +49,15 @@ export function runScheduledPublishes(): number {
 }
 
 // ── pixels for a page ───────────────────────────────────────────────────
-export function pixelsForPage(workspaceId: string, pageId: string): PublicPixel[] {
+/** The page as a pixel's scope sees it: its kind, and its product's country when the caller knows it. */
+export const scopePage = (pageId: string, country?: string | null) => ({ id: pageId, kind: (get('SELECT kind FROM pages WHERE id=?', pageId)?.kind as string | undefined) ?? 'landing', country: country ?? null });
+
+/** `country`: the page's product country (the OMS's), for pixels scoped to a country; unknown → those pixels stay off. */
+export function pixelsForPage(workspaceId: string, pageId: string, country?: string | null): PublicPixel[] {
+  const page = scopePage(pageId, country);
   return all('SELECT * FROM pixels WHERE workspace_id=? AND enabled=1 ORDER BY created_at', workspaceId)
-    .filter((p) => !p.page_ids || (JSON.parse(p.page_ids) as string[]).includes(pageId))
-    .map((p) => ({
-      platform: p.platform, pixelId: p.pixel_id, orderEvent: p.order_event,
-      sendViewContent: !!p.send_view, sendAddToCart: !!p.send_atc, sendInitiateCheckout: !!p.send_ic,
-      purchaseOnServer: !!p.capi_token && p.capi_on !== 'created',
-    }));
+    .filter((p) => pixelCovers(p, page))
+    .map((p) => publicPixelOf(p as Parameters<typeof publicPixelOf>[0]));
 }
 
 // ── order pipeline ──────────────────────────────────────────────────────
@@ -117,7 +121,32 @@ function recordSent(orderId: string, page: Row, variant: string, source: string,
     bumpSource(page.id, source, 'orders');
   });
   enqueueConversions(orderId, 'created', r.total, r.currency);
+  // «التحويلات المخصّصة» at «عبّأ النموذج وأرسله»: the order exists in the OMS now.
+  enqueueCustom(orderId, 'submit', r.total, r.currency);
   return receipt;
+}
+
+/**
+ * What the OMS needs to send its own matching server events for this order (contract §4, «بيانات المطابقة»): optional
+ * top-level keys, additive — an older OMS drops keys it does not know. No name, phone or address here (those are the
+ * order's own fields). `cc_sender: "pages"` only when this page's custom conversions are on: Pages sends them, so the
+ * OMS skips its own custom conversion for this order.
+ */
+function matchingFields(p: PlaceInput, matchJson: string, eventId: string): Partial<OmsOrderInput> {
+  // client_ip is not sent: the OMS ignores it (its contract), so the visitor's address stays here.
+  const m = JSON.parse(matchJson) as { fbp?: string; fbc?: string };
+  const a = p.input.attribution ?? {};
+  const page = scopePage(p.page.id, p.country);
+  const out: Partial<OmsOrderInput> = {
+    browser_event_id: eventId, event_source_url: `${config.publicBase}/lp/${p.page.slug}`, page_id: p.page.id, page_slug: p.page.slug,
+  };
+  if (m.fbp) out.fbp = m.fbp;
+  if (m.fbc) out.fbc = m.fbc;
+  const pixel = firstMetaPixel(p.page.workspace_id, page);
+  if (pixel) out.pixel_id = pixel;
+  for (const k of ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'ad_id', 'ad_name'] as const) if (a[k]) out[k] = a[k];
+  if (ccOnForPage(p.page.workspace_id, page)) out.cc_sender = 'pages';
+  return out;
 }
 
 export async function placeOrder(p: PlaceInput): Promise<PlaceResult> {
@@ -138,7 +167,7 @@ export async function placeOrder(p: PlaceInput): Promise<PlaceResult> {
   // pixel and every server conversion use this same id. The visitor's browser goes too, as Meta reads it.
   const eventId = `ev-${uid()}`;
   const ua = (JSON.parse(matchJson) as { ua?: string }).ua;
-  const input: OmsOrderInput = { ...p.input, event_id: eventId, ...(ua ? { client_user_agent: ua } : {}) };
+  const input: OmsOrderInput = { ...p.input, event_id: eventId, ...(ua ? { client_user_agent: ua } : {}), ...matchingFields(p, matchJson, eventId) };
   run(`INSERT INTO orders(id,workspace_id,page_id,variant,idem,status,payload,country,match,attribution,dedupe,event_id,created_at)
        VALUES(?,?,?,?,?,'sending',?,?,?,?,?,?,?)`, id, p.page.workspace_id, p.page.id, p.variant, p.idem,
     encrypt(JSON.stringify(input)), p.country, matchJson, JSON.stringify(p.input.attribution ?? {}), p.dedupe ?? null, eventId, Date.now());
@@ -182,8 +211,9 @@ export async function drainOutbox(): Promise<number> {
 export function enqueueConversions(orderId: string, trigger: 'created' | 'confirmed' | 'delivered', value: number, currency: string) {
   const o = get('SELECT * FROM orders WHERE id=?', orderId);
   if (!o?.order_number) return;
+  const page = scopePage(o.page_id, o.country);
   const pixels = all(`SELECT * FROM pixels WHERE workspace_id=? AND enabled=1 AND capi_token IS NOT NULL AND capi_on=?`, o.workspace_id, trigger)
-    .filter((p) => !p.page_ids || (JSON.parse(p.page_ids) as string[]).includes(o.page_id));
+    .filter((p) => pixelCovers(p, page));
   for (const p of pixels) {
     // One id per order, the same one the browser sends, so each platform merges the two instead of counting twice.
     const eventId = o.event_id ?? legacyEventId(o.order_number);
@@ -194,8 +224,10 @@ export function enqueueConversions(orderId: string, trigger: 'created' | 'confir
 
 const CAPI_BACKOFF = [60, 300, 1800, 7200, 21600];
 
-function conversionRequest(c: Row, m: Record<string, string | undefined>, sourceUrl: string): { url: string; body: unknown; headers?: Record<string, string> } {
+function conversionRequest(c: Row, match: Record<string, string | undefined>, sourceUrl: string): { url: string; body: unknown; headers?: Record<string, string> } {
   const token = decrypt(c.capi_token);
+  // A visitor's IPv6 is stored as its /64 network: sent as that network's address, which the platforms can read.
+  const m: Record<string, string | undefined> = { ...match, ip: capiIp(match.ip) };
   if (c.platform === 'TIKTOK') {
     return {
       url: `${config.tiktokEventsBase}/event/track/`, headers: { 'Access-Token': token },
@@ -219,12 +251,13 @@ function conversionRequest(c: Row, m: Record<string, string | undefined>, source
     };
   }
   return {
-    url: `${config.metaGraphBase}/${c.pixel_id}/events`,
+    // A Dataset set in «التحويلات المخصّصة» receives the server events; empty = the pixel itself (the same id).
+    url: `${config.metaGraphBase}/${c.capi_dataset || c.pixel_id}/events`,
     body: {
       data: [{
         event_name: c.event_name, event_time: c.event_time, event_id: c.event_id, action_source: 'website', event_source_url: sourceUrl,
-        user_data: { ph: [m.ph], fn: m.fn ? [m.fn] : undefined, ln: m.ln ? [m.ln] : undefined, ct: m.ct ? [m.ct] : undefined, country: m.country ? [m.country] : undefined, client_ip_address: m.ip, client_user_agent: m.ua, fbp: m.fbp, fbc: m.fbc },
-        custom_data: { value: c.value, currency: c.currency, order_id: c.order_number },
+        user_data: metaUserData(m),
+        custom_data: { value: c.value, currency: c.currency, order_id: c.order_number, content_type: 'product', ...(c.product_id ? { content_ids: [c.product_id] } : {}) },
       }],
       access_token: token,
       ...(c.capi_test_code ? { test_event_code: c.capi_test_code } : {}),
@@ -232,25 +265,43 @@ function conversionRequest(c: Row, m: Record<string, string | undefined>, source
   };
 }
 
+/** The retry waits as written in production; a test server with a fast job tick waits proportionally less. */
+const capiBackoffMs = (attempts: number) => CAPI_BACKOFF[attempts - 1] * 1000 * Math.min(1, config.jobMs / 10_000);
+
 export async function drainConversions(): Promise<number> {
-  const due = all(`SELECT c.*, o.match, o.page_id, o.order_number, p.platform, p.pixel_id, p.capi_token, p.capi_test_code FROM conversions c JOIN orders o ON o.id=c.order_id JOIN pixels p ON p.id=c.pixel_row WHERE c.status='pending' AND c.next_at<=? LIMIT 50`, Date.now());
+  const due = all(`SELECT c.*, o.match, o.page_id, o.order_number, o.workspace_id, p.platform, p.pixel_id, p.capi_token, p.capi_test_code, p.capi_dataset FROM conversions c JOIN orders o ON o.id=c.order_id JOIN pixels p ON p.id=c.pixel_row WHERE c.status='pending' AND c.next_at<=? LIMIT 50`, Date.now());
   let sent = 0;
   for (const c of due) {
+    let token: string | undefined;
+    // Every call is logged with what the platform answered: the proof the events reach it (capi.ts).
+    const target = { workspaceId: c.workspace_id, pixelRow: c.pixel_row, platform: c.platform, pixelId: c.pixel_id, eventName: c.event_name, eventId: c.event_id, orderId: c.order_id, orderNumber: c.order_number };
+    let outcome: Outcome;
     try {
+      token = decrypt(c.capi_token);
       const m = JSON.parse(c.match ?? '{}');
-      const page = get('SELECT slug FROM pages WHERE id=?', c.page_id);
-      const req = conversionRequest(c, m, `${config.publicBase}/lp/${page?.slug ?? ''}`);
+      const page = get('SELECT slug, product_id FROM pages WHERE id=?', c.page_id);
+      const req = conversionRequest({ ...c, product_id: page?.product_id }, m, `${config.publicBase}/lp/${page?.slug ?? ''}`);
       const r = await fetch(req.url, { method: 'POST', headers: { 'content-type': 'application/json', ...req.headers }, body: JSON.stringify(req.body), signal: AbortSignal.timeout(10_000) });
-      if (!r.ok) throw new Error(`${c.platform} ${r.status}: ${(await r.text()).slice(0, 200)}`);
-      // TikTok answers 200 with its own code when it refuses the event.
-      if (c.platform === 'TIKTOK') { const t = await r.json().catch(() => ({})) as { code?: number; message?: string }; if (t.code) throw new Error(`TIKTOK ${t.code}: ${String(t.message).slice(0, 200)}`); }
+      const text = (await r.text()).slice(0, 2000);
+      if (c.platform === 'META') outcome = metaOutcome(r.status, text, token);
+      else {
+        // TikTok answers 200 with its own code when it refuses the event.
+        let tt: { code?: number; message?: string } = {};
+        if (c.platform === 'TIKTOK') { try { tt = JSON.parse(text); } catch { /* not JSON */ } }
+        const ok = r.ok && !tt.code;
+        outcome = { ok, httpStatus: r.status, eventsReceived: null, fbtraceId: null, errorCode: tt.code ?? null, errorSubcode: null, errorMessage: ok ? null : scrub(`${c.platform} ${r.status}: ${tt.code ? `${tt.code} ${tt.message}` : text}`, token) };
+      }
+    } catch (e) { outcome = networkOutcome(e, token); }
+    logCapi(target, outcome);
+    if (outcome.ok) {
       run(`UPDATE conversions SET status='sent', last_error=NULL WHERE id=?`, c.id);
       sent++;
-    } catch (e) {
-      const attempts = c.attempts + 1;
-      if (attempts > CAPI_BACKOFF.length) run(`UPDATE conversions SET status='failed', attempts=?, last_error=? WHERE id=?`, attempts, String(e), c.id);
-      else run(`UPDATE conversions SET attempts=?, next_at=?, last_error=? WHERE id=?`, attempts, Date.now() + CAPI_BACKOFF[attempts - 1] * 1000, String(e), c.id);
+      continue;
     }
+    const why = `${c.platform} ${outcome.httpStatus}${outcome.errorCode != null ? ` #${outcome.errorCode}` : ''}: ${outcome.errorMessage ?? ''}`.slice(0, 300);
+    const attempts = c.attempts + 1;
+    if (attempts > CAPI_BACKOFF.length) run(`UPDATE conversions SET status='failed', attempts=?, last_error=? WHERE id=?`, attempts, why, c.id);
+    else run(`UPDATE conversions SET attempts=?, next_at=?, last_error=? WHERE id=?`, attempts, Date.now() + capiBackoffMs(attempts), why, c.id);
   }
   return sent;
 }
@@ -277,6 +328,9 @@ export function handleOmsEvent(event: string, data: Record<string, any>): void {
   if (field === 'confirmed' || field === 'delivered') {
     enqueueConversions(o.id, field, typeof data.total === 'number' ? data.total : o.total, data.currency ?? o.currency);
   }
+  // «التحويلات المخصّصة» at «تأكّد الطلب» / «استلم ودفع»: the adapter alone reads the OMS's event (pixel-scope.ts).
+  const moment = omsStatusMoment({ event, data });
+  if (moment) enqueueCustom(o.id, moment, typeof data.total === 'number' ? data.total : o.total, typeof data.currency === 'string' ? data.currency : o.currency);
 }
 
 // ── custom domains ──────────────────────────────────────────────────────
@@ -341,7 +395,7 @@ export function startJobs() {
     if (busy) return;
     busy = true;
     try {
-      runScheduledPublishes(); await drainOutbox(); await drainConversions(); await drainTelegram(); await drainCarts(); await drainChatRelay();
+      runScheduledPublishes(); await drainOutbox(); await drainConversions(); await drainCustomConversions(); await drainTelegram(); await drainCarts(); await drainChatRelay();
       if (await drainImages()) purgePage(); // the next visitor gets the compressed photo
     } catch (e) { console.error('[jobs]', e); }
     finally { busy = false; }

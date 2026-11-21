@@ -106,6 +106,25 @@ export interface OmsOrderInput {
   client_user_agent?: string;
   /** §4: the choice for every piece, when the product has variants. Never sent for a product without. */
   units?: OmsUnit[];
+  /** §4 «بيانات المطابقة»: optional, additive; what the OMS needs for its own matching server events. No name/phone/address. */
+  fbp?: string;
+  fbc?: string;
+  event_source_url?: string;
+  /** = event_id: the browser pixel's event id for the order event (Purchase or Lead). */
+  browser_event_id?: string;
+  /** The first enabled Meta pixel that runs on this page. */
+  pixel_id?: string;
+  utm_source?: string;
+  utm_medium?: string;
+  utm_campaign?: string;
+  utm_content?: string;
+  utm_term?: string;
+  ad_id?: string;
+  ad_name?: string;
+  page_id?: string;
+  page_slug?: string;
+  /** Present only when this page's custom conversions are on: Pages sends them, the OMS skips its own for this order. */
+  cc_sender?: 'pages';
 }
 
 export interface OmsPostOrderOffer {
