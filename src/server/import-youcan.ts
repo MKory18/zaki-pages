@@ -5,7 +5,8 @@ import { isIP } from 'node:net';
 import { adminApp } from './admin.ts';
 import { config } from './config.ts';
 import { isPrivateAddress } from './net-guard.ts';
-import { oms } from './oms.ts';
+import { omsFor } from './oms.ts';
+import { activeCountry } from './countries.ts';
 import { norm, parseYouCan, sectionsFrom } from './youcan-parse.ts';
 
 async function fetchPage(url: string): Promise<string> {
@@ -40,7 +41,7 @@ adminApp.post('/import/youcan', async (c) => {
   let productId: string | null = null;
   if (productName) {
     try {
-      const list = await oms.listProducts();
+      const list = await omsFor(activeCountry(c.get('user'))).listProducts();
       const want = norm(productName);
       productId = (list.find((p) => norm(p.name) === want) ?? list.find((p) => want.includes(norm(p.name)) || norm(p.name).includes(want)))?.id ?? null;
     } catch { /* the page is still built; the product can be linked later */ }

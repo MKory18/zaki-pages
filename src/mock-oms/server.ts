@@ -95,7 +95,16 @@ const seq = { n: 0 };
 let forcedDown = false;
 let keyRevoked = false;
 /** System tokens the mock accepts besides OMS_API_KEY. */
-const systemTokens = new Set<string>();
+// A system token minted on «توكنات الأنظمة»: bound to one country («البلد»), or null for every country.
+const systemTokens = new Map<string, string | null>();
+/** Every call and the key it carried (its last 6 characters, or 'env'): which country's token went where. */
+const callLog: { key: string; method: string; path: string }[] = [];
+const keyTail = (presented: string) => (presented === KEY ? 'env' : presented.slice(-6));
+const presentedOf = (c: { req: { header: (n: string) => string | undefined } }) => /^Bearer\s+(\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1] ?? '';
+/** The country the calling key is bound to; null = every country (the environment's key, or an unbound system token). */
+const boundOf = (c: { req: { header: (n: string) => string | undefined } }): string | null => systemTokens.get(presentedOf(c)) ?? null;
+/** May this key touch something of that country? */
+const sees = (c: { req: { header: (n: string) => string | undefined } }, country: string | null | undefined) => { const b = boundOf(c); return !b || b === country; };
 /** Which token each accepted call carried: 'env' or the system token's last 6 characters (a test reads it). */
 const authLog: string[] = [];
 
@@ -179,18 +188,20 @@ app.use('/api/v1/landing/*', async (c, next) => {
   const presented = /^Bearer\s+(\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1] ?? '';
   // The environment's landing key, or a system token minted on «توكنات الأنظمة» (added by /__mock/tokens).
   if (keyRevoked || !(presented === KEY || systemTokens.has(presented))) return c.json(envelope('TOKEN_INVALID'), 401);
-  authLog.push(presented === KEY ? 'env' : presented.slice(-6));
-  if (authLog.length > 500) authLog.shift();
+  // The staff-updates reader polls every few seconds (and an older key may keep reading the threads it opened): kept apart.
+  if (!c.req.path.endsWith('/chat/updates')) { authLog.push(keyTail(presented)); if (authLog.length > 500) authLog.shift(); }
+  callLog.push({ key: keyTail(presented), method: c.req.method, path: c.req.path.replace('/api/v1/landing', '') });
+  if (callLog.length > 2000) callLog.shift();
   await next();
 });
 const api = new Hono();
 api.get('/health', (c) => c.json({ ok: true }));
-api.get('/products', (c) => c.json({ products: products.map((p) => productView(p)) }));
-api.get('/products/:id', (c) => { const p = products.find((x) => x.id === c.req.param('id')); return p ? c.json(productView(p, true)) : c.json(envelope('NOT_FOUND'), 404); });
-api.get('/geo/:country', (c) => c.json({ country: c.req.param('country'), regions: (REGIONS[c.req.param('country')] ?? []).map(({ id, name }) => ({ id, name })) }));
+api.get('/products', (c) => c.json({ products: products.filter((p) => sees(c, p.country)).map((p) => productView(p)) }));
+api.get('/products/:id', (c) => { const p = products.find((x) => x.id === c.req.param('id')); return p && sees(c, p.country) ? c.json(productView(p, true)) : c.json(envelope('NOT_FOUND'), 404); });
+api.get('/geo/:country', (c) => !sees(c, c.req.param('country')) ? c.json(envelope('NOT_FOUND'), 404) : c.json({ country: c.req.param('country'), regions: (REGIONS[c.req.param('country')] ?? []).map(({ id, name }) => ({ id, name })) }));
 api.get('/quote', (c) => {
   const p = products.find((x) => x.id === c.req.query('productId'));
-  if (!p) return c.json({ error: 'هذا العرض لم يعد متاحًا' }, 409);
+  if (!p || !sees(c, p.country)) return c.json({ error: 'هذا العرض لم يعد متاحًا' }, 409);
   const city = c.req.query('city') ?? '';
   if (!REGIONS[p.country]?.some((r) => r.name === city)) return c.json({ error: 'يرجى اختيار المدينة من القائمة.', fieldErrors: { city: 'يرجى اختيار المدينة من القائمة.' } }, 400);
   const offerId = c.req.query('offerId') ?? '';
@@ -212,6 +223,8 @@ api.post('/orders', async (c) => {
   const b = await c.req.json();
   const p = products.find((x) => x.id === b.productId);
   if (!p) return c.json({ error: 'هذا المنتج غير متاح للطلب حاليًا' }, 400);
+  // A key bound to another country: refused, nothing written.
+  if (!sees(c, p.country)) return c.json({ error: 'هذا العرض لم يعد متاحًا' }, 409);
   if (p.status !== 'ACTIVE' || !p.storeActive) return c.json({ error: 'هذه الصفحة لا تقبل الطلبات حاليًا' }, 409);
   const live = p.offers.filter((o) => !o.postOrder);
   if (live.length && !live.some((o) => o.id === b.offerId && (!o.endsAt || Date.parse(o.endsAt) > Date.now())))
@@ -247,6 +260,7 @@ api.post('/orders/:n/post-order-offer', async (c) => {
   if (!c.req.header('idempotency-key')) return c.json(envelope('IDEMPOTENCY_KEY_REQUIRED'), 400);
   const o = orders.find((x) => x.orderNumber === c.req.param('n'));
   const b = await c.req.json();
+  if (o && !sees(c, products.find((x) => x.id === o.productId)?.country)) return c.json(envelope('No such order'), 404);
   if (!o || b.token !== o.token) return c.json({ error: 'الرمز غير صالح' }, 401);
   const p = products.find((x) => x.id === o.productId)!;
   if (o.swapped) return c.json({ error: 'هذا العرض مضاف لطلبك', reason: 'ALREADY_ADDED' }, 409);
@@ -285,14 +299,15 @@ function chatView(o: Stored) {
     total: q.net, cod: q.cod, deliveryFee: q.deliveryFee, deliveryIncluded: q.deliveryIncluded, feeKnown: q.feeKnown, feeExact: q.feeExact,
   };
 }
-function owned(n: string, token: unknown): Stored | number {
+function owned(n: string, token: unknown, bound: string | null = null): Stored | number {
   const o = orders.find((x) => x.orderNumber === n);
   if (!o) return 404;
+  if (bound && products.find((x) => x.id === o.productId)?.country !== bound) return 404;
   if (token !== o.token || Date.now() - o.at > 72 * 3600_000) return 401;
   return o;
 }
 api.get('/orders/:n', (c) => {
-  const o = owned(c.req.param('n'), c.req.query('token'));
+  const o = owned(c.req.param('n'), c.req.query('token'), boundOf(c));
   if (o === 404) return c.json(envelope('NOT_FOUND'), 404);
   if (o === 401) return c.json({ error: 'الرمز غير صالح' }, 401);
   return c.json(chatView(o as Stored));
@@ -303,7 +318,7 @@ api.post('/orders/:n/:action{confirm|cancel|address|offer|follow-up}', async (c)
   // The real door requires a key on every write.
   if (!key) return c.json(envelope('IDEMPOTENCY_KEY_REQUIRED'), 400);
   const b = await c.req.json().catch(() => ({}));
-  const o = owned(c.req.param('n'), b.token);
+  const o = owned(c.req.param('n'), b.token, boundOf(c));
   if (o === 404) return c.json(envelope('NOT_FOUND'), 404);
   if (o === 401) return c.json({ error: 'الرمز غير صالح' }, 401);
   const ord = o as Stored;
@@ -360,7 +375,12 @@ api.post('/abandoned-carts', async (c) => {
   if (!c.req.header('idempotency-key')) return c.json(envelope('IDEMPOTENCY_KEY_REQUIRED'), 400);
   const b = await c.req.json().catch(() => ({}));
   if (typeof b.externalId !== 'string' || !b.externalId || typeof b.phone !== 'string' || !b.phone) return c.json({ error: 'بيانات السلة ناقصة' }, 400);
+  // A bound key stamps its own country; a body that names another one is refused.
+  const bound = boundOf(c);
+  if (bound && b.country && b.country !== bound) return c.json({ error: 'البلد لا يطابق مفتاح النظام' }, 400);
+  if (bound) b.country = bound;
   const had = carts.get(b.externalId);
+  if (had && !sees(c, had.country as string)) return c.json(envelope('NOT_FOUND'), 404);
   // A cart the team already worked on keeps its status; only its data changes.
   carts.set(b.externalId, { ...b, status: had?.status ?? 'NEW', updates: (had?.updates ?? 0) + 1 });
   return c.json({ id: `cart-${b.externalId.slice(0, 8)}`, status: carts.get(b.externalId)!.status }, had ? 200 : 201);
@@ -368,14 +388,14 @@ api.post('/abandoned-carts', async (c) => {
 api.post('/abandoned-carts/:id/recovered', async (c) => {
   if (!c.req.header('idempotency-key')) return c.json(envelope('IDEMPOTENCY_KEY_REQUIRED'), 400);
   const cart = carts.get(c.req.param('id'));
-  if (!cart) return c.json(envelope('NOT_FOUND'), 404);
+  if (!cart || !sees(c, cart.country as string)) return c.json(envelope('NOT_FOUND'), 404);
   const b = await c.req.json().catch(() => ({}));
   cart.status = 'RECOVERED'; cart.orderNumber = b.orderNumber ?? null;
   return c.json({ status: 'RECOVERED' });
 });
 // §11: «رسائل اللاندينج» — every chat conversation relayed line by line (each line once, by its id), and what the staff do
 // read back in order behind a cursor. The staff's side is driven by the dev controls below.
-type ChatThread = { meta: Record<string, unknown>; lines: { id: string; role: string; text: string; images?: string[] }[]; botPaused: boolean; relays: number };
+type ChatThread = { meta: Record<string, unknown>; lines: { id: string; role: string; text: string; images?: string[] }[]; botPaused: boolean; relays: number; country: string | null; key: string };
 export const chatThreads = new Map<string, ChatThread>();
 const chatEvents: { seq: number; id: string; sessionId: string; kind: 'staff' | 'paused' | 'resumed'; text?: string; at: string }[] = [];
 let chatOff = false;
@@ -385,7 +405,10 @@ api.post('/chat/messages', async (c) => {
   const b = await c.req.json().catch(() => ({}));
   if (typeof b.sessionId !== 'string' || !b.sessionId) return c.json({ error: 'المحادثة تحتاج معرّفها (sessionId).' }, 400);
   const had = chatThreads.get(b.sessionId);
-  const t: ChatThread = had ?? { meta: {}, lines: [], botPaused: false, relays: 0 };
+  // A bound key sees only its country's threads; a thread an every-country key opened (country null) is not one of them.
+  const bound = boundOf(c);
+  if (had && bound && had.country !== bound) return c.json(envelope('No such thread'), 404);
+  const t: ChatThread = had ?? { meta: {}, lines: [], botPaused: false, relays: 0, country: bound, key: keyTail(presentedOf(c)) };
   const { messages, ...meta } = b;
   for (const [k, v] of Object.entries(meta)) if (v !== null && v !== undefined && v !== '') t.meta[k] = v;
   let written = 0;
@@ -400,7 +423,8 @@ api.post('/chat/messages', async (c) => {
 api.get('/chat/updates', (c) => {
   if (chatOff) return c.html('<h1>404</h1>', 404);
   const after = Number(c.req.query('after') ?? 0);
-  const out = chatEvents.filter((e) => e.seq > after).slice(0, 200);
+  const bound = boundOf(c);
+  const out = chatEvents.filter((e) => e.seq > after && (!bound || chatThreads.get(e.sessionId)?.country === bound)).slice(0, 200);
   return c.json({ updates: out.map((e) => ({ ...e, seq: String(e.seq) })), cursor: String(out.at(-1)?.seq ?? after), more: false });
 });
 const chatEvent = (sessionId: string, kind: 'staff' | 'paused' | 'resumed', text?: string) =>
@@ -440,12 +464,13 @@ async function emit(event: string, data: object) {
 app.get('/__mock/orders', (c) => c.json({ orders }));
 app.post('/__mock/down', async (c) => { forcedDown = (await c.req.json()).down; return c.json({ forcedDown }); });
 app.post('/__mock/tokens', async (c) => {
-  const b = await c.req.json() as { add?: string; revoke?: string };
-  if (b.add) systemTokens.add(b.add);
+  const b = await c.req.json() as { add?: string; revoke?: string; country?: string };
+  if (b.add) systemTokens.set(b.add, b.country ?? null);
   if (b.revoke) systemTokens.delete(b.revoke);
   return c.json({ count: systemTokens.size });
 });
 app.get('/__mock/auth-log', (c) => c.json({ log: authLog }));
+app.get('/__mock/calls', (c) => c.json({ calls: callLog }));
 app.post('/__mock/bad-key',async (c) => { keyRevoked = (await c.req.json()).bad; return c.json({ keyRevoked }); });
 app.post('/__mock/emit', async (c) => {
   const { event, orderNumber, productId } = await c.req.json();

@@ -1,5 +1,5 @@
 // The analytics screen: one period against the one before it, the funnel, and who the visitors were.
-import { adminApp } from './admin.ts';
+import { adminApp, here } from './admin.ts';
 import { all, get, type Row } from './db.ts';
 
 const METRICS = ['visitors', 'views', 'ics', 'orders', 'revenue', 'confirmed', 'delivered', 'cancelled', 'returned'] as const;
@@ -9,8 +9,10 @@ adminApp.get('/analytics', (c) => {
   const ws = (c.get('user') as Row).workspace_id;
   const days = Math.min(90, Math.max(1, Math.round(Number(c.req.query('days') ?? 30)) || 30));
   const pageId = c.req.query('pageId') ?? '';
-  const scope = pageId ? 'AND s.page_id=?' : '';
-  const a = pageId ? [ws, pageId] : [ws];
+  // The country the person works in: its pages, its carts, its orders.
+  const cc = here(c);
+  const scope = `AND p.country=?${pageId ? ' AND s.page_id=?' : ''}`;
+  const a = pageId ? [ws, cc, pageId] : [ws, cc];
   const since = `date('now','-${days - 1} day')`;
   const prevFrom = `date('now','-${days * 2 - 1} day')`;
   const from = `FROM stats_daily s JOIN pages p ON p.id=s.page_id WHERE p.workspace_id=? ${scope}`;
@@ -20,7 +22,7 @@ adminApp.get('/analytics', (c) => {
   const totals = get(`SELECT ${sums} ${from} AND s.day>=${since}`, ...a)!;
   const prev = get(`SELECT ${sums} ${from} AND s.day>=${prevFrom} AND s.day<${since}`, ...a)!;
 
-  const leadScope = pageId ? 'AND page_id=?' : '';
+  const leadScope = `AND page_id IN (SELECT id FROM pages WHERE country=?)${pageId ? ' AND page_id=?' : ''}`;
   const sinceMs = Date.parse(`${new Date(Date.now() - (days - 1) * 864e5).toISOString().slice(0, 10)}T00:00:00Z`);
   const leads = Number(get(`SELECT COUNT(*) n FROM leads WHERE workspace_id=? ${leadScope} AND created_at>=?`, ...a, sinceMs)?.n ?? 0);
 
@@ -28,9 +30,9 @@ adminApp.get('/analytics', (c) => {
   const dim = (name: string, limit = 30) => all(`SELECT s.key, SUM(s.views) views, SUM(s.ics) ics, SUM(s.orders) orders, SUM(s.revenue) revenue ${dimFrom} AND s.dim=? GROUP BY s.key ORDER BY views DESC, orders DESC LIMIT ${limit}`, ...a, name);
   const heat = all(`SELECT s.key, SUM(s.views) views ${dimFrom} AND s.dim='hw' GROUP BY s.key`, ...a);
 
-  const pages = all(`SELECT p.id, p.name, p.slug, ${sums} FROM stats_daily s JOIN pages p ON p.id=s.page_id WHERE p.workspace_id=? AND s.day>=${since} GROUP BY p.id ORDER BY orders DESC, views DESC LIMIT 50`, ws);
+  const pages = all(`SELECT p.id, p.name, p.slug, ${sums} FROM stats_daily s JOIN pages p ON p.id=s.page_id WHERE p.workspace_id=? AND p.country=? AND s.day>=${since} GROUP BY p.id ORDER BY orders DESC, views DESC LIMIT 50`, ws, cc);
   const sources = all(`SELECT s.source, SUM(s.views) views, SUM(s.orders) orders FROM stats_source s JOIN pages p ON p.id=s.page_id WHERE p.workspace_id=? ${scope} AND s.day>=${since} GROUP BY s.source ORDER BY views DESC LIMIT 15`, ...a);
-  const currency = get(`SELECT currency FROM orders WHERE workspace_id=? AND currency IS NOT NULL ORDER BY created_at DESC LIMIT 1`, ws)?.currency ?? '';
+  const currency = get(`SELECT o.currency FROM orders o JOIN pages p ON p.id=o.page_id WHERE o.workspace_id=? AND p.country=? AND o.currency IS NOT NULL ORDER BY o.created_at DESC LIMIT 1`, ws, cc)?.currency ?? '';
 
   // «فتح الكيبورد عند الضغط على اطلب»: visits and orders split by the setting each one ran with. Whatever the period
   // counted without the mark (before it existed, an older cached page, an order taken in the chat) is «unknown»: never guessed.
@@ -38,7 +40,7 @@ adminApp.get('/analytics', (c) => {
   // Orders: each order row's own autofocus column (orders that reached the OMS, by the day they were placed); NULL is unknown.
   const afViews = new Map(dim('af', 5).map((r) => [String(r.key), Number(r.views)]));
   const orderRows = all(`SELECT o.autofocus af, COUNT(*) n, COALESCE(SUM(o.total),0) revenue FROM orders o JOIN pages p ON p.id=o.page_id
-    WHERE p.workspace_id=? ${pageId ? 'AND o.page_id=?' : ''} AND o.status='sent' AND o.created_at>=? GROUP BY o.autofocus`, ...a, sinceMs);
+    WHERE p.workspace_id=? AND p.country=? ${pageId ? 'AND o.page_id=?' : ''} AND o.status='sent' AND o.created_at>=? GROUP BY o.autofocus`, ...a, sinceMs);
   const ord = (af: number | null) => orderRows.find((r) => (r.af ?? null) === af) ?? { n: 0, revenue: 0 };
   const row = (key: string, views: number, o: Row) => ({ key, views, orders: Number(o.n), revenue: Number(o.revenue) });
   const on = row('on', afViews.get('on') ?? 0, ord(1)), off = row('off', afViews.get('off') ?? 0, ord(0));

@@ -1,8 +1,11 @@
 // The only module that talks to the OMS (contracts/oms-lp.v1.md).
+// Every call is for ONE country and carries that country's token (oms-token.ts): `omsFor(country)` is the only way in,
+// so a page, order, cart or chat of one country can never be sent with another country's key.
 import { createHash } from 'node:crypto';
 import { config } from './config.ts';
 import { get, run } from './db.ts';
-import { omsToken, scrubToken } from './oms-token.ts';
+import { dropRetired, scrubToken, tokenFor } from './oms-token.ts';
+import { countries, legacyCountry, orDefault } from './countries.ts';
 import type { ChatAction, ChatOrder, OmsChatUpdate, OmsError, OmsGeo, OmsOrderCreated, OmsOrderInput, OmsProduct, OmsQuote, OmsOfferSwap } from '../shared/oms-types.ts';
 
 const BASE = '/api/v1/landing';
@@ -13,8 +16,12 @@ export class OmsRejected extends Error {
   constructor(status: number, body: OmsError) { super(body.error); this.status = status; this.body = body; }
 }
 
-async function call<T>(method: string, path: string, body?: unknown, extra: Record<string, string> = {}, timeoutMs = 7000): Promise<T> {
-  const headers: Record<string, string> = { authorization: `Bearer ${omsToken().token}`, ...extra };
+/** Who a call is for: the country whose token it carries, and (`pin`) the key an order or thread was first sent with. */
+export interface OmsKey { country: string; pin?: string | null }
+
+async function call<T>(key: OmsKey, method: string, path: string, body?: unknown, extra: Record<string, string> = {}, timeoutMs = 7000, token?: string): Promise<T> {
+  const t = token !== undefined ? { token, retired: false } : tokenFor(key.country, key.pin);
+  const headers: Record<string, string> = { authorization: `Bearer ${t.token}`, ...extra };
   if (body !== undefined) headers['content-type'] = 'application/json';
   let res: Response;
   try {
@@ -22,6 +29,8 @@ async function call<T>(method: string, path: string, body?: unknown, extra: Reco
   } catch (e) {
     throw new OmsDown(String(e));
   }
+  // A retired key the OMS no longer accepts is dropped: the next try goes with the country's key in use.
+  if (res.status === 401 && t.retired) dropRetired(t.token);
   if (res.status >= 500 || (res.status >= 300 && res.status < 400)) throw new OmsDown(`status ${res.status}`);
   const json = await res.json().catch(() => null) as (T & { error?: unknown }) | null;
   // A 404 page that is not JSON is a door this OMS does not have (an older release): named, so a caller can tell.
@@ -55,10 +64,19 @@ export async function pingOms(token: string): Promise<{ ok: true; ms: number } |
   return { ok: false, error: `نظام الطلبات ردّ بخطأ (${res.status})` };
 }
 
+/** The countries of the products a token lists (to tell which country a pasted token belongs to). Null when it cannot list. */
+export async function tokenCountries(token: string): Promise<string[] | null> {
+  try {
+    const r = await call<{ products: OmsProduct[] }>({ country: '' }, 'GET', '/products', undefined, {}, 20_000, token);
+    return [...new Set((r.products ?? []).map((p) => String(p.country ?? '').toUpperCase()).filter(Boolean))];
+  } catch { return null; }
+}
+
 const mem = new Map<string, { at: number; v: unknown }>();
 const TTL = 60_000;
 
-async function cached<T>(key: string, ttl: number, fetcher: () => Promise<T>): Promise<T | null> {
+/** `legacyKey`: the key the same snapshot had before countries (read only as a last resort, for the legacy country). */
+async function cached<T>(key: string, ttl: number, fetcher: () => Promise<T>, legacyKey?: string): Promise<T | null> {
   const hit = mem.get(key);
   if (hit && Date.now() - hit.at < ttl) return hit.v as T;
   try {
@@ -70,41 +88,65 @@ async function cached<T>(key: string, ttl: number, fetcher: () => Promise<T>): P
     if (e instanceof OmsRejected && e.status === 404) { mem.delete(key); run('DELETE FROM oms_cache WHERE key=?', key); return null; }
     // OMS unreachable: keep selling from the last known snapshot.
     if (hit) return hit.v as T;
-    const row = get('SELECT json FROM oms_cache WHERE key=?', key);
+    const row = get('SELECT json FROM oms_cache WHERE key=?', key) ?? (legacyKey ? get('SELECT json FROM oms_cache WHERE key=?', legacyKey) : undefined);
     return row ? JSON.parse(row.json) as T : null;
   }
 }
 
-export const oms = {
-  listProducts: () => call<{ products: OmsProduct[] }>('GET', '/products', undefined, {}, 20_000).then((r) => r.products),
-  product: (id: string) => cached(`p:${id}`, TTL, () => call<OmsProduct>('GET', `/products/${encodeURIComponent(id)}`)),
-  geo: (country: string) => cached(`g:${country}`, 3600_000, () => call<OmsGeo>('GET', `/geo/${encodeURIComponent(country)}`)),
-  /** §3. `units`: one variant id per piece (paid first, then free); left out, the quote is the offer's base price. */
-  quote: ({ units, ...q }: { productId: string; offerId: string; city: string; units?: string[] }) =>
-    call<OmsQuote>('GET', `/quote?${new URLSearchParams(units?.length ? { ...q, units: units.join(',') } : q)}`),
-  createOrder: (input: OmsOrderInput, idem: string) => call<OmsOrderCreated>('POST', '/orders', input, { 'idempotency-key': idem }, 9000),
-  /** §5. A different choice of pieces is a different request, so it carries its own key. */
-  addToOrder: (orderNumber: string, body: { token: string; offerId: string; units?: { variantId: string }[] }) =>
-    call<OmsOfferSwap>('POST', `/orders/${encodeURIComponent(orderNumber)}/post-order-offer`, body,
-      { 'idempotency-key': `upsell:${orderNumber}:${body.offerId}${body.units?.length ? `:${createHash('sha256').update(body.units.map((u) => u.variantId).join(',')).digest('hex').slice(0, 16)}` : ''}` }),
-  health: () => call<{ ok: boolean }>('GET', '/health', undefined, {}, 3000),
-  /** §9: an abandoned cart into the OMS's own list, upserted by externalId. */
-  putCart: (body: Record<string, unknown>, idem: string) => call<{ id: string; status: string }>('POST', '/abandoned-carts', body, { 'idempotency-key': idem }, 9000),
-  cartRecovered: (externalId: string, orderNumber: string | null, idem: string) =>
-    call<{ status: string }>('POST', `/abandoned-carts/${encodeURIComponent(externalId)}/recovered`, { orderNumber }, { 'idempotency-key': idem }, 9000),
-  chatOrder: (orderNumber: string, token: string, timeoutMs = 6000) =>
-    call<ChatOrder>('GET', `/orders/${encodeURIComponent(orderNumber)}?${new URLSearchParams({ token })}`, undefined, {}, timeoutMs),
-  /** A decision the customer made in the chat. Idempotent per key; the OMS writes the status, never this system. */
-  chatAction: (orderNumber: string, action: ChatAction, body: Record<string, unknown>, idem: string) =>
-    call<{ order: ChatOrder; already?: boolean }>('POST', `/orders/${encodeURIComponent(orderNumber)}/${action}`, body, { 'idempotency-key': idem }, 9000),
-  /** §11: one conversation's new lines into the OMS inbox «رسائل اللاندينج». Idempotent per line id on the OMS side. */
-  chatRelay: (body: Record<string, unknown>, idem: string) =>
-    call<{ threadId: string; botPaused: boolean; written: number }>('POST', '/chat/messages', body, { 'idempotency-key': idem }, 8000),
-  /** §11: what the staff did since `after` (replies, the bot paused or given back), for every conversation of this company. */
-  chatUpdates: (after: string) =>
-    call<{ updates: OmsChatUpdate[]; cursor: string; more?: boolean }>('GET', `/chat/updates?${new URLSearchParams({ after })}`, undefined, {}, 6000),
-  invalidate(productId?: string) {
-    if (productId) mem.delete(`p:${productId}`);
-    else for (const k of mem.keys()) if (k.startsWith('p:')) mem.delete(k);
-  },
-};
+/**
+ * Does this product belong under this country here? Its own country, or a country Pages has not been given (an
+ * every-country key lists those, and they stay sellable where they always were). A product of ANOTHER configured
+ * country never does: that country has its own pages and its own token.
+ */
+export function productBelongs(p: { country?: string | null }, cc: string): boolean {
+  const pc = String(p.country ?? '').toUpperCase();
+  return pc === cc || !pc || !countries().includes(pc);
+}
+
+/** The OMS, as one country sees it: every call carries that country's token (and `pin`, the key a retry must reuse). */
+export function omsFor(country: string, pin?: string | null) {
+  const cc = orDefault(country);
+  const key: OmsKey = { country: cc, pin };
+  const legacy = cc === legacyCountry();
+  return {
+    country: cc,
+    /** This country's products. An every-country key lists all countries: only this country's are kept. */
+    listProducts: () => call<{ products: OmsProduct[] }>(key, 'GET', '/products', undefined, {}, 20_000).then((r) => r.products.filter((p) => productBelongs(p, cc))),
+    product: (id: string) => cached(`p:${cc}:${id}`, TTL, () => call<OmsProduct>(key, 'GET', `/products/${encodeURIComponent(id)}`), legacy ? `p:${id}` : undefined),
+    geo: (country: string) => cached(`g:${cc}:${country}`, 3600_000, () => call<OmsGeo>(key, 'GET', `/geo/${encodeURIComponent(country)}`), legacy ? `g:${country}` : undefined),
+    /** §3. `units`: one variant id per piece (paid first, then free); left out, the quote is the offer's base price. */
+    quote: ({ units, ...q }: { productId: string; offerId: string; city: string; units?: string[] }) =>
+      call<OmsQuote>(key, 'GET', `/quote?${new URLSearchParams(units?.length ? { ...q, units: units.join(',') } : q)}`),
+    createOrder: (input: OmsOrderInput, idem: string) => call<OmsOrderCreated>(key, 'POST', '/orders', input, { 'idempotency-key': idem }, 9000),
+    /** §5. A different choice of pieces is a different request, so it carries its own key. */
+    addToOrder: (orderNumber: string, body: { token: string; offerId: string; units?: { variantId: string }[] }) =>
+      call<OmsOfferSwap>(key, 'POST', `/orders/${encodeURIComponent(orderNumber)}/post-order-offer`, body,
+        { 'idempotency-key': `upsell:${orderNumber}:${body.offerId}${body.units?.length ? `:${createHash('sha256').update(body.units.map((u) => u.variantId).join(',')).digest('hex').slice(0, 16)}` : ''}` }),
+    health: () => call<{ ok: boolean }>(key, 'GET', '/health', undefined, {}, 3000),
+    /** §9: an abandoned cart into the OMS's own list, upserted by externalId. */
+    putCart: (body: Record<string, unknown>, idem: string) => call<{ id: string; status: string }>(key, 'POST', '/abandoned-carts', body, { 'idempotency-key': idem }, 9000),
+    cartRecovered: (externalId: string, orderNumber: string | null, idem: string) =>
+      call<{ status: string }>(key, 'POST', `/abandoned-carts/${encodeURIComponent(externalId)}/recovered`, { orderNumber }, { 'idempotency-key': idem }, 9000),
+    chatOrder: (orderNumber: string, token: string, timeoutMs = 6000) =>
+      call<ChatOrder>(key, 'GET', `/orders/${encodeURIComponent(orderNumber)}?${new URLSearchParams({ token })}`, undefined, {}, timeoutMs),
+    /** A decision the customer made in the chat. Idempotent per key; the OMS writes the status, never this system. */
+    chatAction: (orderNumber: string, action: ChatAction, body: Record<string, unknown>, idem: string) =>
+      call<{ order: ChatOrder; already?: boolean }>(key, 'POST', `/orders/${encodeURIComponent(orderNumber)}/${action}`, body, { 'idempotency-key': idem }, 9000),
+    /** §11: one conversation's new lines into the OMS inbox «رسائل اللاندينج». Idempotent per line id on the OMS side. */
+    chatRelay: (body: Record<string, unknown>, idem: string) =>
+      call<{ threadId: string; botPaused: boolean; written: number }>(key, 'POST', '/chat/messages', body, { 'idempotency-key': idem }, 8000),
+  };
+}
+export type Oms = ReturnType<typeof omsFor>;
+
+/** §11: what the staff did since `after`, for the conversations this token sees (a country-bound key: its country only). */
+export const chatUpdatesWith = (token: string, after: string) =>
+  call<{ updates: OmsChatUpdate[]; cursor: string; more?: boolean }>({ country: '' }, 'GET', `/chat/updates?${new URLSearchParams({ after })}`, undefined, {}, 6000, token);
+
+/** A product's snapshot changed in the OMS: forgotten under every country. */
+export function invalidate(productId?: string) {
+  for (const k of mem.keys()) {
+    if (!k.startsWith('p:')) continue;
+    if (!productId || k.endsWith(`:${productId}`)) mem.delete(k);
+  }
+}

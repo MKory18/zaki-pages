@@ -2,7 +2,7 @@
 // order, and the log of real conversations with customers.
 import type { Context, Next } from 'hono';
 import { streamSSE } from 'hono/streaming';
-import { adminApp } from './admin.ts';
+import { adminApp, here } from './admin.ts';
 import { all, audit, get, rateLimit, type Row } from './db.ts';
 import { config } from './config.ts';
 import { profileOf, profileSchema, saveProfile, SandboxRefused } from './assistant.ts';
@@ -47,7 +47,7 @@ adminApp.post('/assistant/test', atLeast('editor'), async (c) => {
   const b = await c.req.json().catch(() => ({})) as { productId?: unknown; pageId?: unknown };
   const pageId = typeof b.pageId === 'string' ? b.pageId : '';
   if (!pageId && (typeof b.productId !== 'string' || !b.productId)) return c.json({ error: 'اختار منتج أو صفحة' }, 400);
-  try { return c.json(await openSandbox(ws(c), String(b.productId ?? ''), pageId)); } catch (e) {
+  try { return c.json(await openSandbox(ws(c), String(b.productId ?? ''), pageId, here(c))); } catch (e) {
     if (e instanceof SandboxRefused || e instanceof OmsRejected) return c.json({ error: e instanceof SandboxRefused ? e.body.error : e.body.error }, e.status as 400);
     if (e instanceof OmsDown) return c.json({ error: 'تعذر الوصول إلى نظام الطلبات الآن' }, 503);
     throw e;
@@ -85,10 +85,10 @@ adminApp.get('/chats', (c) => {
   // BLOCKED is not a state: the conversation keeps its own, and the flag says the assistant stopped.
   const where = state === 'BLOCKED' ? 'AND s.blocked_at>0' : state && STATES.includes(state) ? 'AND s.state=?' : '';
   const rows = all(`SELECT s.id, s.order_number, s.state, s.outcome, s.details, s.user_msgs, s.created_at, s.updated_at, s.order_json, s.blocked_at, p.name page_name, p.slug
-    FROM chat_sessions s LEFT JOIN pages p ON p.id=s.page_id WHERE s.workspace_id=? AND s.sandbox=0 ${where}
-    ORDER BY s.created_at DESC LIMIT 200`, ...[ws(c), ...(where.includes('?') ? [state!] : [])]);
-  const counts = Object.fromEntries(all(`SELECT state, COUNT(*) n FROM chat_sessions WHERE workspace_id=? AND sandbox=0 AND created_at>? GROUP BY state`, ws(c), Date.now() - 30 * 864e5).map((r) => [r.state, r.n]));
-  const blocked = get(`SELECT COUNT(*) n FROM chat_sessions WHERE workspace_id=? AND sandbox=0 AND blocked_at>0`, ws(c))!.n;
+    FROM chat_sessions s LEFT JOIN pages p ON p.id=s.page_id WHERE s.workspace_id=? AND s.country=? AND s.sandbox=0 ${where}
+    ORDER BY s.created_at DESC LIMIT 200`, ...[ws(c), here(c), ...(where.includes('?') ? [state!] : [])]);
+  const counts = Object.fromEntries(all(`SELECT state, COUNT(*) n FROM chat_sessions WHERE workspace_id=? AND country=? AND sandbox=0 AND created_at>? GROUP BY state`, ws(c), here(c), Date.now() - 30 * 864e5).map((r) => [r.state, r.n]));
+  const blocked = get(`SELECT COUNT(*) n FROM chat_sessions WHERE workspace_id=? AND country=? AND sandbox=0 AND blocked_at>0`, ws(c), here(c))!.n;
   return c.json({
     counts, blocked: Number(blocked),
     chats: rows.map((r) => {

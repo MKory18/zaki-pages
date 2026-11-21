@@ -5,8 +5,9 @@ import { z } from 'zod';
 import { all, audit, get, rateLimit, run, tx, uid, type Row } from './db.ts';
 import { config } from './config.ts';
 import { domainToken, encrypt, hashPassword, secretHint, decrypt, sha256, signPreview, verifyPassword } from './secrets.ts';
-import { oms, OmsDown, OmsRejected, pingOms } from './oms.ts';
+import { invalidate, omsFor, OmsDown, OmsRejected, pingOms, productBelongs, tokenCountries, type Oms } from './oms.ts';
 import { clearOmsToken, omsToken, omsTokenProblem, omsTokenView, saveOmsToken } from './oms-token.ts';
+import { activeCountry, addCountry, countries, countryName, isCountry, orDefault, removeCountry, removeCountryProblem } from './countries.ts';
 import { COUNTRIES, SCOPES, scopeOf } from '../shared/pixel-scope.ts';
 import { pixelStatus, verifyMetaToken } from './capi.ts';
 import { retryCartsNow } from './carts.ts';
@@ -86,9 +87,19 @@ adminApp.post('/logout', (c) => {
 });
 function meOf(u: Row) {
   let prefs = {}; try { prefs = JSON.parse(u.prefs || '{}'); } catch { /* defaults */ }
-  return { id: u.id, email: u.email, name: u.name || '', role: u.role, prefs };
+  // The country this person works in (the switcher at the top), and the countries there are.
+  return { id: u.id, email: u.email, name: u.name || '', role: u.role, prefs, country: activeCountry(u), countries: countries().map((code) => ({ code, name: countryName(code) })) };
 }
+/** The country the person making this request works in. */
+export const here = (c: Context<Env>): string => activeCountry(c.get('user'));
 adminApp.get('/me', (c) => c.json(meOf(c.get('user'))));
+/** The switcher: every list after this is this country's. Kept per person, so the next visit opens on it. */
+adminApp.put('/me/country', async (c) => {
+  const b = await c.req.json().catch(() => ({})) as { country?: unknown };
+  if (!isCountry(b.country)) return c.json({ error: 'البلد غير موجود' }, 400);
+  run('UPDATE users SET country=? WHERE id=?', b.country, c.get('user').id);
+  return c.json(meOf(get('SELECT * FROM users WHERE id=?', c.get('user').id)!));
+});
 
 function omsFail(c: Context, e: unknown) {
   if (e instanceof OmsRejected) return c.json(e.body, e.status as 400);
@@ -97,13 +108,14 @@ function omsFail(c: Context, e: unknown) {
 }
 
 adminApp.get('/products', async (c) => {
-  try { return c.json({ products: await oms.listProducts() }); } catch (e) { return omsFail(c, e); }
+  try { return c.json({ products: await omsFor(here(c)).listProducts() }); } catch (e) { return omsFail(c, e); }
 });
 
 adminApp.get('/status', async (c) => {
-  let omsOk = false; try { omsOk = (await oms.health()).ok; } catch { /* shown as down */ }
+  const cc = here(c);
+  let omsOk = false; try { omsOk = (await omsFor(cc).health()).ok; } catch { /* shown as down */ }
   const ws = c.get('user').workspace_id;
-  const q = (s: string) => get(`SELECT COUNT(*) n FROM orders WHERE workspace_id=? AND status='${s}'`, ws)!.n as number;
+  const q = (s: string) => get(`SELECT COUNT(*) n FROM orders o JOIN pages p ON p.id=o.page_id WHERE o.workspace_id=? AND p.country=? AND o.status='${s}'`, ws, cc)!.n as number;
   return c.json({ oms: omsOk, queued: q('queued'), dead: q('dead'), failedConversions: get(`SELECT COUNT(*) n FROM conversions WHERE status='failed'`)!.n });
 });
 
@@ -114,7 +126,7 @@ function summary(p: Row) {
   const draft = JSON.parse(p.draft);
   const design = draft.theme?.design ?? '';
   return {
-    id: p.id, slug: p.slug, name: p.name, kind: p.kind ?? 'landing', productId: p.product_id, status: p.status, publishAt: p.publish_at, publishedAt: p.published_at, updatedAt: p.updated_at,
+    id: p.id, slug: p.slug, name: p.name, kind: p.kind ?? 'landing', country: p.country ?? '', productId: p.product_id, status: p.status, publishAt: p.publish_at, publishedAt: p.published_at, updatedAt: p.updated_at,
     hasUnpublished: p.status === 'published' && p.live !== p.draft, design, designName: designById(design)?.name ?? '', accent: draft.theme?.accent ?? '#0f766e',
     thumb: thumbOf(p.live || p.draft), views7: s.v, orders7: s.o, revenue7: s.r,
   };
@@ -129,7 +141,7 @@ export function thumbOf(json: string): string {
   return r?.url480 || src;
 }
 
-adminApp.get('/pages', (c) => c.json({ pages: all('SELECT * FROM pages WHERE workspace_id=? ORDER BY updated_at DESC', c.get('user').workspace_id).map(summary) }));
+adminApp.get('/pages', (c) => c.json({ pages: all('SELECT * FROM pages WHERE workspace_id=? AND country=? ORDER BY updated_at DESC', c.get('user').workspace_id, here(c)).map(summary) }));
 
 const createBody = z.object({ name: z.string().trim().min(1, 'اسم الصفحة مطلوب').max(80), slug: z.string().optional(), productId: z.string().nullable().default(null), structure: z.string().optional(), design: z.string().optional() });
 
@@ -143,8 +155,11 @@ adminApp.post('/pages', need('editor'), async (c) => {
   const parsed = createBody.safeParse(await c.req.json().catch(() => ({})));
   if (!parsed.success) return c.json({ error: parsed.error.issues[0].message }, 400);
   const b = parsed.data;
-  const product = b.productId ? await oms.product(b.productId) : null;
+  // A new page is the country the person works in: its products, its token.
+  const cc = here(c);
+  const product = b.productId ? await omsFor(cc).product(b.productId) : null;
   if (b.productId && !product) return c.json({ error: 'المنتج غير موجود في نظام الطلبات' }, 400);
+  if (product && !productBelongs(product, cc)) return c.json({ error: wrongCountry(product.country, cc) }, 400);
   const slug = b.slug ? b.slug.trim().toLowerCase() : uniqueSlug(suggestSlug(product?.sku || b.name));
   const problem = slugProblem(slug);
   if (problem) return c.json({ error: problem }, 400);
@@ -153,7 +168,7 @@ adminApp.post('/pages', need('editor'), async (c) => {
     ? buildContent(b.structure, b.design ?? DESIGNS[0].id, product ?? undefined)
     : { v: 1, theme: themeSchema.parse({ ...(designById(b.design ?? '') ?? DESIGNS[0]).theme, design: b.design ?? DESIGNS[0].id }), sections: starterSections(), seo: { title: '', description: '', image: '', noindex: false } };
   const u = c.get('user'), id = uid(), now = Date.now();
-  run('INSERT INTO pages(id,workspace_id,slug,name,product_id,draft,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)', id, u.workspace_id, slug, b.name, b.productId, JSON.stringify(content), now, now);
+  run('INSERT INTO pages(id,workspace_id,slug,name,product_id,draft,created_at,updated_at,country) VALUES(?,?,?,?,?,?,?,?,?)', id, u.workspace_id, slug, b.name, b.productId, JSON.stringify(content), now, now, cc);
   audit(u.workspace_id, u.email, 'page.create', id, { slug });
   return c.json({ id, slug });
 });
@@ -165,7 +180,10 @@ async function pageDetail(p: Row) {
 
 adminApp.get('/pages/:id', async (c) => { const p = pageOf(c); return p ? c.json(await pageDetail(p)) : c.json({ error: 'الصفحة غير موجودة' }, 404); });
 
-function countdownRefused(content: PageContent, product: Awaited<ReturnType<typeof oms.product>>): string | null {
+/** A product of another country Pages sells in belongs to that country's pages. */
+export const wrongCountry = (productCountry: string, cc: string) => `هالمنتج من ${countryName(productCountry)} وإنت شغّال على ${countryName(cc)}: بدّل البلد من فوق وأنشئ الصفحة هناك`;
+
+function countdownRefused(content: PageContent, product: Awaited<ReturnType<Oms['product']>>): string | null {
   const wants = content.sections.some((s) => s.enabled && s.type === 'urgency' && s.countdown === 'offer');
   if (!wants) return null;
   const has = product?.offers.some((o) => o.endsAt && Date.parse(o.endsAt) > Date.now());
@@ -182,7 +200,7 @@ adminApp.put('/pages/:id/draft', need('editor'), async (c) => {
   if (b.baseRev !== p.rev) return c.json({ error: 'الصفحة تعدّلت من نافذة أخرى', code: 'CONFLICT', rev: p.rev }, 409);
   const parsed = contentSchema.safeParse(b.content);
   if (!parsed.success) return c.json({ error: contentRefusal(parsed.error, b.content) }, 400);
-  const product = p.product_id ? await oms.product(p.product_id) : null;
+  const product = p.product_id ? await omsFor(p.country).product(p.product_id) : null;
   const refused = countdownRefused(parsed.data, product);
   if (refused) return c.json({ error: refused }, 400);
   const u = c.get('user');
@@ -194,6 +212,7 @@ adminApp.put('/pages/:id/draft', need('editor'), async (c) => {
 });
 
 const renderCtx = async (p: Row, content: PageContent) => {
+  const oms = omsFor(p.country);
   const product = p.product_id ? await oms.product(p.product_id) : null;
   const geo = product ? await oms.geo(product.country) : null;
   return { mode: 'preview' as const, page: p as any, variant: 'a' as const, content, product, geo, brand: brandOf(p.workspace_id), catalog: catalogFor(p.workspace_id, p.id), pixels: [], canonical: '', islandSrc: '' };
@@ -242,7 +261,7 @@ adminApp.post('/pages/:id/publish', need('publisher'), async (c) => {
   const p = pageOf(c);
   if (!p) return c.json({ error: 'الصفحة غير موجودة' }, 404);
   if (!p.product_id) return c.json({ error: 'اربط الصفحة بمنتج قبل النشر حتى تستقبل طلبات' }, 400);
-  const product = await oms.product(p.product_id);
+  const product = await omsFor(p.country).product(p.product_id);
   if (!product) return c.json({ error: 'تعذر قراءة المنتج من نظام الطلبات' }, 400);
   const refused = countdownRefused(parseStored(p.draft), product);
   if (refused) return c.json({ error: refused }, 400);
@@ -313,7 +332,7 @@ adminApp.post('/pages/:id/duplicate', need('editor'), (c) => {
   const p = pageOf(c);
   if (!p) return c.json({ error: 'الصفحة غير موجودة' }, 404);
   const id = uid(), now = Date.now(), slug = uniqueSlug(`${p.slug.slice(0, 50)}-copy`);
-  run('INSERT INTO pages(id,workspace_id,slug,name,product_id,draft,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)', id, p.workspace_id, slug, `${p.name} (نسخة)`, p.product_id, p.draft, now, now);
+  run('INSERT INTO pages(id,workspace_id,slug,name,product_id,draft,created_at,updated_at,country,kind) VALUES(?,?,?,?,?,?,?,?,?,?)', id, p.workspace_id, slug, `${p.name} (نسخة)`, p.product_id, p.draft, now, now, orDefault(p.country), p.kind ?? 'landing');
   audit(p.workspace_id, c.get('user').email, 'page.duplicate', id, { from: p.id });
   return c.json({ id, slug });
 });
@@ -346,7 +365,9 @@ adminApp.patch('/pages/:id/settings', need('editor'), async (c) => {
   }
   if (typeof b.name === 'string' && b.name.trim()) run('UPDATE pages SET name=? WHERE id=?', b.name.trim().slice(0, 80), p.id);
   if (b.productId !== undefined) {
-    if (b.productId && !(await oms.product(b.productId))) return c.json({ error: 'المنتج غير موجود في نظام الطلبات' }, 400);
+    const product = b.productId ? await omsFor(p.country).product(b.productId) : null;
+    if (b.productId && !product) return c.json({ error: 'المنتج غير موجود في نظام الطلبات' }, 400);
+    if (product && !productBelongs(product, orDefault(p.country))) return c.json({ error: wrongCountry(product.country, orDefault(p.country)) }, 400);
     run('UPDATE pages SET product_id=? WHERE id=?', b.productId, p.id);
   }
   purgePage(p.id);
@@ -447,7 +468,7 @@ adminApp.get('/pixels', (c) => {
   return c.json({
     pixels: all('SELECT * FROM pixels WHERE workspace_id=? ORDER BY created_at', ws).map(pixelView),
     // What the scope picker offers: the pages, and the markets.
-    pages: all('SELECT id, name, kind FROM pages WHERE workspace_id=? ORDER BY updated_at DESC', ws).map((p) => ({ id: p.id, name: p.name, kind: p.kind ?? 'landing' })),
+    pages: all('SELECT id, name, kind, country FROM pages WHERE workspace_id=? ORDER BY updated_at DESC', ws).map((p) => ({ id: p.id, name: p.name, kind: p.kind ?? 'landing', country: p.country ?? '' })),
     countries: COUNTRIES,
   });
 });
@@ -599,39 +620,106 @@ adminApp.post('/settings/ai-key/test', need('owner'), async (c) => {
   return c.json(await pingModel(key));
 });
 
-// ── the OMS system token («الربط بنظام الطلبات»): write-only, owner-only. The API says whether one is saved, where the
-// token in use comes from and the saved one's last 4 characters (the contract's «محفوظ ✓ · آخر 4 خانات»), never the token. ──
-adminApp.get('/settings/oms-token', need('owner'), (c) => c.json(omsTokenView()));
+// ── the OMS system tokens («الربط بنظام الطلبات»), one per country: write-only, owner-only. The API says whether one is
+// saved, where the token in use comes from and the saved one's last 4 characters (the contract's «محفوظ ✓ · آخر 4
+// خانات»), never the token. `country` (query or body) names the country; left out, the one the owner works in. ──
+const countryOf = (c: Context<Env>, v: unknown): string | null => (v === undefined || v === null || v === '' ? here(c) : isCountry(v) ? v : null);
+const tokenView = (cc: string) => ({ country: cc, name: countryName(cc), ...omsTokenView(cc) });
+adminApp.get('/settings/oms-token', need('owner'), (c) => {
+  const cc = countryOf(c, c.req.query('country'));
+  return cc ? c.json(omsTokenView(cc)) : c.json({ error: 'البلد غير موجود' }, 400);
+});
+/** Every country with its token's state: the card «الربط بنظام الطلبات». */
+adminApp.get('/settings/oms-tokens', need('owner'), (c) => c.json({ countries: countries().map(tokenView), choices: COUNTRIES.filter((x) => !countries().includes(x.code)) }));
+
+/**
+ * Before a token is kept for a country: it must open the OMS, and the products it lists must not all be another
+ * country's (the key bound to Jordan pasted under Syria). A key that lists no product, or several countries (an
+ * every-country key), is accepted: the owner chose the country.
+ */
+async function tokenRefusal(cc: string, token: string): Promise<string> {
+  const ping = await pingOms(token);
+  if (!ping.ok) return ping.error;
+  const seen = await tokenCountries(token);
+  if (seen && seen.length && !seen.includes(cc)) return `هالتوكن لـ${seen.map(countryName).join(' و')} مش لـ${countryName(cc)}: اعمل توكن لـ${countryName(cc)} من نظام الطلبات «الإعدادات ← توكنات الأنظمة» واختار البلد`;
+  return '';
+}
+function tokenChanged(cc: string) {
+  invalidate();
+  // Orders and carts of this country that waited on a refused token go on the next tick, not after their back-off.
+  run(`UPDATE orders SET next_at=? WHERE status='queued' AND page_id IN (SELECT id FROM pages WHERE country=?)`, Date.now(), cc);
+  retryCartsNow();
+}
 adminApp.put('/settings/oms-token', need('owner'), async (c) => {
   const u = c.get('user');
-  const b = await c.req.json().catch(() => ({})) as { token?: unknown };
+  const b = await c.req.json().catch(() => ({})) as { token?: unknown; country?: unknown };
+  const cc = countryOf(c, b.country);
+  if (!cc) return c.json({ error: 'البلد غير موجود' }, 400);
   const token = typeof b.token === 'string' ? b.token.trim() : '';
   const problem = omsTokenProblem(token);
   if (problem) return c.json({ error: problem }, 400);
-  saveOmsToken(token);
-  oms.invalidate();
-  // Orders and carts that waited on a refused token go on the next tick, not after their back-off.
-  run(`UPDATE orders SET next_at=? WHERE status='queued'`, Date.now());
-  retryCartsNow();
-  audit(u.workspace_id, u.email, 'settings.oms_token', undefined, { saved: true });
-  return c.json(omsTokenView());
+  // A token is checked only when other countries exist: a one-country install keeps exactly what it always did.
+  if (countries().length > 1) { const why = await tokenRefusal(cc, token); if (why) return c.json({ error: why }, 400); }
+  saveOmsToken(cc, token);
+  tokenChanged(cc);
+  audit(u.workspace_id, u.email, 'settings.oms_token', cc, { saved: true });
+  return c.json(omsTokenView(cc));
 });
 adminApp.delete('/settings/oms-token', need('owner'), (c) => {
   const u = c.get('user');
-  clearOmsToken();
-  oms.invalidate();
-  audit(u.workspace_id, u.email, 'settings.oms_token', undefined, { saved: false });
-  return c.json(omsTokenView());
+  const cc = countryOf(c, c.req.query('country'));
+  if (!cc) return c.json({ error: 'البلد غير موجود' }, 400);
+  clearOmsToken(cc);
+  invalidate();
+  audit(u.workspace_id, u.email, 'settings.oms_token', cc, { saved: false });
+  return c.json(omsTokenView(cc));
 });
-/** «اختبر الربط»: the token just typed (not saved yet), or the one in use. */
+/** «اختبر الربط»: the token just typed (not saved yet), or the one in use for that country. */
 adminApp.post('/settings/oms-token/test', need('owner'), async (c) => {
   if (!rateLimit(`oms_token_test:${c.get('user').workspace_id}`, 20, 600_000).ok) return c.json({ ok: false, error: 'تجارب كتير ورا بعض، استنى شوي' }, 429);
-  const b = await c.req.json().catch(() => ({})) as { token?: unknown };
+  const b = await c.req.json().catch(() => ({})) as { token?: unknown; country?: unknown };
+  const cc = countryOf(c, b.country);
+  if (!cc) return c.json({ ok: false, error: 'البلد غير موجود' });
   const typed = typeof b.token === 'string' ? b.token.trim() : '';
   if (typed && omsTokenProblem(typed)) return c.json({ ok: false, error: omsTokenProblem(typed) });
-  const token = typed || omsToken().token;
+  const token = typed || omsToken(cc).token;
   if (!token) return c.json({ ok: false, error: 'ما في توكن لنجرّبه' });
-  return c.json(await pingOms(token));
+  const r = await pingOms(token);
+  if (!r.ok) return c.json(r);
+  // Which country's products this token lists, said plainly when it is not this one.
+  const seen = await tokenCountries(token);
+  if (seen && seen.length && !seen.includes(cc)) return c.json({ ok: false, error: `التوكن شغّال بس منتجاته من ${seen.map(countryName).join(' و')} مش ${countryName(cc)}` });
+  return c.json(r);
+});
+
+/** «أضف بلد»: the country, chosen by the owner, and its token, checked with the OMS before anything is kept. */
+adminApp.post('/countries', need('owner'), async (c) => {
+  const u = c.get('user');
+  const b = await c.req.json().catch(() => ({})) as { country?: unknown; token?: unknown };
+  const cc = typeof b.country === 'string' ? b.country.toUpperCase() : '';
+  if (!COUNTRIES.some((x) => x.code === cc)) return c.json({ error: 'اختار البلد' }, 400);
+  if (countries().includes(cc)) return c.json({ error: 'هالبلد مضاف من قبل' }, 409);
+  const token = typeof b.token === 'string' ? b.token.trim() : '';
+  const problem = omsTokenProblem(token);
+  if (problem) return c.json({ error: problem }, 400);
+  const why = await tokenRefusal(cc, token);
+  if (why) return c.json({ error: why }, 400);
+  addCountry(cc);
+  saveOmsToken(cc, token);
+  invalidate();
+  audit(u.workspace_id, u.email, 'country.add', cc);
+  return c.json({ countries: countries().map(tokenView) });
+});
+adminApp.delete('/countries/:code', need('owner'), (c) => {
+  const u = c.get('user');
+  const cc = c.req.param('code');
+  const problem = removeCountryProblem(cc);
+  if (problem) return c.json({ error: problem }, 400);
+  clearOmsToken(cc);
+  removeCountry(cc);
+  invalidate();
+  audit(u.workspace_id, u.email, 'country.remove', cc);
+  return c.json({ countries: countries().map(tokenView) });
 });
 
 // ── team ────────────────────────────────────────────────────────────────
@@ -796,7 +884,7 @@ adminApp.post('/code/versions/:id/restore', need('owner'), (c) => {
 });
 
 // ── abandoned orders: fifteen quiet minutes first, so nobody phones a customer who is still typing ──
-adminApp.get('/leads', (c) => c.json({ leads: all(`SELECT l.*, p.name page FROM leads l JOIN pages p ON p.id=l.page_id WHERE l.workspace_id=? AND l.status<>'closed' AND l.updated_at<? ORDER BY l.status DESC, l.updated_at DESC LIMIT 300`, c.get('user').workspace_id, Date.now() - leadQuietMs()).map((l) => ({ id: l.id, page: l.page, name: decrypt(l.name_enc), phone: decrypt(l.phone_enc), city: l.city, status: l.status, at: l.updated_at, inOms: !!l.oms_synced_at && !l.oms_error, omsError: l.oms_error ?? '' })) }));
+adminApp.get('/leads', (c) => c.json({ leads: all(`SELECT l.*, p.name page FROM leads l JOIN pages p ON p.id=l.page_id WHERE l.workspace_id=? AND p.country=? AND l.status<>'closed' AND l.updated_at<? ORDER BY l.status DESC, l.updated_at DESC LIMIT 300`, c.get('user').workspace_id, here(c), Date.now() - leadQuietMs()).map((l) => ({ id: l.id, page: l.page, name: decrypt(l.name_enc), phone: decrypt(l.phone_enc), city: l.city, status: l.status, at: l.updated_at, inOms: !!l.oms_synced_at && !l.oms_error, omsError: l.oms_error ?? '' })) }));
 adminApp.patch('/leads/:id', async (c) => {
   const u = c.get('user');
   const b = await c.req.json().catch(() => ({})) as { status?: string };
@@ -809,10 +897,10 @@ adminApp.patch('/leads/:id', async (c) => {
 
 // ── orders as this system saw them, with the ad parameters saved beside each one ──
 adminApp.get('/orders', (c) => {
-  const ws = c.get('user').workspace_id;
-  const orders = all(`SELECT o.id,o.order_number,o.status,o.oms_state,o.total,o.currency,o.country,o.variant,o.attempts,o.last_error,o.visitor,o.attribution,o.created_at,o.page_id,p.name page,p.slug FROM orders o JOIN pages p ON p.id=o.page_id WHERE o.workspace_id=? ORDER BY o.created_at DESC LIMIT 500`, ws)
+  const ws = c.get('user').workspace_id, cc = here(c);
+  const orders = all(`SELECT o.id,o.order_number,o.status,o.oms_state,o.total,o.currency,o.country,o.variant,o.attempts,o.last_error,o.visitor,o.attribution,o.created_at,o.page_id,p.name page,p.slug FROM orders o JOIN pages p ON p.id=o.page_id WHERE o.workspace_id=? AND p.country=? ORDER BY o.created_at DESC LIMIT 500`, ws, cc)
     .map((o) => ({ ...o, attribution: JSON.parse(o.attribution ?? '{}'), visitor: JSON.parse(o.visitor ?? '{}') }));
-  const held = all(`SELECT h.*, p.name page FROM held_orders h JOIN pages p ON p.id=h.page_id WHERE h.workspace_id=? ORDER BY h.created_at DESC LIMIT 200`, ws).map((h) => {
+  const held = all(`SELECT h.*, p.name page FROM held_orders h JOIN pages p ON p.id=h.page_id WHERE h.workspace_id=? AND p.country=? ORDER BY h.created_at DESC LIMIT 200`, ws, cc).map((h) => {
     const i = JSON.parse(decrypt(h.payload));
     return { id: h.id, kind: h.kind, page: h.page, name: i.full_name, phone: i.phone, city: i.city, offerId: i.offerId, at: h.created_at };
   });
@@ -826,7 +914,7 @@ adminApp.get('/orders', (c) => {
 adminApp.get('/orders/attribution', need('owner'), (c) => {
   const days = Math.min(30, Math.max(1, Number(c.req.query('days')) || 7));
   const rows = all(`SELECT o.order_number, o.created_at, o.attribution, o.match, o.event_id, p.slug FROM orders o JOIN pages p ON p.id=o.page_id
-    WHERE o.workspace_id=? AND o.status='sent' AND o.order_number IS NOT NULL AND o.created_at>=? ORDER BY o.created_at`, c.get('user').workspace_id, Date.now() - days * 864e5)
+    WHERE o.workspace_id=? AND p.country=? AND o.status='sent' AND o.order_number IS NOT NULL AND o.created_at>=? ORDER BY o.created_at`, c.get('user').workspace_id, here(c), Date.now() - days * 864e5)
     .map((o) => {
       const a = JSON.parse(o.attribution ?? '{}') as Record<string, string>;
       const m = JSON.parse(o.match ?? '{}') as { ua?: string };

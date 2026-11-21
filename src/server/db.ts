@@ -186,6 +186,20 @@ addColumn('media', 'caption', `TEXT NOT NULL DEFAULT ''`);
 db.exec(`CREATE INDEX IF NOT EXISTS media_product ON media(workspace_id, product_id, kind, created_at)`);
 // Pictures the assistant sent in a chat line (JSON: [{id,url,caption,kind,w,h}]); NULL on every other line.
 addColumn('chat_messages', 'images', 'TEXT');
+// Several countries, like the OMS: each country Pages sells in has its own OMS token (oms-token.ts) and its own pages.
+// A page belongs to one country; its orders, carts and chats belong to it with it. '' on an older row until countries.ts
+// stamps it at start (the existing country, so a one-country install keeps working exactly as before).
+db.exec(`CREATE TABLE IF NOT EXISTS countries (code TEXT PRIMARY KEY, position INTEGER NOT NULL, legacy INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)`);
+addColumn('pages', 'country', `TEXT NOT NULL DEFAULT ''`);
+addColumn('leads', 'country', `TEXT NOT NULL DEFAULT ''`);
+addColumn('chat_sessions', 'country', `TEXT NOT NULL DEFAULT ''`);
+// The country each person works in on the dashboard (the switcher at the top). '' = the first one.
+addColumn('users', 'country', `TEXT NOT NULL DEFAULT ''`);
+// Which token (a short fingerprint, never the token) first sent this order / opened this thread in the OMS: a retry goes
+// with the same one while it is still held (the OMS keeps idempotency and threads apart per key's country).
+addColumn('orders', 'oms_key', 'TEXT');
+addColumn('chat_sessions', 'oms_key', 'TEXT');
+db.exec(`CREATE INDEX IF NOT EXISTS pages_country ON pages(workspace_id, country)`);
 
 export function tx<T>(fn: () => T): T {
   db.exec('BEGIN IMMEDIATE');

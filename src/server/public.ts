@@ -8,7 +8,8 @@ import { countryOf, parseUa } from './visitor.ts';
 import { notifyOrder } from './telegram.ts';
 import { config, primaryHost } from './config.ts';
 import { checkPreview, encrypt, hmac, safeEqual, sha256 } from './secrets.ts';
-import { oms, OmsDown, OmsRejected } from './oms.ts';
+import { omsFor, OmsDown, OmsRejected, type Oms } from './oms.ts';
+import { countries } from './countries.ts';
 import { handleOmsEvent, pageCache, parseStored, pixelsForPage, placeOrder } from './services.ts';
 import { localizeImages } from './images.ts';
 import { subsetFontsIn } from './fonts-subset.ts';
@@ -125,9 +126,9 @@ function chooseVariant(c: Context, page: Row): { variant: 'a' | 'b'; content: Pa
 }
 
 /** The live page's HTML before pictures and fonts are swapped: one builder for visitors, publishing and the weight meter. */
-export async function buildPublicHtml(page: Row, content: PageContent, canonical = `${config.publicBase}/lp/${page.slug}`, known: { product?: Awaited<ReturnType<typeof oms.product>>; customCode?: { head: string; foot: string } } = {}): Promise<string> {
-  const product = known.product !== undefined ? known.product : page.product_id ? await oms.product(page.product_id).catch(() => null) : null;
-  const geo = product ? await oms.geo(product.country).catch(() => null) : null;
+export async function buildPublicHtml(page: Row, content: PageContent, canonical = `${config.publicBase}/lp/${page.slug}`, known: { product?: Awaited<ReturnType<Oms['product']>>; customCode?: { head: string; foot: string } } = {}): Promise<string> {
+  const product = known.product !== undefined ? known.product : page.product_id ? await omsFor(page.country).product(page.product_id).catch(() => null) : null;
+  const geo = product ? await omsFor(page.country).geo(product.country).catch(() => null) : null;
   return renderPage({ mode: 'public', page: page as any, variant: 'a', content, product, geo, brand: brandOf(page.workspace_id), catalog: catalogFor(page.workspace_id, page.id), pixels: pixelsForPage(page.workspace_id, page.id, product?.country), canonical, islandSrc: `/a/${manifest.lp}`, customCode: known.customCode ?? customCodeFor(page), attrDays: config.attributionCookieDays, preChat: preChatEnabled(content, page) });
 }
 
@@ -135,7 +136,7 @@ async function servePage(c: Context, page: Row, canonical: string) {
   const previewToken = c.req.query('p');
   const isPreview = !!previewToken && checkPreview(page.id, previewToken);
   if (page.status !== 'published' && !isPreview) return c.html(notAvailable('هذه الصفحة غير متاحة حاليًا'), 404);
-  const product = page.product_id ? await oms.product(page.product_id) : null;
+  const product = page.product_id ? await omsFor(page.country).product(page.product_id) : null;
   if (page.product_id && !product && !isPreview) return c.html(notAvailable('هذا العرض غير متاح مؤقتًا، جرّب بعد قليل'), 503);
   if (product && (product.status !== 'ACTIVE' || !product.storeActive) && !isPreview) return c.html(notAvailable('هذا العرض لم يعد متاحًا'), 410);
 
@@ -148,7 +149,7 @@ async function servePage(c: Context, page: Row, canonical: string) {
   const ua = c.req.header('user-agent') ?? '';
   if (isPreview) {
     c.header('X-Robots-Tag', 'noindex');
-    const geo = product ? await oms.geo(product.country) : null;
+    const geo = product ? await omsFor(page.country).geo(product.country) : null;
     // Same renderer, preview mode: no island, so a preview link can never place a real order or fire a pixel.
     return c.html(renderPage({ mode: 'preview', page: page as any, variant: 'a', content: parseStored(page.draft), product, geo, brand: brandOf(page.workspace_id), catalog: catalogFor(page.workspace_id, page.id), pixels: [], canonical, islandSrc: '' }));
   }
@@ -257,7 +258,7 @@ publicApp.post('/lp-api/quote/:slug', async (c) => {
   if (b.units !== undefined && !unitIds(b.units)) return c.json({ error: 'بيانات غير صالحة' }, 400);
   try {
     c.header('Cache-Control', 'no-store');
-    return c.json(await oms.quote({ productId: page.product_id, offerId: b.offerId, city: b.city.slice(0, 60), ...(b.units !== undefined ? { units: unitIds(b.units)! } : {}) }));
+    return c.json(await omsFor(page.country).quote({ productId: page.product_id, offerId: b.offerId, city: b.city.slice(0, 60), ...(b.units !== undefined ? { units: unitIds(b.units)! } : {}) }));
   } catch (e) {
     if (e instanceof OmsRejected) return c.json(e.body, e.status as 400);
     return c.json({ error: 'تعذر حساب المجموع الآن' }, 503);
@@ -288,13 +289,13 @@ publicApp.post('/lp-api/order/:slug', async (c) => {
   // A bot fills the form in under a second; a person cannot.
   if (typeof v.ms === 'number' && v.ms < 1200) return c.json({ error: 'تعذر إرسال الطلب، حاول مرة أخرى' }, 400);
 
-  const product = await oms.product(page.product_id);
+  const product = await omsFor(page.country).product(page.product_id);
   if (!product) return c.json({ error: 'هذا المنتج غير متاح للطلب حاليًا' }, 409);
   if (product.status !== 'ACTIVE' || !product.storeActive) return c.json({ error: 'هذا العرض لم يعد متاحًا' }, 409);
   if (!isValidPhone(v.phone, product.country)) return c.json({ error: 'يرجى التأكد من صحة بيانات الطلب.', fieldErrors: { phone: phoneError(product.country) } }, 400);
   if (addressOnly(page, v.variant)) {
     // No city list on this page: a city the address names goes along; otherwise the OMS takes it without one.
-    if (!v.city) v.city = cityInAddress(v.address, (await oms.geo(product.country).catch(() => null))?.regions ?? []);
+    if (!v.city) v.city = cityInAddress(v.address, (await omsFor(page.country).geo(product.country).catch(() => null))?.regions ?? []);
   } else if (v.city.length < 2) return c.json({ error: 'يرجى التأكد من صحة بيانات الطلب.', fieldErrors: { city: 'يرجى اختيار المدينة.' } }, 400);
   // Sizes and colours: a choice for every piece of the offer, whatever the page's script did (§4). Whether each
   // one is still sold and in stock is the OMS's answer, forwarded as it gives it.
@@ -377,7 +378,7 @@ publicApp.post('/lp-api/upsell/:slug/:number', async (c) => {
   const units = b.units === undefined ? null : unitIds(b.units);
   if (b.units !== undefined && !units) return c.json({ error: 'بيانات غير صالحة' }, 400);
   try {
-    const r = await oms.addToOrder(number, { token: b.token, offerId: b.offerId, ...(units?.length ? { units: units.map((variantId) => ({ variantId })) } : {}) });
+    const r = await omsFor(page!.country).addToOrder(number, { token: b.token, offerId: b.offerId, ...(units?.length ? { units: units.map((variantId) => ({ variantId })) } : {}) });
     run('UPDATE orders SET total=? WHERE id=?', r.total, order.id);
     run('UPDATE stats_daily SET revenue=revenue+? WHERE page_id=? AND day=? AND variant=?', r.added, order.page_id, new Date(order.created_at).toISOString().slice(0, 10), order.variant);
     // No second Purchase: one order is one sale on every ad platform, whatever was accepted afterwards.
@@ -398,7 +399,7 @@ publicApp.post('/lp-api/lead/:slug', async (c) => {
   const page = publishedBySlug(c.req.param('slug'));
   const parsed = leadBody.safeParse(await c.req.json().catch(() => null));
   if (!page?.product_id || !parsed.success) return c.body(null, 204);
-  const product = await oms.product(page.product_id).catch(() => null);
+  const product = await omsFor(page.country).product(page.product_id).catch(() => null);
   const b = parsed.data;
   if (!product || !isValidPhone(b.phone, product.country)) return c.body(null, 204);
   const now = Date.now(), phone = phoneForMatching(b.phone, product.country);
@@ -449,7 +450,7 @@ const fxBody = z.object({ e: z.enum(FUNNEL_EVENTS), id: z.string().regex(FX_ID),
 
 /** What the event carries, from the OMS's own figures where it can be: the browser only says which offer or governorate. */
 async function funnelData(page: Row, e: FunnelEvent, d: FunnelData): Promise<FunnelData | null> {
-  const product = await oms.product(page.product_id).catch(() => null);
+  const product = await omsFor(page.country).product(page.product_id).catch(() => null);
   if (!product) return null;
   if (e === 'OfferSelected') {
     const o = product.offers.find((x) => x.id === d.offer_id);
@@ -457,7 +458,7 @@ async function funnelData(page: Row, e: FunnelEvent, d: FunnelData): Promise<Fun
   }
   if (e === 'GovernorateSelected') {
     // A governorate from the page's own list goes along; typed text never does.
-    const regions = (await oms.geo(product.country).catch(() => null))?.regions ?? [];
+    const regions = (await omsFor(page.country).geo(product.country).catch(() => null))?.regions ?? [];
     return d.governorate && regions.some((r) => r.name === d.governorate) ? { governorate: d.governorate } : {};
   }
   return { currency: product.currency, ...(d.value != null ? { value: d.value } : {}) };
@@ -475,7 +476,7 @@ publicApp.post('/lp-api/fx/:slug', async (c) => {
   const data = await funnelData(page, e, cleanFunnelData(parsed.data.d));
   if (!data) return c.body(null, 204);
   const a = omsAttribution(parsed.data.attr);
-  const country = (await oms.product(page.product_id).catch(() => null))?.country;
+  const country = (await omsFor(page.country).product(page.product_id).catch(() => null))?.country;
   void sendFunnel(page, e, id, data, { ip, ua, fbp: a.fbp, fbc: fbcOf(a), country }).catch(() => {});
   return c.body(null, 204);
 });
@@ -546,8 +547,11 @@ publicApp.get('/sitemap.xml', (c) => {
   return c.body(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${pages.map((p) => `<url><loc>${config.publicBase}/lp/${p.slug}</loc><lastmod>${new Date(p.published_at).toISOString().slice(0, 10)}</lastmod></url>`).join('')}</urlset>`);
 });
 
+/** Every country's key answers the OMS health door (one country: exactly the old check). */
+const omsHealthAll = async () => ({ ok: (await Promise.all(countries().map((cc) => omsFor(cc).health().then((r) => r.ok, () => false)))).every(Boolean) });
+
 publicApp.get('/health', async (c) => {
-  let omsOk = false; try { omsOk = (await oms.health()).ok; } catch { /* reported below */ }
+  let omsOk = false; try { omsOk = (await omsHealthAll()).ok; } catch { /* reported below */ }
   return c.json({ ok: true, oms: omsOk, queued: get(`SELECT COUNT(*) n FROM orders WHERE status='queued'`)!.n });
 });
 

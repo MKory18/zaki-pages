@@ -14,7 +14,9 @@
 // Nothing here logs a message's text or a phone.
 import { all, get, run, type Row } from './db.ts';
 import { config } from './config.ts';
-import { oms, OmsDown, OmsRejected } from './oms.ts';
+import { chatUpdatesWith, omsFor, OmsDown, OmsRejected } from './oms.ts';
+import { countries, legacyCountry, rowCountry } from './countries.ts';
+import { omsToken, retiredTokens, tokenFor } from './oms-token.ts';
 import type { OmsChatUpdate } from '../shared/oms-types.ts';
 import { relayBody, type RelayLine, type RelayPage, type RelaySession } from '../shared/chat-relay.ts';
 
@@ -55,9 +57,12 @@ async function relayOnce(id: string): Promise<boolean> {
   const lines = all(PENDING, s.id, s.relay_upto, RELAY_BATCH);
   if (!lines.length) return false;
   const last = Number(lines.at(-1)!.id);
+  // The conversation's country, and the key that opened its thread in the OMS while it is still held: a thread an
+  // every-country key opened is not seen by a key bound to one country.
+  const cc = rowCountry(s), key = tokenFor(cc, s.oms_key).fp;
   try {
-    await oms.chatRelay(threadOf(s, lines), `chat-relay:${s.id}:${last}`);
-    run('UPDATE chat_sessions SET relay_upto=MAX(relay_upto,?), relay_attempts=0, relay_next_at=0, relay_error=NULL WHERE id=?', last, s.id);
+    await omsFor(cc, key).chatRelay(threadOf(s, lines), `chat-relay:${s.id}:${last}`);
+    run('UPDATE chat_sessions SET relay_upto=MAX(relay_upto,?), relay_attempts=0, relay_next_at=0, relay_error=NULL, oms_key=COALESCE(oms_key,?) WHERE id=?', last, key || null, s.id);
     return lines.length === RELAY_BATCH;
   } catch (e) {
     if (missing(e)) { rest(); return false; }
@@ -109,9 +114,11 @@ export function retryChatRelayNow(): number {
 }
 
 /** One update from the OMS, applied to the conversation it names. False when there is nothing here to apply it to. */
-export function applyStaffUpdate(u: OmsChatUpdate): boolean {
-  const s = get('SELECT id, state, staff_paused FROM chat_sessions WHERE id=? AND sandbox=0', u.sessionId);
+export function applyStaffUpdate(u: OmsChatUpdate, country?: string): boolean {
+  const s = get('SELECT id, state, staff_paused, country, page_id FROM chat_sessions WHERE id=? AND sandbox=0', u.sessionId);
   if (!s) return false;
+  // A key bound to one country speaks only for that country's conversations.
+  if (country && rowCountry(s) !== country) return false;
   const now = Date.now();
   if (u.kind === 'paused') {
     run('UPDATE chat_sessions SET staff_paused=1, updated_at=? WHERE id=?', now, s.id);
@@ -138,19 +145,49 @@ export function applyStaffUpdate(u: OmsChatUpdate): boolean {
 
 let pulling = false;
 
-/** Reads what the staff did since the cursor and applies it, while some conversation is recent. Returns how many applied. */
+/**
+ * Who to ask: each country's key (bound to it), then the retired keys still held (an every-country key that was
+ * replaced still sees the threads it opened). One key asked once, whatever countries share it. Each key reads behind
+ * its own cursor; the legacy country keeps the cursor kept before countries.
+ */
+export function pollers(): { token: string; country: string | null; cursorKey: string }[] {
+  const out: { token: string; country: string | null; cursorKey: string }[] = [];
+  const seen = new Set<string>();
+  for (const cc of countries()) {
+    const { token } = omsToken(cc);
+    if (!token || seen.has(token)) continue;
+    seen.add(token);
+    out.push({ token, country: cc, cursorKey: cc === legacyCountry() ? 'cursor' : `cursor:${cc}` });
+  }
+  for (const r of retiredTokens()) {
+    if (seen.has(r.token)) continue;
+    // Only while a recent conversation's thread was opened with it: when those are over, it is not asked again.
+    if (!get('SELECT 1 x FROM chat_sessions WHERE oms_key=? AND sandbox=0 AND updated_at>? LIMIT 1', r.fp, Date.now() - RECENT_MS)) continue;
+    seen.add(r.token);
+    // Starts where its country's reader was: what came before was already read.
+    const key = `cursor:r:${r.fp}`;
+    if (kvGet(key) === null) kvSet(key, kvGet(r.country === legacyCountry() ? 'cursor' : `cursor:${r.country}`) ?? '0');
+    out.push({ token: r.token, country: null, cursorKey: key });
+  }
+  return out;
+}
+
+/** Reads what the staff did since each key's cursor and applies it, while some conversation is recent. Returns how many applied. */
 export async function pullStaffUpdates(): Promise<number> {
   if (pulling || omsHasNoInbox()) return 0;
   if (!get('SELECT 1 x FROM chat_sessions WHERE sandbox=0 AND updated_at>? LIMIT 1', Date.now() - RECENT_MS)) return 0;
   pulling = true;
   let applied = 0;
   try {
-    for (let page = 0; page < 10; page++) {
-      let r: Awaited<ReturnType<typeof oms.chatUpdates>>;
-      try { r = await oms.chatUpdates(kvGet('cursor') ?? '0'); } catch (e) { if (missing(e)) rest(); return applied; }
-      for (const u of r.updates ?? []) if (applyStaffUpdate(u)) applied++;
-      if (typeof r.cursor === 'string' && /^\d{1,18}$/.test(r.cursor)) kvSet('cursor', r.cursor);
-      if (!r.more) break;
+    for (const p of pollers()) {
+      for (let page = 0; page < 10; page++) {
+        let r: Awaited<ReturnType<typeof chatUpdatesWith>>;
+        try { r = await chatUpdatesWith(p.token, kvGet(p.cursorKey) ?? '0'); } catch (e) { if (missing(e)) { rest(); return applied; } break; }
+        // A bound key: only its country's conversations. A retired every-country key: the threads it opened, any country.
+        for (const u of r.updates ?? []) if (applyStaffUpdate(u, p.country ?? undefined)) applied++;
+        if (typeof r.cursor === 'string' && /^\d{1,18}$/.test(r.cursor)) kvSet(p.cursorKey, r.cursor);
+        if (!r.more) break;
+      }
     }
     return applied;
   } finally { pulling = false; }
