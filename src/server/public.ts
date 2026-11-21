@@ -19,6 +19,9 @@ import { escapeHtml } from '../shared/rich-text.ts';
 import { chatEnabled, continueChat, openChat, preChatEnabled, sessionFor } from './chat.ts';
 import { cartBecameOrder } from './carts.ts';
 import { omsAttribution } from '../shared/attribution.ts';
+import { omsStatusMoment } from '../shared/pixel-scope.ts';
+import { enqueueCustom } from './custom-conversions.ts';
+import { statusSecret } from './status-secret.ts';
 import { comboById, piecesOf, unitsCountError, variantsOf } from '../shared/variants.ts';
 import { recordBrowserFires, sendFunnel } from './capi.ts';
 import { fbcOf } from './capi-outcome.ts';
@@ -125,7 +128,7 @@ function chooseVariant(c: Context, page: Row): { variant: 'a' | 'b'; content: Pa
 export async function buildPublicHtml(page: Row, content: PageContent, canonical = `${config.publicBase}/lp/${page.slug}`, known: { product?: Awaited<ReturnType<typeof oms.product>>; customCode?: { head: string; foot: string } } = {}): Promise<string> {
   const product = known.product !== undefined ? known.product : page.product_id ? await oms.product(page.product_id).catch(() => null) : null;
   const geo = product ? await oms.geo(product.country).catch(() => null) : null;
-  return renderPage({ mode: 'public', page: page as any, variant: 'a', content, product, geo, brand: brandOf(page.workspace_id), catalog: catalogFor(page.workspace_id, page.id), pixels: pixelsForPage(page.workspace_id, page.id), canonical, islandSrc: `/a/${manifest.lp}`, customCode: known.customCode ?? customCodeFor(page), attrDays: config.attributionCookieDays, preChat: preChatEnabled(content, page) });
+  return renderPage({ mode: 'public', page: page as any, variant: 'a', content, product, geo, brand: brandOf(page.workspace_id), catalog: catalogFor(page.workspace_id, page.id), pixels: pixelsForPage(page.workspace_id, page.id, product?.country), canonical, islandSrc: `/a/${manifest.lp}`, customCode: known.customCode ?? customCodeFor(page), attrDays: config.attributionCookieDays, preChat: preChatEnabled(content, page) });
 }
 
 async function servePage(c: Context, page: Row, canonical: string) {
@@ -409,7 +412,7 @@ publicApp.post('/lp-api/lead/:slug', async (c) => {
     const a = omsAttribution(b.attr);
     const offer = product.offers.find((o) => o.id === b.offerId);
     void sendFunnel(page, 'AbandonedCart', b.fx, { currency: product.currency, ...(offer ? { value: offer.price, offer_id: offer.id } : {}) },
-      { ip: clientIp(c), ua: c.req.header('user-agent') ?? '', fbp: a.fbp, fbc: fbcOf(a) }).catch(() => {});
+      { ip: clientIp(c), ua: c.req.header('user-agent') ?? '', fbp: a.fbp, fbc: fbcOf(a), country: product.country }).catch(() => {});
   }
   return c.body(null, 204);
 });
@@ -472,7 +475,8 @@ publicApp.post('/lp-api/fx/:slug', async (c) => {
   const data = await funnelData(page, e, cleanFunnelData(parsed.data.d));
   if (!data) return c.body(null, 204);
   const a = omsAttribution(parsed.data.attr);
-  void sendFunnel(page, e, id, data, { ip, ua, fbp: a.fbp, fbc: fbcOf(a) }).catch(() => {});
+  const country = (await oms.product(page.product_id).catch(() => null))?.country;
+  void sendFunnel(page, e, id, data, { ip, ua, fbp: a.fbp, fbc: fbcOf(a), country }).catch(() => {});
   return c.body(null, 204);
 });
 
@@ -492,6 +496,39 @@ publicApp.post('/webhooks/oms', async (c) => {
   if (typeof env?.event !== 'string' || typeof env?.data !== 'object') return c.json({ error: 'bad envelope' }, 400);
   handleOmsEvent(env.event, env.data);
   return c.json({ ok: true });
+});
+
+// ── the OMS «صفحات ذكي» order-status events (its installed-apps outbox) ──
+// Signed with the secret made on «البكسل» (status-secret.ts): HMAC-SHA256(secret, "<X-Zaki-Timestamp>.<raw body>").
+// Body: { event: 'pages.order_status', at, data: { idempotency_key, order_id, order_number, page_id, status, status_at } },
+// no customer data and no amounts. Deduped on data.idempotency_key; confirmed / delivered start a custom-conversion
+// moment (omsStatusMoment), cancelled / returned are only recorded. Any 2xx = delivered for the OMS.
+publicApp.post('/webhooks/oms/order-status', async (c) => {
+  const secret = statusSecret();
+  const body = await c.req.text(); // raw, before any parsing: the signature covers these exact bytes
+  if (!secret) return c.json({ error: 'not configured' }, 401);
+  const ts = c.req.header('x-zaki-timestamp') ?? '';
+  const sig = c.req.header('x-zaki-signature') ?? '';
+  if (!safeEqual(sig, `sha256=${hmac(secret, `${ts}.${body}`)}`)) return c.json({ error: 'bad signature' }, 401);
+  if (!/^\d{10,16}$/.test(ts) || Math.abs(Date.now() - Number(ts)) > 300_000) return c.json({ error: 'stale' }, 401);
+  if (c.req.header('x-zaki-event') !== 'pages.order_status') return c.json({ ok: true, ignored: true });
+  let env: any; try { env = JSON.parse(body); } catch { return c.json({ error: 'bad json' }, 400); }
+  const d = env?.data;
+  if (env?.event !== 'pages.order_status' || !d || typeof d !== 'object') return c.json({ ok: true, ignored: true });
+  const key = typeof d.idempotency_key === 'string' && d.idempotency_key.length <= 300 ? d.idempotency_key : '';
+  const status = typeof d.status === 'string' ? d.status.slice(0, 20) : '';
+  if (!key || !status) return c.json({ error: 'bad event' }, 400);
+  const statusAt = Date.parse(typeof d.status_at === 'string' ? d.status_at : '') || Date.now();
+  const number = typeof d.order_number === 'string' ? d.order_number.slice(0, 64) : '';
+  if (run('INSERT OR IGNORE INTO status_inbox(idem,order_number,status,status_at,received_at) VALUES(?,?,?,?,?)', key, number || null, status, statusAt, Date.now()).changes === 0) return c.json({ ok: true, duplicate: true });
+  // The order Pages sent: its number, on the page the OMS names (a page id that does not match is not ours to act on).
+  const o = number ? get('SELECT id, page_id FROM orders WHERE order_number=?', number) : undefined;
+  if (!o || (typeof d.page_id === 'string' && d.page_id && d.page_id !== o.page_id)) return c.json({ ok: true, matched: false });
+  run('UPDATE status_inbox SET matched=1 WHERE idem=?', key);
+  const moment = omsStatusMoment(env);
+  // The OMS sends no amounts: the order's own total goes with the event. More than 7 days after the order → «متأخّر».
+  const queued = moment ? enqueueCustom(o.id, moment, null, null, statusAt) : 0;
+  return c.json({ ok: true, matched: true, ...(moment ? { moment, queued } : {}) });
 });
 
 // Caddy on-demand TLS asks here before issuing a certificate.

@@ -844,3 +844,71 @@ test('funnel data: only the listed keys, checked; a name, phone or address can n
   assert.deepEqual(cleanFunnelData({ value: -1, currency: 'jod', qty: 1.5, offer_id: 'a b' }), {});
   assert.deepEqual(cleanFunnelData('x'), {}); assert.deepEqual(cleanFunnelData(null), {});
 });
+
+// ── «البكسل» like the OMS screen: scopes, the migration, custom-conversion moments ──
+import { eventNameProblem, omsStatusMoment, pixelCovers, publicPixelOf, SCOPE_MIGRATION_SQL } from '../src/shared/pixel-scope.ts';
+
+test('pixel migration: every page fires exactly the same browser pixels before and after (rendered #lp-cfg px)', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const d = new DatabaseSync(':memory:');
+  // The table as an existing database has it (before scope/country existed).
+  d.exec(`CREATE TABLE pixels (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, platform TEXT NOT NULL, pixel_id TEXT NOT NULL, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, page_ids TEXT, order_event TEXT NOT NULL DEFAULT 'Purchase', send_view INTEGER NOT NULL DEFAULT 1, send_ic INTEGER NOT NULL DEFAULT 1, capi_token TEXT, capi_test_code TEXT, capi_on TEXT NOT NULL DEFAULT 'created', created_at INTEGER NOT NULL, send_atc INTEGER NOT NULL DEFAULT 1)`);
+  const rows: [string, string, string, number, string | null, string, number, number, number, string | null, string][] = [
+    ['a', 'META', '111111111111111', 1, null, 'Purchase', 1, 1, 1, null, 'created'],
+    ['b', 'META', '222222222222222', 1, JSON.stringify(['p1']), 'Lead', 0, 1, 0, 'tok', 'created'],
+    ['c', 'TIKTOK', 'C4ABCD1234567890', 1, JSON.stringify(['p2', 'p3']), 'Purchase', 1, 0, 1, 'tok', 'confirmed'],
+    ['d', 'SNAPCHAT', '1b2c3d4e-0000-4000-8000-000000000000', 0, null, 'Purchase', 1, 1, 1, null, 'created'],
+    ['e', 'GOOGLE', 'G-ABC123', 1, JSON.stringify([]), 'Purchase', 1, 1, 1, null, 'created'],
+    ['f', 'META', '333333333333333', 1, null, 'Purchase', 1, 1, 1, 'tok', 'delivered'],
+  ];
+  rows.forEach((r, i) => d.prepare(`INSERT INTO pixels(id,workspace_id,platform,pixel_id,name,enabled,page_ids,order_event,send_view,send_atc,send_ic,capi_token,capi_on,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(r[0], 'w', r[1], r[2], r[0], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], i));
+  const pages = [{ id: 'p1', kind: 'landing', country: 'JO' }, { id: 'p2', kind: 'store', country: 'SY' }, { id: 'p3', kind: 'landing', country: null }, { id: 'p4', kind: 'landing', country: 'JO' }];
+  const select = () => d.prepare('SELECT * FROM pixels WHERE workspace_id=? AND enabled=1 ORDER BY created_at').all('w') as any[];
+  // services.ts pixelsForPage, verbatim, as it was before this change.
+  const legacy = (pageId: string) => select().filter((p) => !p.page_ids || (JSON.parse(p.page_ids) as string[]).includes(pageId)).map((p) => ({
+    platform: p.platform, pixelId: p.pixel_id, orderEvent: p.order_event, sendViewContent: !!p.send_view, sendAddToCart: !!p.send_atc, sendInitiateCheckout: !!p.send_ic,
+    purchaseOnServer: !!p.capi_token && p.capi_on !== 'created',
+  }));
+  const before = Object.fromEntries(pages.map((p) => [p.id, legacy(p.id)]));
+  d.exec(`ALTER TABLE pixels ADD COLUMN scope TEXT; ALTER TABLE pixels ADD COLUMN country TEXT; ALTER TABLE pixels ADD COLUMN capi_dataset TEXT;`);
+  d.exec(SCOPE_MIGRATION_SQL);
+  const now = (page: typeof pages[number]) => select().filter((p) => pixelCovers(p, page)).map((p) => publicPixelOf(p));
+  const cfgPx = (html: string) => JSON.parse(/id="lp-cfg"[^>]*>([^<]*)</.exec(html)![1]).px;
+  const c = buildContent('offer-first', DESIGNS[0].id, product);
+  for (const pg of pages) {
+    assert.deepEqual(now(pg), before[pg.id], `page ${pg.id}`);
+    assert.equal(JSON.stringify(cfgPx(renderPage({ ...input(c), pixels: now(pg) as any }))), JSON.stringify(cfgPx(renderPage({ ...input(c), pixels: before[pg.id] as any }))));
+  }
+  // The rows keep their page lists; only a scope was written next to them.
+  assert.deepEqual(d.prepare('SELECT id, scope, page_ids FROM pixels ORDER BY id').all().map((r: any) => [r.id, r.scope, r.page_ids]),
+    rows.map((r) => [r[0], r[4] === null ? 'ALL' : 'PAGES', r[4]]));
+});
+
+test('pixel scopes: landing pages only, one page, a country', () => {
+  const landing = { id: 'p1', kind: 'landing', country: 'JO' }, store = { id: 'p2', kind: 'store', country: 'JO' }, sy = { id: 'p3', kind: 'landing', country: 'SY' };
+  assert.deepEqual([landing, store, sy].map((p) => pixelCovers({ scope: 'LANDING' }, p)), [true, false, true]);
+  assert.deepEqual([landing, store, sy].map((p) => pixelCovers({ scope: 'COUNTRY', country: 'JO' }, p)), [true, true, false]);
+  assert.equal(pixelCovers({ scope: 'COUNTRY', country: 'JO' }, { id: 'x', country: null }), false, 'an unknown country never loads a country pixel');
+  assert.deepEqual([landing, store].map((p) => pixelCovers({ scope: 'PAGES', page_ids: '["p2"]' }, p)), [false, true]);
+  assert.equal(pixelCovers({ scope: 'ALL', page_ids: '["p9"]' }, landing), true, 'ALL ignores a kept page list');
+});
+
+test('omsStatusMoment: the one mapping from an OMS status event to a custom-conversion moment', () => {
+  const s = (status: string) => omsStatusMoment({ event: 'pages.order_status', data: { status, order_number: 'JO-1', page_id: 'p', idempotency_key: 'k', status_at: '2026-11-21T00:00:00Z' } });
+  assert.deepEqual(['confirmed', 'delivered', 'cancelled', 'returned', 'shipped'].map(s), ['confirmed', 'delivered_paid', null, null, null]);
+  assert.equal(omsStatusMoment({ event: 'order.confirmed', data: { orderNumber: 'JO-1' } }), 'confirmed');
+  assert.equal(omsStatusMoment({ event: 'order.delivered', data: { orderNumber: 'JO-1', total: 22 } }), 'delivered_paid');
+  assert.equal(omsStatusMoment({ event: 'order.cancelled', data: {} }), null);
+  assert.equal(omsStatusMoment({ event: 'product.changed', data: {} }), null);
+  assert.equal(omsStatusMoment({} as any), null);
+});
+
+test('custom conversion names: own names only, never a standard event the pixel already sends', () => {
+  assert.equal(eventNameProblem('OrderDelivered'), '');
+  assert.match(eventNameProblem('Purchase'), /قياسي/);
+  assert.match(eventNameProblem('lead'), /قياسي/);
+  assert.notEqual(eventNameProblem('طلب'), '');
+  assert.notEqual(eventNameProblem('a b'), '');
+  assert.notEqual(eventNameProblem('1Order'), '');
+});

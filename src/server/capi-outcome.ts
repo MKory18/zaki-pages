@@ -9,6 +9,14 @@ export function fbcOf(a: { fbc?: string; fbclid?: string }, now = Date.now()): s
   return a.fbclid && a.fbclid.length <= 180 ? `fb.1.${now}.${a.fbclid}` : undefined;
 }
 
+/**
+ * Meta's `user_data` from an order's stored match (services.ts hashedMatch: every personal value already SHA-256,
+ * phone as E.164 digits): hashed phone, first/last name, city, country, plus the visitor's address, browser, fbp, fbc.
+ */
+export function metaUserData(m: Record<string, string | undefined>) {
+  return { ph: [m.ph], fn: m.fn ? [m.fn] : undefined, ln: m.ln ? [m.ln] : undefined, ct: m.ct ? [m.ct] : undefined, country: m.country ? [m.country] : undefined, client_ip_address: m.ip, client_user_agent: m.ua, fbp: m.fbp, fbc: m.fbc };
+}
+
 /** Text safe to store and show: the token itself, anything token-shaped and any access_token= query are cut out. */
 export function scrub(text: string, ...secrets: (string | undefined | null)[]): string {
   let s = String(text);

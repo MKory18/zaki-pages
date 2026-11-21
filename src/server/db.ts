@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { config } from './config.ts';
+import { SCOPE_MIGRATION_SQL } from '../shared/pixel-scope.ts';
 
 mkdirSync(config.dataDir, { recursive: true });
 mkdirSync(join(config.dataDir, 'media'), { recursive: true });
@@ -158,6 +159,25 @@ CREATE TABLE IF NOT EXISTS pixel_daily (pixel_row TEXT NOT NULL, day TEXT NOT NU
 `);
 // The pixels whose browser Purchase for this order was already counted in pixel_daily (a repeat beacon counts once).
 addColumn('orders', 'px_seen', 'TEXT');
+// «البكسل» like the OMS screen: where a pixel runs (ALL / LANDING / PAGES / COUNTRY, see shared/pixel-scope.ts) and the
+// Dataset its server events go to. page_ids is kept as it was; a row's scope is read from it, so nothing fires differently.
+addColumn('pixels', 'scope', 'TEXT');
+addColumn('pixels', 'country', 'TEXT');
+addColumn('pixels', 'capi_dataset', 'TEXT');
+run(SCOPE_MIGRATION_SQL);
+// «التحويلات المخصّصة»: a server event under the seller's own name at a moment of the order, and what was sent for
+// each order — once per (order, moment, pixel). status: pending | sent | failed | late (older than 7 days: not sent).
+db.exec(`
+CREATE TABLE IF NOT EXISTS custom_conversions (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, pixel_row TEXT NOT NULL, name TEXT NOT NULL, event_name TEXT NOT NULL,
+  moment TEXT NOT NULL CHECK(moment IN ('submit','confirmed','delivered_paid')), enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, UNIQUE(pixel_row, moment));
+CREATE TABLE IF NOT EXISTS cc_sends (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, conversion_id TEXT NOT NULL, order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  moment TEXT NOT NULL, pixel_row TEXT NOT NULL, event_name TEXT NOT NULL, event_id TEXT NOT NULL, event_time INTEGER NOT NULL, value REAL, currency TEXT,
+  status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL, last_error TEXT, created_at INTEGER NOT NULL, sent_at INTEGER,
+  UNIQUE(order_id, moment, pixel_row));
+CREATE INDEX IF NOT EXISTS cc_due ON cc_sends(status, next_at);
+CREATE INDEX IF NOT EXISTS cc_conv ON cc_sends(conversion_id, status);
+CREATE TABLE IF NOT EXISTS status_inbox (idem TEXT PRIMARY KEY, order_number TEXT, status TEXT NOT NULL, status_at INTEGER, matched INTEGER NOT NULL DEFAULT 0, received_at INTEGER NOT NULL);
+`);
 
 export function tx<T>(fn: () => T): T {
   db.exec('BEGIN IMMEDIATE');

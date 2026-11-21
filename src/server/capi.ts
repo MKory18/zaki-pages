@@ -7,10 +7,12 @@
 import { all, get, run, today, uid, type Row } from './db.ts';
 import { config } from './config.ts';
 import { decrypt, sha256 } from './secrets.ts';
-import { FAILS_IN_A_ROW, pixelWarnings, type Warning } from '../shared/capi-health.ts';
+import { FAILS_IN_A_ROW, failureText, pixelWarnings, SHORT_REASON, type Warning } from '../shared/capi-health.ts';
+import { scrub } from './capi-outcome.ts';
 import type { FunnelData, FunnelEvent } from '../shared/funnel.ts';
 import { metaOutcome, networkOutcome, type Outcome } from './capi-outcome.ts';
-export { capiIp, metaOutcome, networkOutcome, scrub, type Outcome } from './capi-outcome.ts';
+export { capiIp, metaOutcome, metaUserData, networkOutcome, scrub, type Outcome } from './capi-outcome.ts';
+import { pixelCovers } from '../shared/pixel-scope.ts';
 import { capiIp } from './capi-outcome.ts';
 
 export interface LogTarget { workspaceId: string; pixelRow: string; platform: string; pixelId: string; eventName: string; eventId: string; orderId?: string | null; orderNumber?: string | null; test?: boolean }
@@ -26,12 +28,12 @@ export function logCapi(t: LogTarget, o: Outcome): void {
   if (now - prunedAt > 3600_000) { prunedAt = now; run('DELETE FROM capi_log WHERE sent_at<?', now - 60 * 864e5); }
 }
 
-/** One POST to Meta's `/{pixel}/events`, logged, never throwing. */
-async function postMeta(px: Row, events: object[], target: Omit<LogTarget, 'workspaceId' | 'pixelRow' | 'platform' | 'pixelId'>, testCode?: string | null): Promise<Outcome> {
+/** One POST to Meta's `/{pixel}/events` (or the Dataset set for it), logged, never throwing. */
+export async function postMeta(px: Row, events: object[], target: Omit<LogTarget, 'workspaceId' | 'pixelRow' | 'platform' | 'pixelId'>, testCode?: string | null): Promise<Outcome> {
   const token = decrypt(px.capi_token);
   let o: Outcome;
   try {
-    const r = await fetch(`${config.metaGraphBase}/${px.pixel_id}/events`, {
+    const r = await fetch(`${config.metaGraphBase}/${px.capi_dataset || px.pixel_id}/events`, {
       method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(10_000),
       body: JSON.stringify({ data: events, access_token: token, ...(testCode ? { test_event_code: testCode } : {}) }),
     });
@@ -58,16 +60,17 @@ export async function sendTestPurchase(px: Row, testCode: string): Promise<Outco
 }
 
 // ── funnel custom events ────────────────────────────────────────────────
-export interface FunnelVisitor { ip: string; ua: string; fbp?: string; fbc?: string }
+/** country: the product's (OMS) country, for pixels scoped to one; unknown → those pixels are skipped. */
+export interface FunnelVisitor { ip: string; ua: string; fbp?: string; fbc?: string; country?: string }
 
 /** Meta pixels of this page with a server token. The funnel is Meta only (TikTok, Snapchat and Google are not sent). */
-const serverMetaPixels = (page: Row) => all(`SELECT * FROM pixels WHERE workspace_id=? AND enabled=1 AND platform='META' AND capi_token IS NOT NULL`, page.workspace_id)
-  .filter((p) => !p.page_ids || (JSON.parse(p.page_ids) as string[]).includes(page.id));
+const serverMetaPixels = (page: Row, country?: string) => all(`SELECT * FROM pixels WHERE workspace_id=? AND enabled=1 AND platform='META' AND capi_token IS NOT NULL`, page.workspace_id)
+  .filter((p) => pixelCovers(p, { id: page.id, kind: page.kind ?? 'landing', country: country ?? null }));
 
 /** Sends one funnel event to every such pixel, once per pixel per event id (a repeat is skipped). Returns how many Meta took. */
 export async function sendFunnel(page: Row, name: FunnelEvent, eventId: string, data: FunnelData, v: FunnelVisitor): Promise<number> {
   let ok = 0;
-  for (const px of serverMetaPixels(page)) {
+  for (const px of serverMetaPixels(page, v.country)) {
     if (get('SELECT 1 x FROM capi_log WHERE event_id=? AND pixel_row=?', eventId, px.id)) continue;
     const o = await postMeta(px, [{
       event_name: name, event_time: Math.floor(Date.now() / 1000), event_id: eventId, action_source: 'website', event_source_url: `${config.publicBase}/lp/${page.slug}`,
@@ -140,4 +143,39 @@ export function dailyCounts(p: Row, days = 14): DayRow[] {
     });
   }
   return out;
+}
+
+// ── the one-line status under a pixel, and a Meta token checked before it is kept ──
+export interface PixelStatus { lastAt: number | null; lastEvent: string | null; lastOk: boolean | null; today: number; failedToday: number; late: number; reason: string | null }
+
+/** From capi_log (real sends, not tests) and the custom conversions' «متأخّر» rows. */
+export function pixelStatus(p: Row): PixelStatus {
+  const last = get('SELECT event_name, sent_at, ok, http_status, error_code FROM capi_log WHERE pixel_row=? AND test=0 ORDER BY id DESC LIMIT 1', p.id);
+  const day = today();
+  const t = get(`SELECT COALESCE(SUM(okmax),0) ok, COALESCE(SUM(1-okmax),0) bad FROM (SELECT MAX(ok) okmax FROM capi_log WHERE pixel_row=? AND test=0 AND day=? GROUP BY event_id)`, p.id, day)!;
+  const late = Number(get(`SELECT COUNT(*) n FROM cc_sends WHERE pixel_row=? AND status='late'`, p.id)!.n);
+  const lastFail = Number(t.bad) > 0 || (last && !last.ok) ? get('SELECT http_status, error_code FROM capi_log WHERE pixel_row=? AND test=0 AND ok=0 ORDER BY id DESC LIMIT 1', p.id) : undefined;
+  return {
+    lastAt: last ? Number(last.sent_at) : null, lastEvent: last?.event_name ?? null, lastOk: last ? !!last.ok : null,
+    today: Number(t.ok), failedToday: Number(t.bad), late,
+    reason: lastFail ? SHORT_REASON[failureText({ httpStatus: lastFail.http_status, errorCode: lastFail.error_code }).code] : null,
+  };
+}
+
+/**
+ * Asks Meta whether this token may use this pixel (or Dataset): `GET /{id}?fields=id,name` with the token as a Bearer
+ * header (never in the address). The token is never logged; Meta's message is returned scrubbed of it.
+ */
+export async function verifyMetaToken(target: string, token: string): Promise<{ ok: true; name: string } | { ok: false; error: string }> {
+  try {
+    const r = await fetch(`${config.metaGraphBase}/${encodeURIComponent(target)}?fields=id,name`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000) });
+    const text = (await r.text()).slice(0, 2000);
+    let j: any = null; try { j = JSON.parse(text); } catch { /* not JSON */ }
+    if (r.ok && j && !j.error) return { ok: true, name: typeof j.name === 'string' ? j.name.slice(0, 80) : target };
+    const f = failureText({ httpStatus: r.status, errorCode: typeof j?.error?.code === 'number' ? j.error.code : null });
+    const meta = j?.error?.message ? ` (${scrub(String(j.error.message), token)})` : '';
+    return { ok: false, error: `ميتا ما قبلت الرمز: ${SHORT_REASON[f.code]}${meta}. ما انحفظ شي — تأكد إنك عامل الرمز من نفس البكسل بمدير الأحداث.` };
+  } catch {
+    return { ok: false, error: 'ما قدرنا نوصل لميتا للتحقق من الرمز. ما انحفظ شي — جرّب كمان شوي.' };
+  }
 }

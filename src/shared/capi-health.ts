@@ -12,6 +12,12 @@ export interface Warning { level: 'error' | 'warn' | 'info'; code: string; text:
 const TOKEN_CODES = new Set([190, 102, 463, 467]);
 const PERMISSION_CODES = new Set([10, 200, 294, 299]);
 
+/** The reason in a few words, for the one-line status under a pixel. */
+export const SHORT_REASON: Record<string, string> = {
+  token_invalid: 'الرمز منتهي أو ملغى', permission: 'الرمز بلا صلاحية على البكسل', rejected: 'ميتا رفضت بيانات الحدث',
+  rate_limited: 'ميتا تحدّ الطلبات مؤقتًا', network: 'تعذّر الوصول لميتا', failed: 'المنصة لم تقبل الحدث',
+};
+
 /** What a failed send means and what to do about it. */
 export function failureText(s: Pick<HealthSend, 'httpStatus' | 'errorCode'>): { code: string; text: string } {
   if ((s.errorCode != null && TOKEN_CODES.has(s.errorCode)) || s.httpStatus === 401) {

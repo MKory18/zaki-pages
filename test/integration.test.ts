@@ -2142,3 +2142,169 @@ test('funnel events: Meta custom events from the server with the browser\'s id, 
   // Each send is in the delivery log, not counted as an order's.
   assert.ok((await pxLog()).some((s) => s.eventId === cartId && s.eventName === 'AbandonedCart' && s.ok && !s.orderNumber));
 });
+
+// ── «البكسل» like the OMS screen: scopes, the verified token, custom conversions, the order-status hook, matching data ──
+const CC_PX = '111122223333444';
+let ccPage = { id: '', slug: '' }, ccPx = '', ccSecret = '';
+const cfgPx = async (pageSlug: string) => JSON.parse(/id="lp-cfg"[^>]*>([^<]*)</.exec(await (await fetch(`${BASE}/lp/${pageSlug}`)).text())![1]).px as any[];
+const metaCalls = (eventName: string, orderNumber: string) => graphCalls.filter((c) => c.body.data?.[0]?.event_name === eventName && c.body.data?.[0]?.custom_data?.order_id === orderNumber);
+function statusHeaders(body: string, opts: { secret?: string; ts?: string; event?: string; delivery?: string } = {}) {
+  const ts = opts.ts ?? String(Date.now());
+  return { 'content-type': 'application/json', 'x-zaki-event': opts.event ?? 'pages.order_status', 'x-zaki-delivery': opts.delivery ?? randomUUID(), 'x-zaki-timestamp': ts,
+    'x-zaki-signature': `sha256=${createHmac('sha256', opts.secret ?? ccSecret).update(`${ts}.${body}`).digest('hex')}` };
+}
+const statusBody = (orderNumber: string, status: string, over: object = {}) => JSON.stringify({ event: 'pages.order_status', at: new Date().toISOString(),
+  data: { idempotency_key: `pages.order_status:co1:${orderNumber}:${status}`, order_id: randomUUID(), order_number: orderNumber, page_id: ccPage.id, status, status_at: new Date().toISOString(), ...over } });
+const sendStatus = (body: string, h = statusHeaders(body)) => fetch(`${BASE}/webhooks/oms/order-status`, { method: 'POST', headers: h, body });
+
+test('pixel scope: a country pixel loads only on pages selling in that country; landing-only skips nothing on a landing page', async () => {
+  const pg = await j(await admin('/pages', { method: 'POST', body: JSON.stringify({ name: 'تحويلات', productId: 'prod-honey', structure: 'offer-first', design: 'cod-clean' }) }));
+  await admin(`/pages/${pg.id}/publish`, { method: 'POST' });
+  ccPage = { id: pg.id, slug: pg.slug };
+  const px = await j(await admin('/pixels', { method: 'POST', body: JSON.stringify({ platform: 'META', pixelId: CC_PX, name: 'تحويلات' }) }));
+  ccPx = px.id;
+  assert.equal(px.scope, 'ALL');
+  assert.ok((await cfgPx(pg.slug)).some((p) => p.pixelId === CC_PX));
+  assert.equal((await admin(`/pixels/${px.id}`, { method: 'PATCH', body: JSON.stringify({ scope: 'COUNTRY', country: 'SY' }) })).status, 200);
+  assert.ok(!(await cfgPx(pg.slug)).some((p) => p.pixelId === CC_PX), 'a Syrian pixel stays off a Jordanian page');
+  assert.equal((await admin(`/pixels/${px.id}`, { method: 'PATCH', body: JSON.stringify({ scope: 'COUNTRY', country: 'XX' }) })).status, 400);
+  await admin(`/pixels/${px.id}`, { method: 'PATCH', body: JSON.stringify({ scope: 'LANDING' }) });
+  assert.ok((await cfgPx(pg.slug)).some((p) => p.pixelId === CC_PX));
+  await admin(`/pixels/${px.id}`, { method: 'PATCH', body: JSON.stringify({ scope: 'PAGES', pageIds: [pg.id] }) });
+  const listed = (await j(await admin('/pixels')));
+  const me = listed.pixels.find((p: any) => p.id === px.id);
+  assert.deepEqual([me.scope, me.pageIds], ['PAGES', [pg.id]]);
+  assert.ok(listed.countries.some((x: any) => x.code === 'JO') && listed.pages.some((x: any) => x.id === pg.id));
+  assert.equal(me.status.lastAt, null);
+});
+
+test('pixel scope: a row written by the old code (no scope) still fires on the same pages', async () => {
+  const pg = await j(await admin('/pages', { method: 'POST', body: JSON.stringify({ name: 'قديم', productId: 'prod-honey', structure: 'offer-first', design: 'cod-clean' }) }));
+  await admin(`/pages/${pg.id}/publish`, { method: 'POST' });
+  const { DatabaseSync } = await import('node:sqlite');
+  const d = new DatabaseSync(join(dir, 'zaki-pages.db'));
+  const ws = (d.prepare('SELECT workspace_id FROM pages WHERE id=?').get(pg.id) as any).workspace_id;
+  const ins = d.prepare(`INSERT INTO pixels(id,workspace_id,platform,pixel_id,name,page_ids,created_at) VALUES(?,?,?,?,?,?,?)`);
+  ins.run(randomUUID(), ws, 'META', '555500001111222', 'legacy-one', JSON.stringify([pg.id]), Date.now());
+  ins.run(randomUUID(), ws, 'META', '555500001111333', 'legacy-other', JSON.stringify(['another-page']), Date.now());
+  d.close();
+  const ids = (await cfgPx(pg.slug)).map((p) => p.pixelId);
+  assert.ok(ids.includes('555500001111222'));
+  assert.ok(!ids.includes('555500001111333'));
+});
+
+test('custom conversions: the CAPI token is checked with Meta first; a refused one saves nothing and is never shown or logged', async () => {
+  graphReplies.push({ once: true, status: 400, body: { error: { message: 'Invalid OAuth access token - Cannot parse access token', type: 'OAuthException', code: 190, fbtrace_id: 'TRX-V' } }, match: (u) => u.startsWith(`/${CC_PX}?`) });
+  const bad = await admin(`/pixels/${ccPx}/capi`, { method: 'PUT', body: JSON.stringify({ token: 'EAAG-refused-token-0000000000' }) });
+  assert.equal(bad.status, 400);
+  assert.match((await j(bad)).error, /ما انحفظ شي/);
+  assert.equal((await j(await admin('/pixels'))).pixels.find((p: any) => p.id === ccPx).capiHint, '');
+  const ok = await j(await admin(`/pixels/${ccPx}/capi`, { method: 'PUT', body: JSON.stringify({ token: 'EAAG-good-cc-token-1234567890' }) }));
+  assert.ok(ok.capiHint && !JSON.stringify(ok).includes('EAAG-good'));
+  const checks = graphCalls.filter((c) => c.url.startsWith(`/${CC_PX}?fields=`));
+  assert.equal(checks.length, 2);
+  assert.ok(checks.every((c) => !c.url.includes('EAAG')), 'the token never travels in the address');
+  const { DatabaseSync } = await import('node:sqlite');
+  const d = new DatabaseSync(join(dir, 'zaki-pages.db'));
+  const audit = JSON.stringify(d.prepare(`SELECT * FROM audit_log WHERE target=?`).all(ccPx));
+  d.close();
+  assert.ok(!audit.includes('EAAG'), 'never in the audit log');
+});
+
+test('order body: matching data at top level, additive; no visitor IP; cc_sender only once custom conversions are on', async () => {
+  const attr = { utm_source: 'facebook', utm_medium: 'paid', utm_campaign: '120210000000000009', utm_content: '120210000000000123', utm_term: '120210000000000555', ad_name: 'إعلان العسل', fbclid: 'clk42', fbp: 'fb.1.1700000000000.77' };
+  const o = await j(await post(ccPage.slug, form({ attr })));
+  const mo = (await mockOrders()).find((x) => x.orderNumber === o.orderNumber)!.payload;
+  assert.equal(mo.browser_event_id, o.eventId); assert.equal(mo.event_id, o.eventId);
+  assert.equal(mo.fbp, 'fb.1.1700000000000.77'); assert.match(mo.fbc, /^fb\.1\.\d+\.clk42$/);
+  // The first Meta pixel that runs on this page (one set for every page earlier in this file comes before ours).
+  const firstMeta = (await cfgPx(ccPage.slug)).find((p) => p.platform === 'META').pixelId;
+  assert.equal(mo.pixel_id, firstMeta); assert.match(mo.pixel_id, /^\d+$/); assert.equal(mo.page_id, ccPage.id); assert.equal(mo.landingPageId, ccPage.id); assert.equal(mo.page_slug, ccPage.slug);
+  assert.match(mo.event_source_url, new RegExp(`/lp/${ccPage.slug}$`));
+  assert.deepEqual([mo.utm_source, mo.utm_medium, mo.utm_campaign, mo.utm_content, mo.utm_term, mo.ad_id, mo.ad_name], [attr.utm_source, attr.utm_medium, attr.utm_campaign, attr.utm_content, attr.utm_term, attr.utm_content, attr.ad_name]);
+  assert.equal(mo.client_ip, undefined); assert.equal(mo.cc_sender, undefined);
+  assert.ok(mo.attribution.ad_id, 'the attribution object is still sent as before');
+});
+
+test('custom conversions: form sent / confirmed / delivered each go once to Meta under their own name, from the order-status hook', async () => {
+  const mk = (moment: string, eventName: string) => admin('/conversions', { method: 'POST', body: JSON.stringify({ pixelId: ccPx, moment, name: moment, eventName }) });
+  assert.equal((await mk('confirmed', 'Purchase')).status, 400, 'a standard name would double count');
+  for (const [m, e] of [['submit', 'OrderSubmitted'], ['confirmed', 'OrderConfirmed'], ['delivered_paid', 'OrderDelivered']]) assert.equal((await mk(m, e)).status, 200);
+  assert.equal((await mk('confirmed', 'OrderConfirmed2')).status, 409);
+  // The hook's secret: made here, shown once, never again.
+  const made = await j(await admin('/settings/status-hook', { method: 'POST' }));
+  ccSecret = made.secret;
+  assert.match(made.url, /\/webhooks\/oms\/order-status$/); assert.ok(ccSecret.length >= 16);
+  const shown = await j(await admin('/settings/status-hook'));
+  assert.equal(shown.set, true); assert.equal(shown.secret, undefined);
+
+  const f = form({ full_name: 'سامي حداد' }), phone = f.phone as string;
+  const o = await j(await post(ccPage.slug, f));
+  assert.ok(o.orderNumber, JSON.stringify(o));
+  const mo = (await mockOrders()).find((x) => x.orderNumber === o.orderNumber)!.payload;
+  assert.equal(mo.cc_sender, 'pages', 'the OMS is told Pages sends this order\'s custom conversions');
+  await waitFor(async () => metaCalls('OrderSubmitted', o.orderNumber).length > 0);
+  const sub = metaCalls('OrderSubmitted', o.orderNumber)[0];
+  assert.equal(sub.url, `/${CC_PX}/events`);
+  const d0 = sub.body.data[0];
+  assert.equal(d0.action_source, 'website'); assert.deepEqual(d0.user_data.ph, [createHash('sha256').update(`962${phone.slice(1)}`).digest('hex')]);
+  assert.deepEqual(d0.user_data.fn, [createHash('sha256').update('سامي').digest('hex')]);
+  assert.ok(!JSON.stringify(sub.body).includes(phone.slice(1)) && !JSON.stringify(sub.body).includes('سامي'), 'never raw');
+  assert.notEqual(d0.event_id, o.eventId, 'its own id: it is not the browser event');
+
+  // Refused: bad signature, stale, unknown event (2xx, ignored).
+  const cb = statusBody(o.orderNumber, 'confirmed');
+  assert.equal((await sendStatus(cb, statusHeaders(cb, { secret: 'wrong-secret-0000000000' }))).status, 401);
+  assert.equal((await sendStatus(cb, statusHeaders(cb, { ts: String(Date.now() - 10 * 60_000) }))).status, 401);
+  const other = await sendStatus(cb, statusHeaders(cb, { event: 'pages.something_else' }));
+  assert.equal(other.status, 200); assert.equal((await j(other)).ignored, true);
+  // Accepted once; the replay (same idempotency key, a retry from the OMS) does nothing.
+  const first = await j(await sendStatus(cb));
+  assert.deepEqual([first.matched, first.moment, first.queued], [true, 'confirmed', 1]);
+  assert.equal((await j(await sendStatus(cb))).duplicate, true);
+  // The app-events webhook reporting the same confirmation adds nothing either.
+  const legacy = JSON.stringify({ event: 'order.confirmed', at: new Date().toISOString(), data: { orderNumber: o.orderNumber } });
+  await fetch(`${BASE}/webhooks/oms`, { method: 'POST', headers: signed(legacy), body: legacy });
+  await waitFor(async () => metaCalls('OrderConfirmed', o.orderNumber).length > 0);
+  // Delivered (= paid on delivery) fires its own, once.
+  const db2 = statusBody(o.orderNumber, 'delivered');
+  assert.equal((await j(await sendStatus(db2))).moment, 'delivered_paid');
+  await waitFor(async () => metaCalls('OrderDelivered', o.orderNumber).length > 0);
+  // Cancelled is recorded, nothing sent.
+  assert.equal((await j(await sendStatus(statusBody(o.orderNumber, 'cancelled')))).moment, undefined);
+  await new Promise((r) => setTimeout(r, 1200));
+  assert.equal(metaCalls('OrderSubmitted', o.orderNumber).length, 1);
+  assert.equal(metaCalls('OrderConfirmed', o.orderNumber).length, 1);
+  assert.equal(metaCalls('OrderDelivered', o.orderNumber).length, 1);
+  const convs = (await j(await admin('/conversions'))).conversions;
+  assert.ok(convs.every((c: any) => c.stats.sent >= 1));
+  // A send is in the pixel's delivery log, so the status line counts it.
+  const st = (await j(await admin('/pixels'))).pixels.find((p: any) => p.id === ccPx).status;
+  assert.ok(st.today >= 3 && st.lastEvent);
+});
+
+test('custom conversions: an order delivered more than 7 days after it was placed is «متأخّر» and not sent', async () => {
+  const o = await j(await post(ccPage.slug, form()));
+  const { DatabaseSync } = await import('node:sqlite');
+  const d = new DatabaseSync(join(dir, 'zaki-pages.db'));
+  d.prepare('UPDATE orders SET created_at=? WHERE order_number=?').run(Date.now() - 8 * 864e5, o.orderNumber);
+  d.close();
+  const r = await j(await sendStatus(statusBody(o.orderNumber, 'delivered')));
+  assert.equal(r.queued, 1);
+  await new Promise((res) => setTimeout(res, 1200));
+  assert.equal(metaCalls('OrderDelivered', o.orderNumber).length, 0);
+  const late = (await j(await admin('/conversions'))).conversions.find((c: any) => c.moment === 'delivered_paid').stats.late;
+  assert.ok(late >= 1);
+  assert.ok((await j(await admin('/pixels'))).pixels.find((p: any) => p.id === ccPx).status.late >= 1);
+  // An order the OMS names on another page is not acted on.
+  const o2 = await j(await post(ccPage.slug, form()));
+  assert.equal((await j(await sendStatus(statusBody(o2.orderNumber, 'confirmed', { page_id: 'some-other-page' })))).matched, false);
+});
+
+test('Dataset: with one set (and accepted by Meta), the server events go to it instead of the pixel', async () => {
+  assert.equal((await admin(`/pixels/${ccPx}/capi`, { method: 'PUT', body: JSON.stringify({ datasetId: '12ab' }) })).status, 400);
+  assert.equal((await admin(`/pixels/${ccPx}/capi`, { method: 'PUT', body: JSON.stringify({ datasetId: '999988887777' }) })).status, 200);
+  const o = await j(await post(ccPage.slug, form()));
+  await waitFor(async () => graphCalls.some((c) => c.url === '/999988887777/events' && c.body.data?.[0]?.event_id === o.eventId));
+  await admin(`/pixels/${ccPx}/capi`, { method: 'PUT', body: JSON.stringify({ datasetId: '' }) });
+});
