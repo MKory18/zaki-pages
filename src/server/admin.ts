@@ -27,6 +27,7 @@ import { DESIGNS, designById } from '../shared/designs.ts';
 import { normalizeHost, slugProblem, suggestSlug } from '../shared/slug.ts';
 import { aiKey, aiKeyProblem, clearAiKey, envAiKeySet, saveAiKey } from './ai-key.ts';
 import { pingModel } from './chat-llm.ts';
+import { CAPTION_MAX, isKind, MEDIA_KINDS } from '../shared/chat-images.ts';
 
 type Env = { Variables: { user: Row } };
 export const adminApp = new Hono<Env>();
@@ -725,7 +726,29 @@ adminApp.post('/media', need('editor'), async (c) => {
   run('INSERT INTO media(id,workspace_id,url,name,width,height,bytes,original_bytes,by_email,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)', uid(), u.workspace_id, url, f.name.slice(0, 120), out.width, out.height, out.data.length, buf.length, u.email, Date.now());
   return c.json({ url, bytes: out.data.length, originalBytes: buf.length, width: out.width, height: out.height });
 });
-adminApp.get('/media', (c) => c.json({ media: all('SELECT id,url,name,width,height,bytes,original_bytes,created_at FROM media WHERE workspace_id=? ORDER BY created_at DESC LIMIT 300', c.get('user').workspace_id) }));
+// ?product=<id> and ?kind=product|review|none narrow the list («مكتبة الصور» filters); without them, every image as before.
+adminApp.get('/media', (c) => {
+  const product = c.req.query('product'), kind = c.req.query('kind');
+  const where = [...(product ? ['product_id=?'] : []), ...(kind === 'none' ? ['product_id IS NULL'] : isKind(kind) ? ['kind=?'] : [])];
+  const args = [...(product ? [product] : []), ...(isKind(kind) ? [kind] : [])];
+  return c.json({ media: all(`SELECT id,url,name,width,height,bytes,original_bytes,created_at,product_id,kind,caption FROM media WHERE workspace_id=?${where.map((w) => ` AND ${w}`).join('')} ORDER BY created_at DESC LIMIT 300`, c.get('user').workspace_id, ...args) });
+});
+// The assistant's tag on an image: ONE product, a kind, a short caption it may say with it. productId null: untagged again.
+const mediaTag = z.object({
+  productId: z.string().trim().min(1).max(64).nullable(),
+  kind: z.enum(MEDIA_KINDS).optional(),
+  caption: z.string().trim().max(CAPTION_MAX, `التعليق حتى ${CAPTION_MAX} حرف`).optional(),
+});
+adminApp.patch('/media/:id', need('editor'), async (c) => {
+  const p = mediaTag.safeParse(await c.req.json().catch(() => null));
+  if (!p.success) return c.json({ error: p.error.issues[0].message }, 400);
+  const u = c.get('user'), { productId, kind, caption } = p.data;
+  const r = run('UPDATE media SET product_id=?, kind=?, caption=COALESCE(?,caption) WHERE id=? AND workspace_id=?',
+    productId, productId ? (kind ?? 'product') : null, caption ?? null, c.req.param('id'), u.workspace_id);
+  if (!r.changes) return c.json({ error: 'الصورة غير موجودة' }, 404);
+  audit(u.workspace_id, u.email, 'media.tag', c.req.param('id'), { productId, kind: productId ? (kind ?? 'product') : null });
+  return c.json({ media: get('SELECT id,url,name,width,height,bytes,original_bytes,created_at,product_id,kind,caption FROM media WHERE id=?', c.req.param('id')) });
+});
 // Only the library entry goes: a live page may still show this file.
 adminApp.delete('/media/:id', need('editor'), (c) => {
   const r = run('DELETE FROM media WHERE id=? AND workspace_id=?', c.req.param('id'), c.get('user').workspace_id);

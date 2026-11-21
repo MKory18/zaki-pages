@@ -30,7 +30,14 @@ const TOOL_AR: Record<string, string> = {
   get_order_details: 'قرأ الطلب', get_product_information: 'قرأ معلومات المنتج', update_delivery_address: 'عدّل العنوان', update_order_quantity: 'بدّل العرض',
   calculate_order_total: 'حسب سعر', request_order_confirmation: 'طلب تأكيد الطلب', request_order_cancellation: 'طلب إلغاء الطلب', schedule_callback: 'طلب اتصال',
   transfer_to_human: 'حوّل لموظف', end_chat_session: 'سكّر المحادثة', record_order_details: 'حفظ تفاصيل الطلب (مقاس، لون…)',
+  send_images: 'بعت صور من المكتبة',
 };
+type Pic = { url: string; caption: string };
+/** Pictures the assistant sent, as small thumbnails that open full size; the captions under them. */
+const Gallery = ({ images }: { images: Pic[] }) => <>
+  <div className="as-gal">{images.map((g, i) => <a key={i} href={g.url} target="_blank" rel="noopener"><img src={g.url} alt={g.caption} loading="lazy" /></a>)}</div>
+  {[...new Set(images.map((g) => g.caption).filter(Boolean))].map((c) => <p key={c}>{c}</p>)}
+</>;
 const EXAMPLE = `مثال:
 - اسمك سارة، بنت شامية لطيفة، بتحكي متل صاحبة محل بتعرف زباينها.
 - متجرنا «شفاء بلس»، منبيع منتجات طبيعية، والتوصيل خلال 2-4 أيام لكل المحافظات.
@@ -156,7 +163,7 @@ async function readSSE(body: ReadableStream<Uint8Array>, on: (ev: string, data: 
   }
 }
 
-type Line = { kind: 'user' | 'assistant' | 'tool' | 'note' | 'card'; text: string; ok?: boolean; detail?: string };
+type Line = { kind: 'user' | 'assistant' | 'tool' | 'note' | 'card'; text: string; ok?: boolean; detail?: string; images?: Pic[] };
 
 function TestTab({ status, profile, initialPage, canEdit }: { status: Status; profile: Profile; initialPage: string; canEdit: boolean }) {
   const [blocked, setBlocked] = useState(false);
@@ -184,7 +191,7 @@ function TestTab({ status, profile, initialPage, canEdit }: { status: Status; pr
     try {
       const r = await api<{ id: string }>('/assistant/test', 'POST', pageId ? { pageId } : { productId });
       const v = await api<any>(`/assistant/test/${r.id}`);
-      setId(r.id); setLines(v.messages.map((m: any) => ({ kind: m.role, text: m.text }))); setQuick(v.quick); setOrder(v.sandboxOrder); setState(v.state); setBlocked(!!v.blocked); setAgent(v.agent); setDetails('');
+      setId(r.id); setLines(v.messages.map((m: any) => ({ kind: m.role, text: m.text, images: m.images }))); setQuick(v.quick); setOrder(v.sandboxOrder); setState(v.state); setBlocked(!!v.blocked); setAgent(v.agent); setDetails('');
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   };
   useEffect(() => { if (initialPage && status.configured && !autoStarted.current) { autoStarted.current = true; void start(); } }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -208,6 +215,7 @@ function TestTab({ status, profile, initialPage, canEdit }: { status: Status; pr
         if (ev === 'start') { streaming = false; buf = ''; }
         else if (ev === 'delta') { buf += d.t; setLast(buf.split('[[')[0].trimEnd()); }
         else if (ev === 'bubble') { setLast(d.text); setQuick(d.quick ?? []); streaming = false; buf = ''; }
+        else if (ev === 'images') { add({ kind: 'assistant', text: '', images: d.images }); streaming = false; buf = ''; }
         else if (ev === 'tool_done') add({ kind: 'tool', text: TOOL_AR[d.name] ?? d.name, ok: d.ok, detail: d.ok ? d.args : `${d.args}\n${d.error}` });
         else if (ev === 'order') setOrder((o: any) => ({ ...o, ...d, customer: { ...(o?.customer ?? {}), city: d.city, address: d.address } }));
         else if (ev === 'confirmed') { add({ kind: 'card', text: `تأكد الطلب التجريبي ${d.orderNumber}` }); setOrder((o: any) => ({ ...o, ...d, confirmationStatus: 'CONFIRMED' })); }
@@ -241,6 +249,7 @@ function TestTab({ status, profile, initialPage, canEdit }: { status: Status; pr
               ? <details key={i} className={`as-tool ${l.ok ? '' : 'bad'}`}><summary><Wrench size={13} /> {l.text}{l.ok ? '' : ' — انرفض'}</summary><pre dir="ltr">{l.detail}</pre></details>
               : l.kind === 'card' ? <div key={i} className="as-card"><CheckCircle2 size={16} /> {l.text}</div>
               : l.kind === 'note' ? <div key={i} className="as-note">{l.text}</div>
+              : l.images ? <div key={i} className="as-b a"><Gallery images={l.images} /></div>
               : <div key={i} className={`as-b ${l.kind === 'user' ? 'u' : 'a'}`}><p>{l.text || '…'}</p></div>)}
             {busy && <div className="as-b a as-typing"><span /><span /><span /></div>}
           </div>
@@ -311,6 +320,7 @@ function ChatsTab({ canEdit }: { canEdit: boolean }) {
           {open.messages.map((m: any, i: number) => m.kind === 'tool' ? <div key={i} className="as-tool flat"><Wrench size={13} /> <span dir="ltr">{m.text}</span></div>
             : m.kind === 'result' ? <details key={i} className="as-tool"><summary>النتيجة</summary><pre dir="ltr">{m.text}</pre></details>
             : m.kind === 'note' ? <div key={i} className="as-note">{m.text}</div>
+            : m.kind === 'images' ? <div key={i} className="as-b a"><Gallery images={m.images ?? []} /><time>{new Date(m.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</time></div>
             : <div key={i} className={`as-b ${m.kind === 'user' ? 'u' : 'a'}`}><p>{m.text}</p><time>{new Date(m.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</time></div>)}
         </div>
       </div>

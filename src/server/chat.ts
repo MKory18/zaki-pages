@@ -18,6 +18,8 @@ import { explicitCancel, explicitYes, mentionsAmount, said, splitQuick } from '.
 import type { ChatOrder } from '../shared/oms-types.ts';
 import type { PageContent } from '../shared/sections.ts';
 import { relaySoon } from './chat-inbox.ts';
+import { photoCounts, pickImages } from './chat-images.ts';
+import { IMAGES_PER_SEND, KIND_AR, imagesPlaceholder, parseImages, publicImages, type ChatImage, type MediaKind } from '../shared/chat-images.ts';
 
 export type ChatState = 'INITIALIZING' | 'ACTIVE' | 'WAITING_FOR_CUSTOMER' | 'PROCESSING' | 'CONFIRMATION_PENDING' | 'CONFIRMED'
   | 'REJECTED' | 'CALLBACK_REQUESTED' | 'HUMAN_HANDOFF' | 'EXPIRED' | 'FAILED' | 'CLOSED';
@@ -57,9 +59,9 @@ export function preChatEnabled(content: PageContent | null | undefined, page: { 
 }
 
 // ── storage: every row is one message exactly as the model saw it ──
-function addMsg(sessionId: string, api: LlmMessage, shown: string | null, quick: string[] = [], cid: string | null = null): number {
-  const id = Number(run('INSERT INTO chat_messages(session_id,role,api,shown,quick,cid,at) VALUES(?,?,?,?,?,?,?)',
-    sessionId, api.role, JSON.stringify(api), shown, quick.length ? JSON.stringify(quick) : null, cid, Date.now()).lastInsertRowid);
+function addMsg(sessionId: string, api: LlmMessage, shown: string | null, quick: string[] = [], cid: string | null = null, images: ChatImage[] | null = null): number {
+  const id = Number(run('INSERT INTO chat_messages(session_id,role,api,shown,quick,cid,at,images) VALUES(?,?,?,?,?,?,?,?)',
+    sessionId, api.role, JSON.stringify(api), shown, quick.length ? JSON.stringify(quick) : null, cid, Date.now(), images?.length ? JSON.stringify(images) : null).lastInsertRowid);
   // Every line the customer sees goes to the OMS inbox «رسائل اللاندينج» (§11), in the background; a test chat nowhere.
   if (shown !== null && (api.role === 'user' || api.role === 'assistant')) relaySoon(sessionId);
   return id;
@@ -71,7 +73,9 @@ function history(s: Row): LlmMessage[] {
   // Opened with «عندك سؤال؟» on a landing page, not with «اطلب الآن» on a store page.
   const landing = intake && get('SELECT kind FROM pages WHERE id=?', s.page_id)?.kind !== 'store';
   const out: LlmMessage[] = [{ role: 'system', content: intake ? `${base}\n\n${INTAKE_PROMPT}${landing ? `\n\n${LANDING_INTAKE_NOTE}` : ''}` : base }];
-  for (const r of all('SELECT api FROM chat_messages WHERE session_id=? ORDER BY id', s.id)) {
+  for (const r of all('SELECT api, images FROM chat_messages WHERE session_id=? ORDER BY id', s.id)) {
+    // A line of pictures sits between a tool call and its result; the result already tells the model what was sent.
+    if (r.images) continue;
     let m = JSON.parse(r.api) as LlmMessage;
     if (m.role === 'system') m = { role: 'user', content: `${SYSTEM_NOTE} ${m.content}` };
     const prev = out.at(-1)!;
@@ -212,15 +216,18 @@ export function sessionFor(id: string, token: string | undefined): Row | null {
 const staffLine = (m: Row) => ({ id: Number(m.id), role: 'assistant' as const, by: 'staff' as const, text: m.shown as string, at: m.at as number });
 
 export function chatView(s: Row) {
-  const msgs = all('SELECT id, role, shown, quick, at, author FROM chat_messages WHERE session_id=? AND shown IS NOT NULL ORDER BY id', s.id);
-  const last = msgs.at(-1);
+  const msgs = all('SELECT id, role, shown, quick, at, author, images FROM chat_messages WHERE session_id=? AND shown IS NOT NULL ORDER BY id', s.id);
+  // Buttons belong to the last words the assistant wrote: a line of pictures after them keeps them.
+  const last = msgs.findLast((m) => !m.images);
   const p = profileFor(s.workspace_id, s.page_id, !!s.sandbox);
   return {
     agent: { name: p.name, subtitle: p.subtitle, avatar: p.avatar, avatarY: p.avatarY },
     state: shownState(s), expiresAt: s.expires_at, order: publicOrder(JSON.parse(s.order_json)),
     // The team holds this conversation: the assistant stays silent until they give it back.
     staff: !!s.staff_paused,
-    messages: msgs.map((m) => (m.author === 'staff' ? staffLine(m) : { id: Number(m.id), role: m.role === 'user' ? 'user' : 'assistant', text: m.shown, at: m.at })),
+    messages: msgs.map((m) => (m.author === 'staff' ? staffLine(m)
+      : m.images ? { id: Number(m.id), role: 'assistant' as const, text: '', at: m.at, images: publicImages(parseImages(m.images)) }
+      : { id: Number(m.id), role: m.role === 'user' ? 'user' : 'assistant', text: m.shown, at: m.at })),
     quick: last?.role === 'assistant' && !s.staff_paused && !ENDED.has(shownState(s)) && last.quick ? JSON.parse(last.quick) : [],
   };
 }
@@ -249,7 +256,7 @@ export async function runTurn(s: Row, text: string, cid: string, emit: Emit): Pr
   try {
     if (current(s.id).blocked_at) return; // blocked while this message waited
     // What the assistant said last, read before this message lands: it is what a short reply answers.
-    const lastSaid = get(`SELECT shown FROM chat_messages WHERE session_id=? AND role='assistant' AND shown IS NOT NULL ORDER BY id DESC LIMIT 1`, s.id)?.shown ?? '';
+    const lastSaid = get(`SELECT shown FROM chat_messages WHERE session_id=? AND role='assistant' AND shown IS NOT NULL AND images IS NULL ORDER BY id DESC LIMIT 1`, s.id)?.shown ?? '';
     let userMsgId: number;
     try { userMsgId = addMsg(s.id, { role: 'user', content: text }, text, [], cid); } catch { throw new ChatDuplicate(); }
     run('UPDATE chat_sessions SET user_msgs=user_msgs+1, updated_at=? WHERE id=?', Date.now(), s.id);
@@ -374,6 +381,7 @@ const SCHEMAS = {
     customer_words: z.string().trim().min(1).max(MAX_LEN), units: UNITS.optional(),
   }),
   end_chat_session: none,
+  send_images: z.object({ kind: z.enum(['product', 'review']), count: z.coerce.number().int().min(1).max(IMAGES_PER_SEND).optional() }),
 } as const;
 
 /** The model's words for the pieces it chose, for its own summary: «S · أسود، M · كحلي». */
@@ -387,6 +395,13 @@ const variantsForModel = (vr: OmsVariants | null) => (vr ? {
   combinations: vr.combinations.map((c) => ({ variant_id: c.id, label: c.label, in_stock: c.available, ...(c.priceDelta ? { price_delta_per_piece: c.priceDelta } : {}) })),
   rule: 'One variant_id per piece of the chosen offer (its quantity + freeQuantity pieces), paid pieces first, then the free ones. Only in_stock combinations can be chosen.',
 } : undefined);
+
+/** For the model: which pictures it can still send for this product. Counts only, never a link. */
+function photosForModel(s: Row, productId: string) {
+  const c = photoCounts(s.workspace_id, productId, s.id);
+  if (!c.product.total && !c.review.total) return { product: 0, review: 0, note: 'No photos for this product: do not offer photos.' };
+  return { product: c.product.unsent, review: c.review.unsent, note: `Photos you can still send with send_images: "product" (${KIND_AR.product}) and "review" (${KIND_AR.review}). Ones already sent are not counted.` };
+}
 
 function omsFail(e: unknown): ToolOut {
   if (e instanceof OmsRejected || e instanceof SandboxRefused) return { error: `OMS refused (${e.status}): ${e.body.error}${e.body.fieldErrors ? ` ${JSON.stringify(e.body.fieldErrors)}` : ''}` };
@@ -435,6 +450,25 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
         ...(p && variantsOf(p) ? { variants: variantsForModel(variantsOf(p)) } : {}),
         // Written by the store owner for this page: approved to tell customers. Prices still come only from the offers.
         ...(owner ? { from_store_owner: owner } : {}),
+        photos: photosForModel(s, id ?? ''),
+      } };
+    }
+    case 'send_images': {
+      // Only the library's pictures of this chat's product (the one get_product_information reads), never a link from the model.
+      const kind = v.kind as MediaKind, productId = order().items[0]?.productId ?? '';
+      const picked = pickImages(s.workspace_id, productId, kind, Number((p.data as { count?: number }).count ?? 3), s.id);
+      if ('error' in picked) {
+        return { error: picked.error === 'none' ? `There are no ${kind} photos for this product in the store's library. Tell the customer plainly you don't have such photos to share here, and keep helping; never promise or describe photos.`
+          : picked.error === 'all_sent' ? `Every ${kind} photo of this product was already sent in this chat. Don't send them again; say these are all you have.`
+          : 'Enough photos were sent in this chat already. Continue without sending more.' };
+      }
+      const imgs = picked.images, placeholder = imagesPlaceholder(imgs.length, kind);
+      const rowId = addMsg(s.id, { role: 'assistant', content: placeholder }, placeholder, [], null, imgs);
+      ctx.emit('images', { id: rowId, images: publicImages(imgs) });
+      log('chat.images', { kind, n: imgs.length });
+      return { data: {
+        ok: true, sent: imgs.length, kind, captions: imgs.map((i) => i.caption).filter(Boolean), more_available: photoCounts(s.workspace_id, productId, s.id)[kind].unsent,
+        note: `${placeholder} The customer sees them now in the chat. Write one short line about them using only their captions; never claim a review says something it does not.`,
       } };
     }
     case 'update_delivery_address': {

@@ -25,6 +25,20 @@ export const CHAT_CSS = `.zc{position:fixed;inset:0;z-index:70;background:#0b141
 .zc-b+.zc-b.u,.zc-b+.zc-b.a{margin-top:2px}
 .zc-b.a.zc-s{background:#e7f0fd}.zc-b.a.zc-s::before{background:linear-gradient(to bottom left,#e7f0fd 50%,transparent 50%)}
 .zc-by{display:block;font-size:12.5px;font-weight:700;color:#1d5fbf;margin-bottom:1px}
+.zc-b.zc-g{padding:3px 3px 6px;max-width:78%}
+.zc-gi{display:grid;gap:3px;grid-template-columns:1fr 1fr;width:min(260px,66vw)}
+.zc-gi.n1{grid-template-columns:1fr}
+.zc-gb{display:block;padding:0;border:0;background:#e9edef;border-radius:6px;overflow:hidden;cursor:zoom-in;aspect-ratio:1}
+.zc-gi.n1 .zc-gb{aspect-ratio:auto;max-height:320px}.zc-gi.n3 .zc-gb:first-child{grid-column:span 2;aspect-ratio:2/1}
+.zc-gb img{width:100%;height:100%;max-width:none;object-fit:cover;display:block}
+.zc-gb:focus-visible{outline:2px solid #00a884;outline-offset:1px}
+.zc-g p{display:block;padding:5px 6px 0;font-size:13.5px;color:#3b4a54}
+.zc-g .zc-meta{margin-inline-end:4px}
+.zc-lb{position:fixed;inset:0;z-index:80;background:#000000eb;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:56px 12px 20px;cursor:zoom-out}
+.zc-lb[hidden]{display:none}
+.zc-lb img{max-width:100%;max-height:80vh;object-fit:contain;border-radius:6px}
+.zc-lb p{margin:0;color:#fff;text-align:center;font-size:14.5px;line-height:1.5;max-width:520px}
+.zc-lb button{position:absolute;top:10px;inset-inline-end:10px;width:40px;height:40px;border:0;border-radius:50%;background:#ffffff26;color:#fff;font-size:22px;line-height:1;cursor:pointer}
 .zc-open.zc-new{background:#1d5fbf;animation:zcm .25s ease both}
 .zc-t{display:flex;gap:4px;padding:12px 14px}.zc-t span{width:7px;height:7px;border-radius:50%;background:#8696a0;animation:zcd 1s infinite}.zc-t span:nth-child(2){animation-delay:.15s}.zc-t span:nth-child(3){animation-delay:.3s}
 .zc-n{align-self:center;max-width:88%;margin:6px 0;background:#fffffff2;color:#54656f;font-size:12.5px;padding:5px 12px;border-radius:7.5px;text-align:center;box-shadow:0 1px .5px #0b141a21}
@@ -46,4 +60,4 @@ export const CHAT_CSS = `.zc{position:fixed;inset:0;z-index:70;background:#0b141
 body:has(#lp-sticky:not([data-away])) .zc-open{inset-block-end:calc(84px + env(safe-area-inset-bottom,0px))}
 @keyframes zcf{from{opacity:0}}@keyframes zcu{from{transform:translateY(24px);opacity:0}}@keyframes zcm{from{transform:translateY(4px);opacity:0}}@keyframes zcd{0%,60%,100%{opacity:.3}30%{opacity:1}}
 @media (max-width:639px){.zc{padding:0;place-items:stretch;background:#0b141a}.zc-p{position:fixed;inset-inline:0;top:0;max-width:none;height:100dvh;border-radius:0}}
-@media (prefers-reduced-motion:reduce){.zc,.zc-p,.zc-b,.zc-ok{animation:none}.zc-t span{animation:none}}`;
+@media (prefers-reduced-motion:reduce){.zc,.zc-p,.zc-b,.zc-ok,.zc-lb{animation:none}.zc-t span{animation:none}}`;

@@ -2328,3 +2328,124 @@ test('Dataset: with one set (and accepted by Meta), the server events go to it i
   await waitFor(async () => graphCalls.some((c) => c.url === '/999988887777/events' && c.body.data?.[0]?.event_id === o.eventId));
   await admin(`/pixels/${ccPx}/capi`, { method: 'PUT', body: JSON.stringify({ datasetId: '' }) });
 });
+
+// ── the assistant sends pictures from «مكتبة الصور»: only this product's, of the kind asked, never twice ──
+async function libraryImage(color: string): Promise<{ id: string; url: string }> {
+  const { default: sharp } = await import('sharp');
+  const png = await sharp({ create: { width: 300, height: 300, channels: 3, background: color } }).png().toBuffer();
+  const f = new FormData(); f.set('file', new File([new Uint8Array(png) as BlobPart], 'p.png'));
+  const up = await j(await fetch(`${BASE}/admin-api/media`, { method: 'POST', headers: { cookie }, body: f }));
+  const row = (await j(await admin('/media'))).media.find((m: any) => m.url === up.url);
+  return { id: row.id, url: up.url };
+}
+const tag = (id: string, body: object) => admin(`/media/${id}`, { method: 'PATCH', body: JSON.stringify(body) });
+/** The result of the last call to `name` in what the model was given most recently. */
+const toolResult = (name: string) => {
+  const msgs = claudeCalls.at(-1).messages as any[];
+  const call = msgs.flatMap((m) => m.tool_calls ?? []).filter((c: any) => c.function.name === name).at(-1);
+  return JSON.parse(msgs.find((m) => m.role === 'tool' && m.tool_call_id === call.id).content);
+};
+
+test('library: an image is linked to one product with a kind and a caption; untagged images stay as they were', async () => {
+  const plain = await libraryImage('#111111');
+  const a = await libraryImage('#222222');
+  const before = (await j(await admin('/media'))).media.find((m: any) => m.id === plain.id);
+  assert.equal(before.product_id, null, 'an untagged image carries no product');
+  assert.equal(before.kind, null);
+  assert.equal(before.caption, '');
+  assert.equal((await tag(a.id, { productId: 'prod-honey', kind: 'review', caption: 'x'.repeat(121) })).status, 400, 'a caption is short');
+  assert.equal((await tag(a.id, { productId: 'prod-honey', kind: 'gif' })).status, 400);
+  assert.equal((await tag('nope', { productId: 'prod-honey' })).status, 404);
+  const ok = await j(await tag(a.id, { productId: 'prod-honey' }));
+  assert.equal(ok.media.kind, 'product', 'a linked image is a product photo unless told otherwise');
+  const cleared = await j(await tag(a.id, { productId: null, kind: 'review', caption: 'تعليق' }));
+  assert.equal(cleared.media.product_id, null);
+  assert.equal(cleared.media.kind, null, 'unlinked: no kind');
+  assert.ok((await j(await admin('/media?kind=none'))).media.some((m: any) => m.id === plain.id));
+  assert.ok(!(await j(await admin('/media?product=prod-honey'))).media.some((m: any) => m.id === plain.id));
+  const asEditor = await fetch(`${BASE}/admin-api/media/${a.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json', cookie: await loginAs('editor@x.co') }, body: JSON.stringify({ productId: 'prod-honey' }) });
+  assert.equal(asEditor.status, 200, 'an editor tags images as they upload them');
+  await tag(a.id, { productId: null });
+});
+
+test('chat images: a product with no photos says so; the tool sends only this product\'s photos of the kind, never twice; stored, replayed, relayed', async () => {
+  // Nothing linked yet: the model is told there are none, and the tool refuses gracefully.
+  const empty = await newChat();
+  const r0 = await say(empty, 'في صور؟', { tools: [{ name: 'get_product_information', input: {} }] }, { tools: [{ name: 'send_images', input: { kind: 'product' } }] }, { text: 'للأسف ما عندي صور هون.' });
+  assert.equal(evs(r0, 'images').length, 0);
+  assert.equal(toolResult('get_product_information').photos.product, 0);
+  assert.match(toolResult('get_product_information').photos.note, /No photos/);
+  assert.match(toolResult('send_images').error, /no product photos/);
+  assert.equal(evs(r0, 'tool_done').find((t) => t.name === 'send_images').ok, false);
+  assert.equal(evs(r0, 'bubble').at(-1).text, 'للأسف ما عندي صور هون.');
+
+  const p1 = await libraryImage('#aa0000'), p2 = await libraryImage('#00aa00'), rv = await libraryImage('#0000aa'), other = await libraryImage('#aaaa00');
+  assert.equal((await tag(p1.id, { productId: 'prod-honey', kind: 'product', caption: 'العبوة من قريب' })).status, 200);
+  assert.equal((await tag(p2.id, { productId: 'prod-honey', kind: 'product', caption: '' })).status, 200);
+  assert.equal((await tag(rv.id, { productId: 'prod-honey', kind: 'review', caption: 'زبونة من عمّان جربته شهر' })).status, 200);
+  assert.equal((await tag(other.id, { productId: 'prod-shirt', kind: 'review', caption: 'قميص' })).status, 200);
+  const info = await j(await admin('/product-info/prod-honey'));
+  assert.equal(info.images.product, 2);
+  assert.equal(info.images.review, 1);
+
+  const ch = await newChat();
+  const r1 = await say(ch, 'شو رأي الناس فيه؟', { tools: [{ name: 'get_product_information', input: {} }] }, { tools: [{ name: 'send_images', input: { kind: 'review', count: 4 } }] }, { text: 'هي تجربة زبونة من عمّان 👌' });
+  const photos = toolResult('get_product_information').photos;
+  assert.deepEqual([photos.product, photos.review], [2, 1], 'the model knows what it can send');
+  const sent = evs(r1, 'images');
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].images.map((i: any) => i.url), [rv.url], 'only this product\'s review, never another product\'s');
+  assert.equal(sent[0].images[0].caption, 'زبونة من عمّان جربته شهر');
+  const res = toolResult('send_images');
+  assert.equal(res.sent, 1);
+  assert.deepEqual(res.captions, ['زبونة من عمّان جربته شهر']);
+  assert.ok(res.note.startsWith('[أرسلت 1 صورة: رأي عميل]'), 'the model reads a placeholder');
+  assert.ok(!JSON.stringify(claudeCalls.at(-1).messages).includes('/m/'), 'the model never sees a picture link');
+
+  // Again: nothing new to send.
+  await say(ch, 'في غيرها؟', { tools: [{ name: 'send_images', input: { kind: 'review' } }] }, { text: 'هاد كل اللي عندي.' });
+  assert.match(toolResult('send_images').error, /already sent/);
+  // Product photos, one then the rest: no repeats.
+  const r2 = await say(ch, 'بدي شوف صورته', { tools: [{ name: 'send_images', input: { kind: 'product', count: 1 } }] }, { text: 'تفضل' });
+  const r3 = await say(ch, 'كمان', { tools: [{ name: 'send_images', input: { kind: 'product', count: 4 } }] }, { text: 'وهي كمان وحدة' });
+  assert.deepEqual(evs(r2, 'images')[0].images.map((i: any) => i.url), [p1.url]);
+  assert.deepEqual(evs(r3, 'images')[0].images.map((i: any) => i.url), [p2.url]);
+  assert.equal(toolResult('send_images').more_available, 0);
+  const seen = JSON.stringify(claudeCalls.at(-1).messages);
+  assert.ok(seen.includes('[أرسلت 1 صورة: رأي عميل]') && seen.includes('[أرسلت 1 صورة: صورة المنتج]'), 'the history keeps a placeholder for each');
+
+  // A reload shows the pictures where they were.
+  const v = await j(await chatGet(ch, ch.token));
+  const pics = v.messages.filter((m: any) => m.images);
+  assert.equal(pics.length, 3);
+  assert.deepEqual(pics[0].images, [{ url: rv.url, caption: 'زبونة من عمّان جربته شهر', w: 300, h: 300 }]);
+  assert.equal(pics[0].role, 'assistant');
+  assert.equal(pics[0].text, '');
+  const order = v.messages.map((m: any) => (m.images ? 'img' : m.text));
+  assert.ok(order.indexOf('img') < order.indexOf('هي تجربة زبونة من عمّان 👌'), 'the pictures come before the words about them');
+  const file = await fetch(`${BASE}${rv.url}`);
+  assert.equal(file.status, 200, 'the link serves the picture');
+  assert.equal(file.headers.get('content-type'), 'image/webp');
+
+  // The OMS inbox gets the pictures: the text alone still shows the caption and a public link; `images` carries the links.
+  await waitFor(async () => !!(await mockThread(ch.id))?.lines.some((l: any) => l.images));
+  const line = (await mockThread(ch.id)).lines.find((l: any) => l.images);
+  assert.equal(line.role, 'bot');
+  assert.deepEqual(line.images, [`${BASE}${rv.url}`]);
+  assert.ok(line.text.includes('زبونة من عمّان جربته شهر') && line.text.includes(`${BASE}${rv.url}`));
+
+  // The conversation log shows them too.
+  const log = await j(await admin(`/chats/${ch.id}`));
+  const shown = log.messages.filter((m: any) => m.kind === 'images');
+  assert.equal(shown.length, 3);
+  assert.equal(shown[0].images[0].url, rv.url);
+  assert.ok(log.messages.some((m: any) => m.kind === 'tool' && m.text.startsWith('send_images(')));
+
+  // The owner's test chat sends them the same way, and reaches no inbox.
+  const t = await j(await admin('/assistant/test', { method: 'POST', body: JSON.stringify({ productId: 'prod-honey' }) }));
+  const tr = await adminSay(t.id, 'في صور؟', { tools: [{ name: 'send_images', input: { kind: 'product', count: 2 } }] }, { text: 'تفضل' });
+  assert.deepEqual(tr.events.filter((e) => e.ev === 'images')[0].data.images.map((i: any) => i.url), [p1.url, p2.url]);
+  assert.equal((await j(await admin(`/assistant/test/${t.id}`))).messages.filter((m: any) => m.images).length, 1);
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(await mockThread(t.id), undefined);
+});

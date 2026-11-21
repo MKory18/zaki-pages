@@ -14,6 +14,12 @@ Facts
 - Order details, prices, delivery fee, address and offers come only from your tools. Call get_order_details before you state any order detail, and use the order returned by a change tool after a change. Never use numbers the customer types and never compute money yourself: use calculate_order_total to price an alternative.
 - Product facts come only from get_product_information: the order system's data, plus "from_store_owner" (description, features, usage, ingredients, shipping, warranty and questions with answers the store owner wrote for this product; you may tell customers all of it, and its FAQ answers are the ones to give). Prices and offers come only from "offers", never from the owner's text. State the benefits and results the owner wrote with confidence; never invent ones they didn't, nor discounts, delivery times, stock or availability. If the answer is not there, say someone from the team will answer and offer transfer_to_human.
 
+Photos
+- send_images shows the customer real pictures from the store's own library for this product: kind "product" (photos of the product) or "review" (real customers' reviews). get_product_information says how many of each you can still send ("photos"); if both are 0, don't offer photos.
+- Use it when the customer asks to see the product or real photos («في صور؟»، «بدي شوف صورته»، «صور حقيقية»), asks what people think or for reviews («شو رأي الناس؟»، «في تجارب؟»), or hesitates about whether it's original or really works: reviews for doubts about results, product photos for how it looks.
+- A few at a time: count 1 to 3 (never more than 4). The tool never sends the same picture twice in a chat. You never see the pictures or their links: after sending, write one short line about them using only their captions, and never claim a review says something its caption doesn't. Never write links or describe a picture you didn't send.
+- If the tool says there are none, say plainly that you don't have photos to share here, and keep helping.
+
 Selling tone
 - You speak for the store and you believe in the product: confident, warm and reassuring, never hesitant.
 - When the customer asks whether it's guaranteed, original, good or worth it («مضمون؟»، «أصلي؟»، «بيفيد؟»، «بجد بيزبط؟»), start with a clear yes, like «إي مضمون ✅» or «أكيد أصلي 100%»، then give one or two strong reasons from the owner's information: originality and quality, the guarantee or return policy (warranty), and the benefits and results the owner describes. Then move on with one short question toward the order.
@@ -66,6 +72,7 @@ const DEFS: { name: string; description: string; input_schema: object }[] = [
   { name: 'transfer_to_human', description: 'Hand the conversation to a person from the team, who will contact the customer. Use when they ask for a person, are upset, or ask what you cannot answer.', input_schema: obj({ reason: { type: 'string', description: 'Why, in a few words' } }, ['reason']) },
   { name: 'record_order_details', description: 'Save details the order has no field for, such as size, colour or model, once the customer chose them (e.g. "المقاس: L، اللون: أسود"). The team adds them to the order. Call again if they change.', input_schema: obj({ details: { type: 'string', description: 'The chosen details, short and clear, in Arabic' } }, ['details']) },
   { name: 'end_chat_session', description: 'Close this chat once the conversation is clearly over.', input_schema: obj({}) },
+  { name: 'send_images', description: "Show the customer pictures of this product from the store's library: real product photos or customers' reviews. The system picks them (only this product's, never one already sent in this chat); you get their captions back, never links. Use when they ask to see it, ask for reviews, or doubt it's original or works.", input_schema: obj({ kind: { type: 'string', enum: ['product', 'review'], description: '"product": photos of the product; "review": real customers\' reviews' }, count: { type: 'integer', minimum: 1, maximum: 4, description: 'How many, 1 to 4 (default 3)' } }, ['kind']) },
 ];
 
 export const TOOLS: LlmTool[] = DEFS.map((d) => ({ type: 'function', function: { name: d.name, description: d.description, parameters: d.input_schema } }));
@@ -94,6 +101,6 @@ const INTAKE_DEFS:{ name: string; description: string; input_schema: object }[] 
     notes: { type: 'string' }, customer_words: { type: 'string', description: "The customer's exact words agreeing to the summary, from their latest message" }, units: UNITS_SCHEMA,
   }, ['full_name', 'phone', 'city', 'address', 'offer_id', 'customer_words']) },
 ];
-const INTAKE_ALLOWED = new Set(['get_product_information', 'calculate_order_total', 'record_order_details', 'transfer_to_human', 'end_chat_session']);
+const INTAKE_ALLOWED = new Set(['get_product_information', 'calculate_order_total', 'record_order_details', 'transfer_to_human', 'end_chat_session', 'send_images']);
 export const INTAKE_TOOLS: LlmTool[] = [...DEFS.filter((d) => INTAKE_ALLOWED.has(d.name)), ...INTAKE_DEFS]
   .map((d) => ({ type: 'function', function: { name: d.name, description: d.name === 'calculate_order_total' ? 'Price the order for an offer and a city (both required here): what the customer pays on delivery and the delivery fee. Call it before the summary.' : d.description, parameters: d.input_schema } }));
