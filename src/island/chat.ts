@@ -3,6 +3,7 @@
 import { CHAT_CSS } from '../shared/chat-css.ts';
 
 export interface ChatHandle { id: string; token: string }
+interface Pic { url: string; caption: string; w: number; h: number }
 interface Order { orderNumber: string; currency: string; cod: number; total: number; feeKnown: boolean; feeExact: boolean; city: string; address: string }
 type Money = (v: number, cur: string) => string;
 
@@ -116,6 +117,32 @@ export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean, onPlac
     log.appendChild(b); scroll();
     return b;
   };
+  // Pictures the assistant sent from the store's library: a small gallery, each one opens full size over the chat.
+  const lb = el('div', 'zc-lb'); lb.hidden = true; lb.setAttribute('role', 'dialog'); lb.setAttribute('aria-label', 'الصورة');
+  const lbImg = el('img'); lbImg.alt = ''; const lbCap = el('p'); const lbX = el('button', '', '×'); lbX.type = 'button'; lbX.setAttribute('aria-label', 'إغلاق الصورة');
+  lb.append(lbX, lbImg, lbCap); root.appendChild(lb);
+  const closeImage = () => { lb.hidden = true; lbImg.removeAttribute('src'); };
+  lb.addEventListener('click', closeImage);
+  const gallery = (imgs: Pic[], at = Date.now()) => {
+    const list = (Array.isArray(imgs) ? imgs : []).filter((i) => typeof i?.url === 'string' && i.url.startsWith('/m/')).slice(0, 4);
+    if (!list.length) return null;
+    const b = el('div', 'zc-b a zc-g');
+    const grid = el('div', `zc-gi n${list.length}`);
+    for (const i of list) {
+      const btn = el('button', 'zc-gb'); btn.type = 'button'; btn.setAttribute('aria-label', i.caption ? `افتح الصورة: ${i.caption}` : 'افتح الصورة');
+      const img = el('img'); img.src = i.url; img.alt = i.caption || ''; img.loading = 'lazy'; img.decoding = 'async';
+      if (i.w > 0 && i.h > 0) { img.width = i.w; img.height = i.h; }
+      btn.appendChild(img);
+      btn.onclick = () => { lbImg.src = i.url; lbImg.alt = i.caption || ''; lbCap.textContent = i.caption || ''; lb.hidden = false; lbX.focus({ preventScroll: true }); };
+      grid.appendChild(btn);
+    }
+    b.appendChild(grid);
+    const caps = [...new Set(list.map((i) => (i.caption || '').trim()).filter(Boolean))];
+    if (caps.length) b.appendChild(el('p', '', caps.join('\n')));
+    const meta = el('span', 'zc-meta'); meta.append(el('time', '', hhmm(at))); b.appendChild(meta);
+    log.appendChild(b); scroll();
+    return b;
+  };
   // As in a messaging app: online, or typing while a reply is being written — or the team, while a person answers.
   const typingHead = (on: boolean) => { sub.textContent = on ? 'يكتب…' : staff ? 'فريق الدعم معك الآن' : 'متصل الآن'; };
   const note = (text: string) => { log.appendChild(el('div', 'zc-n', text)); scroll(); };
@@ -172,6 +199,7 @@ export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean, onPlac
         else if (ev === 'delta') { hideTyping(); buf += d.t; setCur(buf.split('[[')[0].trimEnd()); }
         else if (ev === 'bubble') { hideTyping(); setCur(d.text); next = d.quick ?? []; cur = null; buf = ''; }
         else if (ev === 'tool') showTyping();
+        else if (ev === 'images') { hideTyping(); gallery(d.images); cur = null; buf = ''; showTyping(); }
         else if (ev === 'order') order = d;
         else if (ev === 'confirmed') { order = d; hideTyping(); confirmed(d); }
         else if (ev === 'state') state = d.state;
@@ -183,7 +211,7 @@ export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean, onPlac
     } catch { note('انقطع الاتصال، جرّب كمان مرة'); }
     finally {
       doneTyping();
-      log.querySelectorAll('.zc-b.a').forEach((b) => { if (!b.classList.contains('zc-t') && !b.querySelector('p')?.textContent) b.remove(); });
+      log.querySelectorAll('.zc-b.a').forEach((b) => { if (!b.classList.contains('zc-t') && !b.classList.contains('zc-g') && !b.querySelector('p')?.textContent) b.remove(); });
       lock(false);
       if (ENDED.has(state)) ended(); else { quick(next); if (matchMedia('(pointer:fine)').matches) ta.focus(); }
     }
@@ -203,7 +231,7 @@ export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean, onPlac
     panel.style.height = `${vv.height}px`; panel.style.top = `${vv.offsetTop}px`; scroll();
   };
   vv?.addEventListener('resize', fit); vv?.addEventListener('scroll', fit);
-  const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
+  const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { if (!lb.hidden) closeImage(); else close(); } };
   function open() {
     root.hidden = false; pill.hidden = true; document.documentElement.style.overflow = 'hidden';
     addEventListener('keydown', onKey); fit(); scroll();
@@ -274,7 +302,7 @@ export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean, onPlac
       pill.querySelector('span')!.textContent = pillText();
     }
     typingHead(false);
-    for (const m of v.messages) { bubble(m.role, m.text, m.at, m.by); if (typeof m.id === 'number' && m.id > lastId) lastId = m.id; }
+    for (const m of v.messages) { if (m.images) gallery(m.images, m.at); else bubble(m.role, m.text, m.at, m.by); if (typeof m.id === 'number' && m.id > lastId) lastId = m.id; }
     if (state === 'CONFIRMED' && v.order) confirmed(v.order);
     if (ENDED.has(state)) ended(); else quick(v.quick ?? []);
     lock(false);

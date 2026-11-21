@@ -10,6 +10,7 @@ import { ChatBusy, chatView, ENDED, MAX_LEN, openSandbox, runTurn, shownState, u
 import { LlmError, pingModel } from './chat-llm.ts';
 import { OmsDown, OmsRejected } from './oms.ts';
 import { aiKey, hasAiKey } from './ai-key.ts';
+import { parseImages, publicImages } from '../shared/chat-images.ts';
 
 const NO_KEY = 'ما في مفتاح للموديل: حطّه من «الإعدادات» ← «مفتاح الذكاء الاصطناعي»، أو ضيف AI_API_KEY بإعدادات التطبيق بـ Coolify';
 
@@ -101,9 +102,11 @@ adminApp.get('/chats', (c) => {
 adminApp.get('/chats/:id', (c) => {
   const s = get('SELECT * FROM chat_sessions WHERE id=? AND workspace_id=?', c.req.param('id'), ws(c));
   if (!s) return c.json({ error: 'المحادثة غير موجودة' }, 404);
-  const msgs = all('SELECT role, api, shown, at, author FROM chat_messages WHERE session_id=? ORDER BY id', s.id).flatMap((m) => {
+  const msgs = all('SELECT role, api, shown, at, author, images FROM chat_messages WHERE session_id=? ORDER BY id', s.id).flatMap((m) => {
     const api = JSON.parse(m.api);
-    const out: { kind: string; text: string; at: number }[] = [];
+    const out: { kind: string; text: string; at: number; images?: ReturnType<typeof publicImages> }[] = [];
+    // Pictures the assistant sent from «مكتبة الصور», as the customer saw them.
+    if (m.images) return [{ kind: 'images', text: m.shown ?? '', at: m.at, images: publicImages(parseImages(m.images)) }];
     // A line from the team in the OMS inbox «رسائل اللاندينج» (§11), or the conversation handed back to the assistant.
     if (m.author === 'staff') return [{ kind: 'note', text: m.shown ? `فريق الدعم (من نظام الطلبات): ${m.shown}` : 'رجعت المحادثة للمساعدة من نظام الطلبات', at: m.at }];
     if (m.shown) out.push({ kind: m.role === 'user' ? 'user' : 'assistant', text: m.shown, at: m.at });

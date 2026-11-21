@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { BookOpen, CheckCircle2, ExternalLink, Package, Plus, Search, Sparkles, Trash2, Wand2, X } from 'lucide-react';
+import { BookOpen, CheckCircle2, ExternalLink, Image as ImageIcon, Package, Plus, Search, Sparkles, Trash2, Wand2, X } from 'lucide-react';
 import { api, fmt, navigate } from './api.ts';
 import { Field } from './Fields.tsx';
 
@@ -54,7 +54,7 @@ export function Products({ canEdit }: { canEdit: boolean }) {
 }
 
 function ProductDrawer({ id, canEdit, onClose, onSaved }: { id: string; canEdit: boolean; onClose: () => void; onSaved: () => void }) {
-  const [data, setData] = useState<{ product: any; info: Info; pages: { id: string; name: string; slug: string; status: string }[] } | null>(null);
+  const [data, setData] = useState<{ product: any; info: Info; pages: { id: string; name: string; slug: string; status: string }[]; images?: { product: number; review: number; recent: { id: string; url: string; kind: string }[] } } | null>(null);
   const [info, setInfo] = useState<Info | null>(null);
   const [busy, setBusy] = useState(''); const [msg, setMsg] = useState(''); const [err, setErr] = useState('');
   useEffect(() => { api(`/product-info/${id}`).then((r) => { setData(r); setInfo(r.info); }).catch((e) => setErr(e.message)); }, [id]);
@@ -89,6 +89,12 @@ function ProductDrawer({ id, canEdit, onClose, onSaved }: { id: string; canEdit:
       {err && <p className="err-text">{err}</p>}
       {!info ? !err && <div className="spinner" /> : <div className="pr-form">
         {!!data!.pages.length && <div className="pr-pages"><small className="muted">صفحاته:</small>{data!.pages.map((pg) => <a key={pg.id} href={`/admin/edit/${pg.id}`} onClick={(e) => { e.preventDefault(); navigate(`/edit/${pg.id}`); }}>{pg.name}{pg.status === 'published' ? '' : ' (مسودة)'} <ExternalLink size={11} /></a>)}</div>}
+        {data!.images && <div className="pr-photos">
+          <div className="pr-photos-h"><b><ImageIcon size={14} /> صور للمساعد</b>
+            <a href={`/admin/media?product=${encodeURIComponent(id)}`} onClick={(e) => { e.preventDefault(); navigate(`/media?product=${encodeURIComponent(id)}`); }}>{data!.images.product + data!.images.review ? 'افتحها بمكتبة الصور' : 'اربط صور من مكتبة الصور'} <ExternalLink size={11} /></a></div>
+          <small className="muted">{data!.images.product + data!.images.review ? `صورة المنتج: ${data!.images.product} · رأي عميل: ${data!.images.review}. المساعد بيبعتها للزبون إذا طلب يشوف المنتج أو آراء الناس.` : 'ما في صور مربوطة بهالمنتج. اربط صوره وآراء الزباين من «مكتبة الصور» والمساعد بيبعتها بالمحادثة.'}</small>
+          {!!data!.images.recent.length && <div className="pr-photos-row">{data!.images.recent.map((m) => <img key={m.id} src={m.url} alt={m.kind === 'review' ? 'رأي عميل' : 'صورة المنتج'} loading="lazy" />)}</div>}
+        </div>}
         <p className="hint"><BookOpen size={13} /> المساعد بيجاوب الزبون من هالمعلومات بس، وما بيخترع شي مش مكتوب. الأسعار والعروض دايمًا من نظام الطلبات.</p>
         {canEdit && <button type="button" className="btn ghost pr-fill" disabled={!!busy} onClick={fill}><Wand2 size={15} /> {busy === 'fill' ? 'عم يجيب…' : 'املأ من صفحات هالمنتج'}</button>}
         {FIELDS.map(([k, l, h, max, rows]) => <Field key={k} label={l} hint={h}><textarea rows={rows} maxLength={max} value={info[k]} disabled={!canEdit} onChange={(e) => set(k, e.target.value)} /></Field>)}

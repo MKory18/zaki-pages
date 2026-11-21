@@ -45,7 +45,7 @@ const rest = () => kvSet('no_door_until', String(Date.now() + NO_DOOR_PAUSE_MS))
 const threadOf = (s: Row, lines: Row[]) =>
   relayBody(s as RelaySession, get('SELECT id, slug, name, product_id FROM pages WHERE id=?', s.page_id) as RelayPage | undefined, lines as RelayLine[], config.publicBase);
 
-const PENDING = `SELECT id, role, shown, at FROM chat_messages WHERE session_id=? AND id>? AND shown IS NOT NULL AND role IN ('user','assistant') AND author IS NULL ORDER BY id LIMIT ?`;
+const PENDING = `SELECT id, role, shown, at, images FROM chat_messages WHERE session_id=? AND id>? AND shown IS NOT NULL AND role IN ('user','assistant') AND author IS NULL ORDER BY id LIMIT ?`;
 
 /** One relay of one conversation. True when more lines are waiting behind this batch. */
 async function relayOnce(id: string): Promise<boolean> {

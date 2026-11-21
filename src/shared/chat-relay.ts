@@ -1,9 +1,11 @@
 // The body of one relay into the OMS inbox «رسائل اللاندينج» (contracts/oms-lp.v1.md §11), built from a conversation
 // as it is stored here. Pure, so the shape the OMS reads is held by a unit test.
+import { absoluteUrls, imagesText, parseImages } from './chat-images.ts';
 
 export interface RelaySession { id: string; mode: string; order_number: string | null; order_json: string }
 export interface RelayPage { id: string; slug: string; name: string; product_id: string | null }
-export interface RelayLine { id: number | bigint; role: string; shown: string; at: number }
+/** `images`: the stored pictures of a line the assistant sent as pictures (chat_messages.images), else absent or null. */
+export interface RelayLine { id: number | bigint; role: string; shown: string; at: number; images?: string | null }
 
 const clean = (v: unknown, max: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
 
@@ -22,6 +24,14 @@ export function relayBody(s: RelaySession, page: RelayPage | null | undefined, l
     customerName: clean(o.customer?.name, 120),
     customerPhone: clean(o.customer?.phone, 40),
     // Only words: the customer's and the assistant's. A tool call is never a line (the caller reads shown lines only).
-    messages: lines.map((m) => ({ id: String(m.id), role: m.role === 'user' ? 'customer' : 'bot', text: String(m.shown).slice(0, 4000), at: new Date(m.at).toISOString() })),
+    // A line of pictures: its text is the captions and one public link per picture (what an OMS that knows nothing of
+    // pictures still shows), plus `images`, the same links, for one that draws them (optional, §11).
+    messages: lines.map((m) => {
+      const imgs = parseImages(m.images);
+      const base = { id: String(m.id), role: m.role === 'user' ? 'customer' : 'bot', at: new Date(m.at).toISOString() };
+      return imgs.length
+        ? { ...base, text: imagesText(imgs, publicBase).slice(0, 4000), images: absoluteUrls(imgs, publicBase) }
+        : { ...base, text: String(m.shown).slice(0, 4000) };
+    }),
   };
 }

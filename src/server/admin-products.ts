@@ -47,7 +47,10 @@ adminApp.get('/product-info/:id', async (c) => {
   try { product = await oms.product(id); } catch (e) { return omsFail(c, e); }
   if (!product) return c.json({ error: 'المنتج غير موجود بنظام الطلبات' }, 404);
   const pages = all('SELECT id, name, slug, status FROM pages WHERE workspace_id=? AND product_id=? ORDER BY updated_at DESC', ws(c), id);
-  return c.json({ product, info: infoRow(ws(c), id) ?? productInfoSchema.parse({}), pages });
+  // The library pictures linked to this product, for the assistant to send: how many of each kind, and a few to show.
+  const photos = all(`SELECT id, url, kind FROM media WHERE workspace_id=? AND product_id=? AND kind IN ('product','review') ORDER BY created_at DESC`, ws(c), id);
+  const images = { product: photos.filter((m) => m.kind === 'product').length, review: photos.filter((m) => m.kind === 'review').length, recent: photos.slice(0, 8).map((m) => ({ id: m.id, url: m.url, kind: m.kind })) };
+  return c.json({ product, info: infoRow(ws(c), id) ?? productInfoSchema.parse({}), pages, images });
 });
 
 adminApp.put('/product-info/:id', atLeast('publisher'), async (c) => {

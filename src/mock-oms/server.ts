@@ -375,7 +375,7 @@ api.post('/abandoned-carts/:id/recovered', async (c) => {
 });
 // §11: «رسائل اللاندينج» — every chat conversation relayed line by line (each line once, by its id), and what the staff do
 // read back in order behind a cursor. The staff's side is driven by the dev controls below.
-type ChatThread = { meta: Record<string, unknown>; lines: { id: string; role: string; text: string }[]; botPaused: boolean; relays: number };
+type ChatThread = { meta: Record<string, unknown>; lines: { id: string; role: string; text: string; images?: string[] }[]; botPaused: boolean; relays: number };
 export const chatThreads = new Map<string, ChatThread>();
 const chatEvents: { seq: number; id: string; sessionId: string; kind: 'staff' | 'paused' | 'resumed'; text?: string; at: string }[] = [];
 let chatOff = false;
@@ -391,7 +391,7 @@ api.post('/chat/messages', async (c) => {
   let written = 0;
   for (const m of Array.isArray(messages) ? messages : []) {
     if (t.lines.some((x) => x.id === m.id)) continue;
-    t.lines.push({ id: String(m.id), role: String(m.role), text: String(m.text) }); written++;
+    t.lines.push({ id: String(m.id), role: String(m.role), text: String(m.text), ...(Array.isArray(m.images) ? { images: m.images.map(String) } : {}) }); written++;
   }
   t.relays++;
   chatThreads.set(b.sessionId, t);

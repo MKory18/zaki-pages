@@ -24,23 +24,76 @@ export function Leads() {
   </div>;
 }
 
+type Media = { id: string; url: string; name: string; width: number; height: number; bytes: number; original_bytes: number; product_id: string | null; kind: 'product' | 'review' | null; caption: string };
+const KIND_AR = { product: 'صورة المنتج', review: 'رأي عميل' } as const;
+const CAPTION_MAX = 120;
+
 export function MediaLibrary() {
-  const [list, setList] = useState<any[] | null>(null);
+  const [list, setList] = useState<Media[] | null>(null);
+  const [products, setProducts] = useState<{ id: string; name: string }[]>([]);
+  // Filters, from the link on «المنتجات» too: ?product=<id>&kind=product|review|none
+  const qs = new URLSearchParams(location.search);
+  const [product, setProduct] = useState(qs.get('product') ?? '');
+  const [kind, setKind] = useState(qs.get('kind') ?? '');
   const [busy, setBusy] = useState(false); const [err, setErr] = useState('');
-  const load = () => api('/media').then((r) => setList(r.media));
-  useEffect(() => { load(); }, []);
+  const load = () => api<{ media: Media[] }>(`/media${product || kind ? `?${new URLSearchParams({ ...(product ? { product } : {}), ...(kind ? { kind } : {}) })}` : ''}`).then((r) => setList(r.media)).catch((e) => setErr(e.message));
+  useEffect(() => { void load(); history.replaceState(null, '', `/admin/media${product || kind ? `?${new URLSearchParams({ ...(product ? { product } : {}), ...(kind ? { kind } : {}) })}` : ''}`); }, [product, kind]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { api<{ products: { id: string; name: string }[] }>('/products').then((r) => setProducts(r.products)).catch(() => {}); }, []);
   const add = async (files: FileList | null) => {
     if (!files) return;
     setBusy(true); setErr('');
     try { for (const f of Array.from(files)) await upload(f); await load(); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   };
-  if (!list) return <div className="spinner" />;
+  const saved = (m: Media) => setList((l) => l?.map((x) => (x.id === m.id ? m : x)) ?? l);
+  const names = new Map(products.map((p) => [p.id, p.name]));
   return <div className="screen">
-    <header className="screen-h"><div><h1>مكتبة الصور</h1><p>كل صورة تتحوّل تلقائيًا إلى WebP بقياس 800 بكسل، ويستهدف الضغط أقل من 50KB.</p></div>
+    <header className="screen-h"><div><h1>مكتبة الصور</h1><p>كل صورة تتحوّل تلقائيًا إلى WebP بقياس 800 بكسل، ويستهدف الضغط أقل من 50KB. اربط الصورة بمنتج (صورة المنتج أو رأي عميل) والمساعد الذكي بيقدر يبعتها للزبون بالمحادثة.</p></div>
       <label className="btn primary"><Upload size={15} /> {busy ? 'جارٍ الرفع…' : 'رفع صور'}<input type="file" multiple hidden accept="image/jpeg,image/png,image/webp,image/gif" onChange={(e) => add(e.target.files)} /></label></header>
+    <div className="row wrap media-filter">
+      <select value={product} onChange={(e) => setProduct(e.target.value)} aria-label="فلتر المنتج">
+        <option value="">كل المنتجات</option>
+        {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        {product && !names.has(product) && <option value={product}>{product}</option>}
+      </select>
+      <div className="seg" role="radiogroup" aria-label="نوع الصورة">
+        {([['', 'الكل'], ['product', KIND_AR.product], ['review', KIND_AR.review], ['none', 'بدون ربط']] as const).map(([k, l]) => <button key={k} type="button" role="radio" aria-checked={kind === k} className={kind === k ? 'on' : ''} onClick={() => setKind(k)}>{l}</button>)}
+      </div>
+    </div>
     {err && <p className="err-text">{err}</p>}
-    {list.length === 0 ? <section className="card"><p className="hint">ما في صور بعد.</p></section> :
-      <div className="media-grid">{list.map((m) => <figure key={m.id}><img src={m.url} alt={m.name} loading="lazy" /><figcaption><small dir="ltr">{m.width}×{m.height}</small><small>{kb(m.original_bytes)} ← <b className={m.bytes > 51200 ? 'over' : ''}>{kb(m.bytes)}</b></small><button type="button" className="icon-btn" aria-label="حذف من المكتبة" onClick={async () => { await api(`/media/${m.id}`, 'DELETE'); load(); }}><Trash2 size={14} /></button></figcaption></figure>)}</div>}
+    {!list ? <div className="spinner" /> : list.length === 0 ? <section className="card"><p className="hint">{product || kind ? 'ما في صور بهالفلتر.' : 'ما في صور بعد.'}</p></section> :
+      <div className="media-grid">{list.map((m) => <figure key={m.id}><img src={m.url} alt={m.name} loading="lazy" />
+        <figcaption><small dir="ltr">{m.width}×{m.height}</small><small>{kb(m.original_bytes)} ← <b className={m.bytes > 51200 ? 'over' : ''}>{kb(m.bytes)}</b></small><button type="button" className="icon-btn" aria-label="حذف من المكتبة" onClick={async () => { await api(`/media/${m.id}`, 'DELETE'); void load(); }}><Trash2 size={14} /></button></figcaption>
+        <MediaTag m={m} products={products} onSaved={saved} />
+      </figure>)}</div>}
+  </div>;
+}
+
+/** One image's link for the assistant: a product, a kind, a caption. Saved as soon as it changes (the caption when it loses focus). */
+function MediaTag({ m, products, onSaved }: { m: Media; products: { id: string; name: string }[]; onSaved: (m: Media) => void }) {
+  const [caption, setCaption] = useState(m.caption ?? '');
+  const [state, setState] = useState<'' | 'saving' | 'saved' | string>('');
+  useEffect(() => setCaption(m.caption ?? ''), [m.caption]);
+  const save = async (patch: { productId?: string | null; kind?: 'product' | 'review'; caption?: string }) => {
+    setState('saving');
+    try {
+      const productId = patch.productId !== undefined ? patch.productId : m.product_id;
+      const r = await api<{ media: Media }>(`/media/${m.id}`, 'PATCH', { productId, kind: patch.kind ?? m.kind ?? 'product', caption: patch.caption ?? caption });
+      onSaved(r.media); setState('saved');
+    } catch (e) { setState((e as Error).message); }
+  };
+  return <div className="media-tag">
+    <select value={m.product_id ?? ''} aria-label="المنتج المربوط" onChange={(e) => save({ productId: e.target.value || null })}>
+      <option value="">بدون منتج</option>
+      {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+      {m.product_id && !products.some((p) => p.id === m.product_id) && <option value={m.product_id}>{m.product_id}</option>}
+    </select>
+    {m.product_id && <>
+      <div className="seg small" role="radiogroup" aria-label="نوع الصورة">
+        {(['product', 'review'] as const).map((k) => <button key={k} type="button" role="radio" aria-checked={m.kind === k} className={m.kind === k ? 'on' : ''} onClick={() => m.kind !== k && save({ kind: k })}>{KIND_AR[k]}</button>)}
+      </div>
+      <input value={caption} maxLength={CAPTION_MAX} placeholder="تعليق قصير بتقوله سارة مع الصورة (اختياري)" aria-label="تعليق الصورة" onChange={(e) => { setCaption(e.target.value); setState(''); }} onBlur={() => caption !== (m.caption ?? '') && save({ caption })} />
+    </>}
+    {state && <small className={state === 'saved' ? 'pr-ok' : state === 'saving' ? 'muted' : 'err-text'}>{state === 'saved' ? 'انحفظ ✓' : state === 'saving' ? 'عم يحفظ…' : state}</small>}
   </div>;
 }
 

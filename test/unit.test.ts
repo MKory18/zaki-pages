@@ -912,3 +912,37 @@ test('custom conversion names: own names only, never a standard event the pixel 
   assert.notEqual(eventNameProblem('a b'), '');
   assert.notEqual(eventNameProblem('1Order'), '');
 });
+
+test('chat images: the relay line carries captions and public links in its text, and `images` for an OMS that draws them', async () => {
+  const { imagesPlaceholder, parseImages, imagesText } = await import('../src/shared/chat-images.ts');
+  const { TOOLS, INTAKE_TOOLS } = await import('../src/server/chat-prompt.ts');
+  const stored = JSON.stringify([
+    { id: 'm1', url: '/m/a.webp', caption: 'زبونة من عمّان', kind: 'review', w: 800, h: 600 },
+    { id: 'm2', url: 'https://evil.example/x.png', caption: 'لا', kind: 'review', w: 1, h: 1 },
+    { id: 'm3', url: '/m/../etc/passwd', caption: '', kind: 'review', w: 1, h: 1 },
+  ]);
+  assert.deepEqual(parseImages(stored).map((i) => i.id), ['m1'], 'only library paths survive');
+  assert.deepEqual(parseImages('{'), []);
+  assert.deepEqual(parseImages(null), []);
+  assert.equal(imagesPlaceholder(2, 'review'), '[أرسلت 2 صور: رأي عميل]');
+  assert.equal(imagesPlaceholder(1, 'product'), '[أرسلت 1 صورة: صورة المنتج]');
+  const order = JSON.stringify({ items: [{ productId: 'p1', name: 'عسل' }], customer: { name: '', phone: '' } });
+  const b = relayBody({ id: 's1', mode: 'confirm', order_number: 'JO-1', order_json: order }, null, [
+    { id: 9, role: 'assistant', shown: '[أرسلت 1 صورة: رأي عميل]', at: 0, images: stored },
+    { id: 10, role: 'assistant', shown: 'هي تجربة زبونة', at: 0, images: null },
+  ], 'https://pages.test');
+  const [pic, words] = b.messages as any[];
+  assert.equal(pic.role, 'bot');
+  assert.deepEqual(pic.images, ['https://pages.test/m/a.webp']);
+  assert.equal(pic.text, imagesText(parseImages(stored), 'https://pages.test'));
+  assert.ok(pic.text.includes('زبونة من عمّان') && pic.text.includes('https://pages.test/m/a.webp') && !pic.text.includes('أرسلت'), 'readable alone by an older OMS');
+  assert.equal(words.text, 'هي تجربة زبونة');
+  assert.ok(!('images' in words), 'a line of words has no images field');
+  // The tool is offered in every kind of chat, and the prompt says when to use it.
+  assert.ok(TOOLS.some((t) => t.function.name === 'send_images'));
+  assert.ok(INTAKE_TOOLS.some((t) => t.function.name === 'send_images'), 'store intake and the landing «عندك سؤال؟» chat too');
+  assert.match(SYSTEM_PROMPT, /send_images/);
+  assert.match(SYSTEM_PROMPT, /never claim a review says something its caption doesn't/);
+  assert.match(CHAT_CSS, /\.zc-gi\{/);
+  assert.match(CHAT_CSS, /\.zc-lb\{/);
+});

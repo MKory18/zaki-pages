@@ -178,6 +178,14 @@ CREATE INDEX IF NOT EXISTS cc_due ON cc_sends(status, next_at);
 CREATE INDEX IF NOT EXISTS cc_conv ON cc_sends(conversion_id, status);
 CREATE TABLE IF NOT EXISTS status_inbox (idem TEXT PRIMARY KEY, order_number TEXT, status TEXT NOT NULL, status_at INTEGER, matched INTEGER NOT NULL DEFAULT 0, received_at INTEGER NOT NULL);
 `);
+// «مكتبة الصور» for the assistant: an image may be linked to ONE product of the OMS, as a photo of the product or a
+// customer's review, with a short caption the assistant may say with it. NULL product_id: an untagged image, as before.
+addColumn('media', 'product_id', 'TEXT');
+addColumn('media', 'kind', 'TEXT');
+addColumn('media', 'caption', `TEXT NOT NULL DEFAULT ''`);
+db.exec(`CREATE INDEX IF NOT EXISTS media_product ON media(workspace_id, product_id, kind, created_at)`);
+// Pictures the assistant sent in a chat line (JSON: [{id,url,caption,kind,w,h}]); NULL on every other line.
+addColumn('chat_messages', 'images', 'TEXT');
 
 export function tx<T>(fn: () => T): T {
   db.exec('BEGIN IMMEDIATE');
