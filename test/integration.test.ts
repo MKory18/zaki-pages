@@ -2193,17 +2193,37 @@ test('pixel scope: a row written by the old code (no scope) still fires on the s
   assert.ok(!ids.includes('555500001111333'));
 });
 
-test('custom conversions: the CAPI token is checked with Meta first; a refused one saves nothing and is never shown or logged', async () => {
-  graphReplies.push({ once: true, status: 400, body: { error: { message: 'Invalid OAuth access token - Cannot parse access token', type: 'OAuthException', code: 190, fbtrace_id: 'TRX-V' } }, match: (u) => u.startsWith(`/${CC_PX}?`) });
+// 21/11: every real CAPI token failed with «(#100) Missing Permission» — the check READ the pixel (GET /{id}?fields=),
+// which a CAPI system-user token is not made for. It now SENDS one test event, and says what Meta says about the token.
+test('custom conversions: the CAPI token is checked by sending one «ZakiVerify» test event; a refused one saves nothing, says Meta’s full words, and is never shown or logged', async () => {
+  graphReplies.push({ status: 200, body: { data: { app_id: '111', application: 'Conversions API App', type: 'SYSTEM_USER', is_valid: true, expires_at: 0, scopes: ['ads_management', 'business_management'], granular_scopes: [{ scope: 'business_management', target_ids: ['244005882122118'] }] } }, match: (u) => u.startsWith('/debug_token?') });
+  graphReplies.push({ once: true, status: 403, body: { error: { message: '(#100) Missing Permission', type: 'OAuthException', code: 100, error_subcode: 33, fbtrace_id: 'TRX-V' } }, match: (u) => u === `/${CC_PX}/events` });
   const bad = await admin(`/pixels/${ccPx}/capi`, { method: 'PUT', body: JSON.stringify({ token: 'EAAG-refused-token-0000000000' }) });
   assert.equal(bad.status, 400);
-  assert.match((await j(bad)).error, /ما انحفظ شي/);
+  const refusal = await j(bad);
+  assert.match(refusal.error, /ما انحفظ شي/);
+  // Meta's own message, code, subcode and trace — not a generic sentence.
+  for (const part of ['(#100) Missing Permission', 'الكود 100', 'الكود الفرعي 33', 'fbtrace_id: TRX-V']) assert.ok(refusal.error.includes(part), part);
+  // The diagnostic comes back with the refusal: app, kind, business, permissions, expiry — and never the token.
+  assert.deepEqual(refusal.diagnostic, { app: 'Conversions API App', type: 'SYSTEM_USER', valid: true, scopes: ['ads_management', 'business_management'], expiresAt: 0, business: '244005882122118' });
+  assert.ok(!JSON.stringify(refusal).includes('EAAG-refused'));
   assert.equal((await j(await admin('/pixels'))).pixels.find((p: any) => p.id === ccPx).capiHint, '');
   const ok = await j(await admin(`/pixels/${ccPx}/capi`, { method: 'PUT', body: JSON.stringify({ token: 'EAAG-good-cc-token-1234567890' }) }));
   assert.ok(ok.capiHint && !JSON.stringify(ok).includes('EAAG-good'));
-  const checks = graphCalls.filter((c) => c.url.startsWith(`/${CC_PX}?fields=`));
+  assert.equal(ok.diagnostic.type, 'SYSTEM_USER');
+  // The check is a SEND, never a read of the pixel object.
+  assert.ok(!graphCalls.some((c) => c.url.startsWith(`/${CC_PX}?`)), 'no GET on the pixel any more');
+  const checks = graphCalls.filter((c) => c.url === `/${CC_PX}/events` && c.body.data?.[0]?.event_name === 'ZakiVerify');
   assert.equal(checks.length, 2);
-  assert.ok(checks.every((c) => !c.url.includes('EAAG')), 'the token never travels in the address');
+  for (const c of checks) {
+    assert.equal(c.body.test_event_code, 'ZAKIVERIFY', 'Test Events only, never the reports');
+    const ev = c.body.data[0];
+    assert.equal(ev.action_source, 'website');
+    assert.deepEqual(Object.keys(ev.user_data).sort(), ['client_user_agent', 'em']);
+    assert.match(ev.user_data.em[0], /^[0-9a-f]{64}$/, 'a hashed dummy address, no customer data');
+    assert.ok(!c.url.includes('EAAG'), 'the token never travels in the events address');
+  }
+  graphReplies.splice(graphReplies.findIndex((r) => r.match('/debug_token?', {})), 1);
   const { DatabaseSync } = await import('node:sqlite');
   const d = new DatabaseSync(join(dir, 'zaki-pages.db'));
   const audit = JSON.stringify(d.prepare(`SELECT * FROM audit_log WHERE target=?`).all(ccPx));

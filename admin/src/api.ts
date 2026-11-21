@@ -1,6 +1,8 @@
 export class ApiError extends Error {
   status: number; code?: string;
-  constructor(message: string, status: number, code?: string) { super(message); this.status = status; this.code = code; }
+  /** The whole answer, for a screen that needs more than the sentence (e.g. Meta's token diagnostic on a refusal). */
+  data?: Record<string, unknown>;
+  constructor(message: string, status: number, code?: string, data?: Record<string, unknown>) { super(message); this.status = status; this.code = code; this.data = data; }
 }
 
 export async function api<T = any>(path: string, method = 'GET', body?: unknown): Promise<T> {
@@ -13,7 +15,7 @@ export async function api<T = any>(path: string, method = 'GET', body?: unknown)
     });
   } catch { throw new ApiError('تعذر الاتصال بالخادم', 0); }
   const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(json.error ?? 'حدث خطأ غير متوقع', res.status, json.code);
+  if (!res.ok) throw new ApiError(json.error ?? 'حدث خطأ غير متوقع', res.status, json.code, json);
   return json as T;
 }
 

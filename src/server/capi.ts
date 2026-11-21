@@ -162,20 +162,89 @@ export function pixelStatus(p: Row): PixelStatus {
   };
 }
 
-/**
- * Asks Meta whether this token may use this pixel (or Dataset): `GET /{id}?fields=id,name` with the token as a Bearer
- * header (never in the address). The token is never logged; Meta's message is returned scrubbed of it.
- */
-export async function verifyMetaToken(target: string, token: string): Promise<{ ok: true; name: string } | { ok: false; error: string }> {
+/** What Meta says the token is (its `debug_token`), for the owner's eyes — never the token itself. */
+export interface TokenDiagnostic {
+  app: string | null; type: string | null; valid: boolean | null; scopes: string[];
+  /** Unix seconds; 0 = never expires. */
+  expiresAt: number | null; business: string | null;
+}
+
+/** The test code every verification event carries, so it lands in «اختبار الأحداث» only and never in reports. */
+export const VERIFY_TEST_CODE = 'ZAKIVERIFY';
+export const VERIFY_EVENT_NAME = 'ZakiVerify';
+
+/** Meta's own words for a refusal, in full and scrubbed of the token: message, code, subcode and fbtrace_id. */
+function metaRefusal(j: any, status: number, token: string): string {
+  const e = j?.error ?? {};
+  const f = failureText({ httpStatus: status, errorCode: typeof e.code === 'number' ? e.code : null });
+  const parts = [
+    e.message ? `رسالة ميتا: «${scrub(String(e.message), token).slice(0, 400)}»` : null,
+    typeof e.code === 'number' ? `الكود ${e.code}` : `HTTP ${status}`,
+    typeof e.error_subcode === 'number' ? `الكود الفرعي ${e.error_subcode}` : null,
+    typeof e.fbtrace_id === 'string' ? `fbtrace_id: ${e.fbtrace_id.slice(0, 40)}` : null,
+  ].filter(Boolean);
+  return `ميتا ما قبلت حدث التحقق (${SHORT_REASON[f.code]}). ${parts.join(' · ')}. ما انحفظ شي.`;
+}
+
+/** `GET /debug_token` — a diagnostic only: it never decides whether the token is kept. */
+async function debugToken(token: string): Promise<TokenDiagnostic | null> {
   try {
-    const r = await fetch(`${config.metaGraphBase}/${encodeURIComponent(target)}?fields=id,name`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000) });
-    const text = (await r.text()).slice(0, 2000);
-    let j: any = null; try { j = JSON.parse(text); } catch { /* not JSON */ }
-    if (r.ok && j && !j.error) return { ok: true, name: typeof j.name === 'string' ? j.name.slice(0, 80) : target };
-    const f = failureText({ httpStatus: r.status, errorCode: typeof j?.error?.code === 'number' ? j.error.code : null });
-    const meta = j?.error?.message ? ` (${scrub(String(j.error.message), token)})` : '';
-    return { ok: false, error: `ميتا ما قبلت الرمز: ${SHORT_REASON[f.code]}${meta}. ما انحفظ شي — تأكد إنك عامل الرمز من نفس البكسل بمدير الأحداث.` };
+    const q = new URLSearchParams({ input_token: token, access_token: token });
+    const r = await fetch(`${config.metaGraphBase}/debug_token?${q}`, { signal: AbortSignal.timeout(10_000) });
+    const j: any = await r.json().catch(() => null);
+    const d = j?.data;
+    if (!d || typeof d !== 'object') return null;
+    const scopes = Array.isArray(d.scopes) ? d.scopes.filter((s: unknown) => typeof s === 'string').slice(0, 30) : [];
+    const biz = Array.isArray(d.granular_scopes)
+      ? d.granular_scopes.find((g: any) => g?.scope === 'business_management')?.target_ids?.[0] ?? null
+      : null;
+    return {
+      app: typeof d.application === 'string' ? d.application.slice(0, 80) : (typeof d.app_id === 'string' ? d.app_id : null),
+      type: typeof d.type === 'string' ? d.type.slice(0, 30) : null,
+      valid: typeof d.is_valid === 'boolean' ? d.is_valid : null,
+      scopes,
+      expiresAt: typeof d.expires_at === 'number' ? d.expires_at : null,
+      business: typeof biz === 'string' ? biz.slice(0, 40) : null,
+    };
   } catch {
-    return { ok: false, error: 'ما قدرنا نوصل لميتا للتحقق من الرمز. ما انحفظ شي — جرّب كمان شوي.' };
+    return null;
+  }
+}
+
+/**
+ * IS THIS TOKEN ABLE TO SEND EVENTS TO THIS PIXEL (or Dataset)? — asked by sending one, not by reading the pixel.
+ *
+ * 21/11: the check used to be `GET /{id}?fields=id,name`. A Conversions API system-user token is made to POST
+ * `/{pixel}/events`; reading the pixel object needs other permissions (ads_read / ads_management), so every real
+ * CAPI token came back «(#100) Missing Permission» even when it could send events. Now: one synthetic event
+ * («ZakiVerify», action_source website, a hashed dummy email, a user agent — no customer data) with the constant
+ * test code, so it shows in «اختبار الأحداث» only. Kept when Meta answers `events_received ≥ 1`.
+ * Before it, `debug_token` tells the owner what the token is (app, type, permissions, expiry). The token itself is
+ * never logged and never returned; Meta's text comes back scrubbed of it.
+ */
+export async function verifyMetaToken(target: string, token: string): Promise<
+  { ok: true; name: string; diagnostic: TokenDiagnostic | null } | { ok: false; error: string; diagnostic: TokenDiagnostic | null }
+> {
+  const diagnostic = await debugToken(token);
+  try {
+    const event = {
+      event_name: VERIFY_EVENT_NAME,
+      event_time: Math.floor(Date.now() / 1000),
+      action_source: 'website',
+      user_data: { em: [sha256('verify@zakiai.io')], client_user_agent: 'ZakiPages-Verify/1.0' },
+    };
+    const r = await fetch(`${config.metaGraphBase}/${encodeURIComponent(target)}/events`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ data: [event], access_token: token, test_event_code: VERIFY_TEST_CODE }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const text = (await r.text()).slice(0, 4000);
+    let j: any = null; try { j = JSON.parse(text); } catch { /* not JSON */ }
+    if (r.ok && j && !j.error && Number(j.events_received) >= 1) return { ok: true, name: diagnostic?.app ?? target, diagnostic };
+    if (r.ok && j && !j.error) return { ok: false, error: `ميتا ردّت بلا ما تستلم حدث التحقق (events_received = ${Number(j.events_received) || 0}). ما انحفظ شي.`, diagnostic };
+    return { ok: false, error: metaRefusal(j, r.status, token), diagnostic };
+  } catch {
+    return { ok: false, error: 'ما قدرنا نوصل لميتا للتحقق من الرمز. ما انحفظ شي — جرّب كمان شوي.', diagnostic };
   }
 }

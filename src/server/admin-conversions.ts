@@ -25,29 +25,35 @@ adminApp.put('/pixels/:id/capi', need('editor'), async (c) => {
     audit(u.workspace_id, u.email, 'pixel.capi_disconnect', p.id);
     return c.json(pixelView(get('SELECT * FROM pixels WHERE id=?', p.id)!));
   }
-  const dataset = b.datasetId === undefined ? undefined : String(b.datasetId ?? '').trim();
+  // Every space dropped (a pasted id often carries one inside); empty = the pixel's own id.
+  const dataset = b.datasetId === undefined ? undefined : String(b.datasetId ?? '').replace(/\s+/g, '');
   if (dataset !== undefined && dataset !== '' && !/^\d{6,32}$/.test(dataset)) return c.json({ error: 'رقم الـ Dataset أرقام فقط' }, 400);
   const testCode = b.testCode === undefined ? undefined : String(b.testCode ?? '').trim();
   if (testCode && !/^[A-Za-z0-9_-]{3,40}$/.test(testCode)) return c.json({ error: 'رمز الاختبار من شاشة «اختبار الأحداث» بمدير الأحداث (مثل TEST12345)' }, 400);
   const token = typeof b.token === 'string' ? b.token.trim() : '';
   if (b.token !== undefined && (token.length < 20 || token.length > 600 || /\s/.test(token))) return c.json({ error: 'الرمز ناقص: انسخه كامل من مدير الأحداث' }, 400);
   let metaName = '';
+  let diagnostic: Awaited<ReturnType<typeof verifyMetaToken>>['diagnostic'] = null;
   const target = (dataset ?? p.capi_dataset) || p.pixel_id;
   if (token) {
     const v = await verifyMetaToken(target, token);
-    if (!v.ok) return c.json({ error: v.error }, 400);
+    // The diagnostic (app, type, permissions, expiry — never the token) goes back with a refusal too: it is what
+    // tells the owner why.
+    if (!v.ok) return c.json({ error: v.error, diagnostic: v.diagnostic }, 400);
     metaName = v.name;
+    diagnostic = v.diagnostic;
   } else if (dataset && p.capi_token) {
     // A new Dataset with the saved token: Meta must accept that pairing too, or nothing changes.
     const v = await verifyMetaToken(dataset, decrypt(p.capi_token));
-    if (!v.ok) return c.json({ error: v.error }, 400);
+    if (!v.ok) return c.json({ error: v.error, diagnostic: v.diagnostic }, 400);
+    diagnostic = v.diagnostic;
   }
   if (token) run('UPDATE pixels SET capi_token=? WHERE id=?', encrypt(token), p.id);
   if (dataset !== undefined) run('UPDATE pixels SET capi_dataset=? WHERE id=?', dataset || null, p.id);
   if (testCode !== undefined) run('UPDATE pixels SET capi_test_code=? WHERE id=?', testCode || null, p.id);
   audit(u.workspace_id, u.email, 'pixel.capi', p.id, Object.keys(b)); // keys only: the token never enters the log
   purgePage();
-  return c.json({ ...pixelView(get('SELECT * FROM pixels WHERE id=?', p.id)!), ...(metaName ? { metaName } : {}) });
+  return c.json({ ...pixelView(get('SELECT * FROM pixels WHERE id=?', p.id)!), ...(metaName ? { metaName } : {}), ...(diagnostic ? { diagnostic } : {}) });
 });
 
 // ── the conversions ──
