@@ -215,6 +215,9 @@ addColumn('pixels', 'store_id', 'TEXT');
 // The assistant of one store (name, photo, welcome, personality); a store with none speaks with the workspace's.
 db.exec(`CREATE TABLE IF NOT EXISTS assistant_store (store_id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, profile TEXT NOT NULL, updated_at INTEGER NOT NULL)`);
 db.exec(`CREATE INDEX IF NOT EXISTS pages_store ON pages(workspace_id, store_id)`);
+// The OMS store a store here stands for (chosen from the OMS's own list when it was added). NULL: a country's main store,
+// whose key sees the whole country, or a store added by name before the list existed.
+addColumn('stores', 'oms_store_id', 'TEXT');
 
 export function tx<T>(fn: () => T): T {
   db.exec('BEGIN IMMEDIATE');

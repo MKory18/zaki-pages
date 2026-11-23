@@ -87,33 +87,56 @@ function StoreTokenRow({ v: initial, country, many, onChange }: { v: StoreToken;
   </div>;
 }
 
-/** «أضف متجر»: another independent store in this country — its name and its own token (a key bound to that store on the OMS). */
+interface OmsStoreOpt { id: string; name: string; active: boolean; country: string; currency: string; linkedTo: { id: string; name: string } | null }
+
+/**
+ * «متاجر هالبلد بنظام الطلبات»: the OMS's own stores of this country, read with the country's token — each with its
+ * currency, linked here already or added with one press (its name comes from the OMS; only its own token is pasted).
+ * An OMS that cannot list them (older release, or no token yet) leaves «أضف متجر» with a name typed by hand, as before.
+ */
 function AddStore({ country, onAdded }: { country: TokenView; onAdded: () => void }) {
-  const [open, setOpen] = useState(false);
+  const [oms, setOms] = useState<OmsStoreOpt[] | null | undefined>(undefined);
+  const [open, setOpen] = useState<OmsStoreOpt | 'byName' | null>(null);
   const [name, setName] = useState('');
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false); const [err, setErr] = useState(''); const [msg, setMsg] = useState('');
-  if (!open) return <div className="row wrap">{msg && <p className="as-ok">{msg}</p>}<button type="button" className="btn ghost" onClick={() => { setOpen(true); setMsg(''); }}><Plus size={15} /> أضف متجر تاني بـ{country.name}</button></div>;
+  const load = () => api<{ stores: OmsStoreOpt[] | null }>(`/oms-stores?country=${country.country}`).then((r) => setOms(r.stores)).catch(() => setOms(null));
+  useEffect(() => { load(); }, [country.country, country.stores.length]);
+  const chosen = open && open !== 'byName' ? open : null;
   const add = async () => {
     setBusy(true); setErr('');
+    const label = chosen ? chosen.name : name.trim();
     try {
-      await api('/stores', 'POST', { country: country.country, name: name.trim(), token: token.trim() });
-      setOpen(false); setToken(''); setName(''); setMsg(`انضاف «${name.trim()}»: بدّل له من علامة المتجر فوق، وأنشئ صفحاته وبكسله`); onAdded();
+      await api('/stores', 'POST', { country: country.country, token: token.trim(), ...(chosen ? { omsStoreId: chosen.id } : { name: name.trim() }) });
+      setOpen(null); setToken(''); setName(''); setMsg(`انضاف «${label}»: بدّل له من علامة المتجر فوق، وأنشئ صفحاته وبكسله`); onAdded(); load();
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   };
-  return <div className="cc-block">
-    <h4 className="cc-title"><Plus size={15} /> متجر جديد بـ{country.name}</h4>
-    <label className="field"><span className="lbl">اسم المتجر</span>
-      <input value={name} maxLength={40} placeholder="متل اسمه بنظام الطلبات" onChange={(e) => setName(e.target.value)} /></label>
-    <label className="field"><span className="lbl">توكن هالمتجر</span>
-      <input dir="ltr" type="password" autoComplete="off" spellCheck={false} value={token} maxLength={400} placeholder="zk1_…" onChange={(e) => setToken(e.target.value)} />
-      <small className="muted">من نظام الطلبات: «توكنات الأنظمة» ← توكن جديد لـ«نظام صفحات الهبوط» مع «البلد: {country.name}» و«المتجر». منجرّبه قبل ما نحفظه.</small></label>
-    <div className="row wrap">
-      <button type="button" className="btn primary" disabled={name.trim().length < 2 || !token.trim() || busy} onClick={add}>{busy ? 'عم نجرّب…' : 'أضف المتجر'}</button>
-      <button type="button" className="btn ghost" disabled={busy} onClick={() => { setOpen(false); setErr(''); }}>إلغاء</button>
-    </div>
-    {err && <p className="err-text">{err}</p>}
-  </div>;
+  return <>
+    {oms === undefined ? <div className="spinner" /> : oms && oms.length > 0 && <div className="cc-block">
+      <h4 className="cc-title"><Store size={15} /> متاجر {country.name} بنظام الطلبات</h4>
+      {oms.map((o) => <div key={o.id} className="row wrap" style={{ alignItems: 'center', justifyContent: 'space-between' }}>
+        <span><b>{o.name}</b> <span className="cc-code" dir="ltr">{o.currency}</span>{!o.active && <small className="muted"> · موقوف بنظام الطلبات</small>}</span>
+        {o.linkedTo ? <span className="as-ok"><CheckCircle2 size={15} /> مربوط بـ«{o.linkedTo.name}»</span>
+          : <button type="button" className="btn ghost" disabled={busy} onClick={() => { setOpen(o); setErr(''); setMsg(''); }}><Plus size={15} /> أضفه كمتجر مستقل</button>}
+      </div>)}
+      <small className="muted">المتجر الرئيسي بيشتغل بتوكن البلد. كل متجر بتضيفه هون إله توكنه وصفحاته وبكسله ومساعده، وعملته عملة بلده ({oms[0].currency}).</small>
+    </div>}
+    {msg && <p className="as-ok">{msg}</p>}
+    {!open && (oms === null || (oms && oms.length === 0)) && <div className="row wrap"><button type="button" className="btn ghost" onClick={() => { setOpen('byName'); setMsg(''); }}><Plus size={15} /> أضف متجر تاني بـ{country.name}</button></div>}
+    {open && <div className="cc-block">
+      <h4 className="cc-title"><Plus size={15} /> {chosen ? `ربط «${chosen.name}»` : `متجر جديد بـ${country.name}`}</h4>
+      {!chosen && <label className="field"><span className="lbl">اسم المتجر</span>
+        <input value={name} maxLength={40} placeholder="متل اسمه بنظام الطلبات" onChange={(e) => setName(e.target.value)} /></label>}
+      <label className="field"><span className="lbl">توكن هالمتجر</span>
+        <input dir="ltr" type="password" autoComplete="off" spellCheck={false} value={token} maxLength={400} placeholder="zk1_…" onChange={(e) => setToken(e.target.value)} />
+        <small className="muted">من نظام الطلبات: «توكنات الأنظمة» ← توكن جديد لـ«نظام صفحات الهبوط» مع «البلد: {country.name}» و«المتجر: {chosen ? chosen.name : '…'}». منجرّبه قبل ما نحفظه.</small></label>
+      <div className="row wrap">
+        <button type="button" className="btn primary" disabled={(!chosen && name.trim().length < 2) || !token.trim() || busy} onClick={add}>{busy ? 'عم نجرّب…' : chosen ? 'اربط المتجر' : 'أضف المتجر'}</button>
+        <button type="button" className="btn ghost" disabled={busy} onClick={() => { setOpen(null); setErr(''); }}>إلغاء</button>
+      </div>
+      {err && <p className="err-text">{err}</p>}
+    </div>}
+  </>;
 }
 
 /** «أضف بلد»: the country is chosen here (clear even for a token with no products yet), then its token; the OMS checks it. */

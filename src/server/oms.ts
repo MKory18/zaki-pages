@@ -8,6 +8,7 @@ import { get, run } from './db.ts';
 import { dropRetired, scrubToken, tokenFor } from './oms-token.ts';
 import { countries, legacyCountry } from './countries.ts';
 import { storeCountry, storeOrDefault } from './stores.ts';
+import type { OmsStore } from '../shared/oms-types.ts';
 import type { ChatAction, ChatOrder, OmsChatUpdate, OmsError, OmsGeo, OmsOrderCreated, OmsOrderInput, OmsProduct, OmsQuote, OmsOfferSwap } from '../shared/oms-types.ts';
 
 const BASE = '/api/v1/landing';
@@ -71,6 +72,18 @@ export async function tokenCountries(token: string): Promise<string[] | null> {
   try {
     const r = await call<{ products: OmsProduct[] }>({ store: '' }, 'GET', '/products', undefined, {}, 20_000, token);
     return [...new Set((r.products ?? []).map((p) => String(p.country ?? '').toUpperCase()).filter(Boolean))];
+  } catch { return null; }
+}
+
+/**
+ * The OMS stores a token sees, each with its country and currency (`GET /stores`). Null when the OMS cannot say — an
+ * older release without that door, or the OMS out of reach: the screen then falls back to typing the store's name.
+ */
+export async function tokenStores(token: string): Promise<OmsStore[] | null> {
+  if (!token) return null;
+  try {
+    const r = await call<{ stores: OmsStore[] }>({ store: '' }, 'GET', '/stores', undefined, {}, 10_000, token);
+    return Array.isArray(r.stores) ? r.stores.map((s) => ({ ...s, country: String(s.country ?? '').toUpperCase() })) : null;
   } catch { return null; }
 }
 

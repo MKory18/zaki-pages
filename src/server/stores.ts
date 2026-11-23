@@ -17,8 +17,8 @@ import { COUNTRY_RE, countries, defaultCountry, isCountry, orDefault } from './c
 export const MAIN_STORE_NAME = 'المتجر الرئيسي';
 const STORE_ID_RE = /^(?:[A-Z]{2}|st_[a-z0-9]{10})$/;
 
-export interface StoreRef { id: string; country: string; name: string; main: boolean }
-const ref = (r: Row): StoreRef => ({ id: String(r.id), country: String(r.country), name: String(r.name), main: String(r.id) === String(r.country) });
+export interface StoreRef { id: string; country: string; name: string; main: boolean; omsStoreId: string | null }
+const ref = (r: Row): StoreRef => ({ id: String(r.id), country: String(r.country), name: String(r.name), main: String(r.id) === String(r.country), omsStoreId: r.oms_store_id ? String(r.oms_store_id) : null });
 
 /** Every store, by country (in the countries' order) then in the order they were added (the main store first). */
 export function allStores(): StoreRef[] {
@@ -60,10 +60,10 @@ export function activeStore(user: Row, country: string): string {
   return mine && mine.country === country ? mine.id : country;
 }
 
-export function addStore(country: string, name: string): StoreRef {
+export function addStore(country: string, name: string, omsStoreId: string | null = null): StoreRef {
   const id = `st_${randomBytes(8).toString('hex').slice(0, 10)}`;
   const pos = Number(get('SELECT COALESCE(MAX(position),0) n FROM stores')?.n ?? 0) + 1;
-  run('INSERT INTO stores(id,country,name,position,created_at) VALUES(?,?,?,?,?)', id, country, name, pos, Date.now());
+  run('INSERT INTO stores(id,country,name,position,created_at,oms_store_id) VALUES(?,?,?,?,?,?)', id, country, name, pos, Date.now(), omsStoreId);
   return storeById(id)!;
 }
 export const renameStore = (id: string, name: string) => run('UPDATE stores SET name=? WHERE id=?', name, id);
