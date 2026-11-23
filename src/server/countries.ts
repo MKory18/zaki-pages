@@ -29,17 +29,21 @@ export const legacyCountry = (): string => (get('SELECT code FROM countries WHER
 export function addCountry(code: string): void {
   const pos = Number(get('SELECT COALESCE(MAX(position),0) n FROM countries')?.n ?? 0) + 1;
   run('INSERT OR IGNORE INTO countries(code,position,legacy,created_at) VALUES(?,?,0,?)', code, pos, Date.now());
+  // Its main store (stores.ts): the country's code is its id, so the token saved for the country is that store's.
+  run(`INSERT OR IGNORE INTO stores(id,country,name,position,created_at) VALUES(?,?,'المتجر الرئيسي',0,?)`, code, code, Date.now());
 }
 /** Only a country with nothing in it, and never the last one. */
 export function removeCountryProblem(code: string): string {
   if (!isCountry(code)) return 'البلد غير موجود';
   if (countries().length <= 1) return 'لازم يضل بلد واحد على الأقل';
   if (get('SELECT 1 x FROM pages WHERE country=? LIMIT 1', code)) return 'في صفحات بهالبلد: انقلها أو احذفها أولاً';
+  if (get('SELECT 1 x FROM stores WHERE country=? AND id<>? LIMIT 1', code, code)) return 'في متاجر تانية بهالبلد: شيلها أولاً';
   return '';
 }
 export function removeCountry(code: string): void {
   const wasLegacy = get('SELECT legacy FROM countries WHERE code=?', code)?.legacy;
   run('DELETE FROM countries WHERE code=?', code);
+  run('DELETE FROM stores WHERE id=?', code);
   run(`UPDATE users SET country='' WHERE country=?`, code);
   if (wasLegacy) run('UPDATE countries SET legacy=1 WHERE code=(SELECT code FROM countries ORDER BY position, created_at LIMIT 1)');
 }

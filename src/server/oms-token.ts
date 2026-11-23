@@ -1,4 +1,5 @@
-// The OMS tokens, one per country (countries.ts). Each is the system token the owner minted on the OMS («الإعدادات ←
+// The OMS tokens, one per store (stores.ts; a country's main store has the country's code as its id, so the token saved
+// per country before stores is that main store's, under the same name). Each is the system token the owner minted on the OMS («الإعدادات ←
 // توكنات الأنظمة», system «نظام صفحات الهبوط», scopes products.read + orders.create, and «البلد» for a key bound to one
 // country) and pasted on «الربط بنظام الطلبات» here — stored encrypted (AES-256-GCM, secrets.ts) under its country.
 // The deployment's OMS_API_KEY and the token saved before countries existed belong to the legacy country only (the

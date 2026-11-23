@@ -1,9 +1,10 @@
 // «طلبات المتجر»: product pages for ad traffic, where the assistant takes the order in the chat.
 import type { Context, Next } from 'hono';
-import { adminApp, here, uniqueSlug, wrongCountry } from './admin.ts';
+import { adminApp, hereStore, uniqueSlug, wrongCountry } from './admin.ts';
 import { all, audit, get, run, uid } from './db.ts';
 import { config } from './config.ts';
 import { omsFor, OmsDown, OmsRejected, productBelongs } from './oms.ts';
+import { storeCountry } from './stores.ts';
 import { publishPage } from './services.ts';
 import { buildContent } from '../shared/structures.ts';
 import { DESIGNS } from '../shared/designs.ts';
@@ -36,8 +37,8 @@ function storeContent(product: { name: string; images: string[]; description: st
 }
 
 adminApp.get('/store', (c) => {
-  const cc = here(c);
-  const pages = all(`SELECT id, name, slug, status, product_id, live, draft, updated_at FROM pages WHERE workspace_id=? AND country=? AND kind='store' ORDER BY updated_at DESC`, ws(c), cc);
+  const cc = hereStore(c);
+  const pages = all(`SELECT id, name, slug, status, product_id, live, draft, updated_at FROM pages WHERE workspace_id=? AND store_id=? AND kind='store' ORDER BY updated_at DESC`, ws(c), cc);
   const since = Date.now() - 30 * 864e5;
   const stat = (pageId: string) => {
     const v = get(`SELECT COALESCE(SUM(views),0) v FROM stats_daily WHERE page_id=? AND day>=date('now','-29 day')`, pageId)!.v as number;
@@ -46,8 +47,8 @@ adminApp.get('/store', (c) => {
     return { views: Number(v), chats: Number(s?.chats ?? 0), orders: Number(s?.orders ?? 0), confirmed: Number(s?.confirmed ?? 0) };
   };
   const orders = all(`SELECT s.id, s.order_number, s.state, s.order_json, s.details, s.blocked_at, s.created_at, p.name page_name FROM chat_sessions s JOIN pages p ON p.id=s.page_id
-    WHERE s.workspace_id=? AND p.country=? AND p.kind='store' AND s.sandbox=0 AND s.order_id<>'' ORDER BY s.created_at DESC LIMIT 200`, ws(c), cc);
-  const open = get(`SELECT COUNT(*) n FROM chat_sessions s JOIN pages p ON p.id=s.page_id WHERE s.workspace_id=? AND p.country=? AND p.kind='store' AND s.sandbox=0 AND s.mode='intake' AND s.created_at>?`, ws(c), cc, since)!.n;
+    WHERE s.workspace_id=? AND p.store_id=? AND p.kind='store' AND s.sandbox=0 AND s.order_id<>'' ORDER BY s.created_at DESC LIMIT 200`, ws(c), cc);
+  const open = get(`SELECT COUNT(*) n FROM chat_sessions s JOIN pages p ON p.id=s.page_id WHERE s.workspace_id=? AND p.store_id=? AND p.kind='store' AND s.sandbox=0 AND s.mode='intake' AND s.created_at>?`, ws(c), cc, since)!.n;
   return c.json({
     base: config.publicBase, openChats: Number(open),
     pages: pages.map((p) => {
@@ -62,17 +63,17 @@ adminApp.get('/store', (c) => {
 adminApp.post('/store', atLeast('publisher'), async (c) => {
   const b = await c.req.json().catch(() => ({})) as { productId?: unknown };
   if (typeof b.productId !== 'string' || !b.productId) return c.json({ error: 'اختار منتج' }, 400);
-  const cc = here(c);
+  const cc = hereStore(c);
   let product;
   try { product = await omsFor(cc).product(b.productId); } catch (e) { return e instanceof OmsDown ? c.json({ error: 'تعذر الوصول إلى نظام الطلبات الآن' }, 503) : e instanceof OmsRejected ? c.json(e.body, e.status as 400) : Promise.reject(e); }
   if (!product) return c.json({ error: 'المنتج غير موجود بنظام الطلبات' }, 404);
-  if (!productBelongs(product, cc)) return c.json({ error: wrongCountry(product.country, cc) }, 400);
+  if (!productBelongs(product, storeCountry(cc))) return c.json({ error: wrongCountry(product.country, storeCountry(cc)) }, 400);
   const infoRow = get('SELECT info FROM product_info WHERE workspace_id=? AND product_id=?', ws(c), product.id);
   let info = null; try { info = infoRow ? productInfoSchema.parse(JSON.parse(infoRow.info)) : null; } catch { /* the page is built without it */ }
   const content = storeContent(product, info);
   const u = c.get('user'), id = uid(), now = Date.now();
   const slug = uniqueSlug(`p-${suggestSlug(product.sku || product.name)}`.slice(0, 50));
-  run(`INSERT INTO pages(id,workspace_id,slug,name,product_id,draft,kind,created_at,updated_at,country) VALUES(?,?,?,?,?,?,'store',?,?,?)`, id, u.workspace_id, slug, product.name, product.id, JSON.stringify(content), now, now, cc);
+  run(`INSERT INTO pages(id,workspace_id,slug,name,product_id,draft,kind,created_at,updated_at,country,store_id) VALUES(?,?,?,?,?,?,'store',?,?,?,?)`, id, u.workspace_id, slug, product.name, product.id, JSON.stringify(content), now, now, storeCountry(cc), cc);
   audit(u.workspace_id, u.email, 'store.create', id, { productId: product.id });
   publishPage(get('SELECT * FROM pages WHERE id=?', id)!, u.email);
   return c.json({ id, slug, url: `${config.publicBase}/lp/${slug}` });

@@ -15,7 +15,8 @@
 import { all, get, run, type Row } from './db.ts';
 import { config } from './config.ts';
 import { chatUpdatesWith, omsFor, OmsDown, OmsRejected } from './oms.ts';
-import { countries, legacyCountry, rowCountry } from './countries.ts';
+import { legacyCountry } from './countries.ts';
+import { allStores, rowStore } from './stores.ts';
 import { omsToken, retiredTokens, tokenFor } from './oms-token.ts';
 import type { OmsChatUpdate } from '../shared/oms-types.ts';
 import { relayBody, type RelayLine, type RelayPage, type RelaySession } from '../shared/chat-relay.ts';
@@ -57,9 +58,9 @@ async function relayOnce(id: string): Promise<boolean> {
   const lines = all(PENDING, s.id, s.relay_upto, RELAY_BATCH);
   if (!lines.length) return false;
   const last = Number(lines.at(-1)!.id);
-  // The conversation's country, and the key that opened its thread in the OMS while it is still held: a thread an
-  // every-country key opened is not seen by a key bound to one country.
-  const cc = rowCountry(s), key = tokenFor(cc, s.oms_key).fp;
+  // The conversation's store, and the key that opened its thread in the OMS while it is still held: a thread an
+  // every-country key opened is not seen by a key bound to one country (or one store).
+  const cc = rowStore(s), key = tokenFor(cc, s.oms_key).fp;
   try {
     await omsFor(cc, key).chatRelay(threadOf(s, lines), `chat-relay:${s.id}:${last}`);
     run('UPDATE chat_sessions SET relay_upto=MAX(relay_upto,?), relay_attempts=0, relay_next_at=0, relay_error=NULL, oms_key=COALESCE(oms_key,?) WHERE id=?', last, key || null, s.id);
@@ -114,11 +115,11 @@ export function retryChatRelayNow(): number {
 }
 
 /** One update from the OMS, applied to the conversation it names. False when there is nothing here to apply it to. */
-export function applyStaffUpdate(u: OmsChatUpdate, country?: string): boolean {
-  const s = get('SELECT id, state, staff_paused, country, page_id FROM chat_sessions WHERE id=? AND sandbox=0', u.sessionId);
+export function applyStaffUpdate(u: OmsChatUpdate, store?: string): boolean {
+  const s = get('SELECT id, state, staff_paused, country, store_id, page_id FROM chat_sessions WHERE id=? AND sandbox=0', u.sessionId);
   if (!s) return false;
-  // A key bound to one country speaks only for that country's conversations.
-  if (country && rowCountry(s) !== country) return false;
+  // A store's key speaks only for that store's conversations.
+  if (store && rowStore(s) !== store) return false;
   const now = Date.now();
   if (u.kind === 'paused') {
     run('UPDATE chat_sessions SET staff_paused=1, updated_at=? WHERE id=?', now, s.id);
@@ -153,7 +154,8 @@ let pulling = false;
 export function pollers(): { token: string; country: string | null; cursorKey: string }[] {
   const out: { token: string; country: string | null; cursorKey: string }[] = [];
   const seen = new Set<string>();
-  for (const cc of countries()) {
+  // Each store's key (a country's main store has the country's code as its id: its cursor is the country's, unchanged).
+  for (const { id: cc } of allStores()) {
     const { token } = omsToken(cc);
     if (!token || seen.has(token)) continue;
     seen.add(token);

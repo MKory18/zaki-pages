@@ -194,7 +194,8 @@ test('lists follow the switcher: orders, carts, home and analytics are the count
   await useCountry('SY');
   assert.deepEqual((await j(await admin('/product-info'))).products.map((p: any) => p.id), ['prod-lamp']);
   assert.ok((await j(await admin('/chats'))).chats.every((ch: any) => ch.page !== 'عسل'));
-  assert.equal((await j(await admin('/pixels'))).pages.length, 2, 'pixels are shared: their page picker lists every country');
+  // 23/11 (stores): pixels are each store's own now — their page picker lists the store's pages only (stores.test.ts).
+  assert.equal((await j(await admin('/pixels'))).pages.length, 1, 'the page picker lists the store\'s own pages');
 });
 
 test('a queued order of one country is retried with that country\'s token', async () => {

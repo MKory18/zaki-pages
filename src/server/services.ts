@@ -7,7 +7,7 @@ import { config } from './config.ts';
 import { decrypt, domainToken, encrypt, sha256 } from './secrets.ts';
 import { invalidate, omsFor, OmsDown, OmsRejected } from './oms.ts';
 import { fingerprint, omsToken } from './oms-token.ts';
-import { orDefault } from './countries.ts';
+import { storeOfPage, storeOrDefault } from './stores.ts';
 import { contentSchema, type PageContent } from '../shared/sections.ts';
 import { phoneForMatching } from '../shared/phone-rules.ts';
 import type { OmsOrderCreated, OmsOrderInput } from '../shared/oms-types.ts';
@@ -52,7 +52,10 @@ export function runScheduledPublishes(): number {
 
 // ── pixels for a page ───────────────────────────────────────────────────
 /** The page as a pixel's scope sees it: its kind, and its product's country when the caller knows it. */
-export const scopePage = (pageId: string, country?: string | null) => ({ id: pageId, kind: (get('SELECT kind FROM pages WHERE id=?', pageId)?.kind as string | undefined) ?? 'landing', country: country ?? null });
+export const scopePage = (pageId: string, country?: string | null) => {
+  const row = get('SELECT kind, store_id, country FROM pages WHERE id=?', pageId);
+  return { id: pageId, kind: (row?.kind as string | undefined) ?? 'landing', country: country ?? null, store: storeOfPage(row) };
+};
 
 /** `country`: the page's product country (the OMS's), for pixels scoped to a country; unknown → those pixels stay off. */
 export function pixelsForPage(workspaceId: string, pageId: string, country?: string | null): PublicPixel[] {
@@ -170,8 +173,8 @@ export async function placeOrder(p: PlaceInput): Promise<PlaceResult> {
   const eventId = `ev-${uid()}`;
   const ua = (JSON.parse(matchJson) as { ua?: string }).ua;
   const input: OmsOrderInput = { ...p.input, event_id: eventId, ...(ua ? { client_user_agent: ua } : {}), ...matchingFields(p, matchJson, eventId) };
-  // The page's country picks the token; the key it first went with is remembered for its retries.
-  const cc = orDefault(p.page.country), key = fingerprint(omsToken(cc).token);
+  // The page's store picks the token; the key it first went with is remembered for its retries.
+  const cc = storeOfPage(p.page), key = fingerprint(omsToken(cc).token);
   run(`INSERT INTO orders(id,workspace_id,page_id,variant,idem,status,payload,country,match,attribution,dedupe,event_id,oms_key,created_at)
        VALUES(?,?,?,?,?,'sending',?,?,?,?,?,?,?,?)`, id, p.page.workspace_id, p.page.id, p.variant, p.idem,
     encrypt(JSON.stringify(input)), p.country, matchJson, JSON.stringify(p.input.attribution ?? {}), p.dedupe ?? null, eventId, key || null, Date.now());
@@ -191,16 +194,16 @@ export async function placeOrder(p: PlaceInput): Promise<PlaceResult> {
 const OUTBOX_BACKOFF = [30, 60, 120, 300, 600, 1800, 3600, 3600, 3600, 7200, 14400];
 
 export async function drainOutbox(): Promise<number> {
-  const due = all(`SELECT o.*, p.slug, p.country page_country FROM orders o JOIN pages p ON p.id=o.page_id WHERE o.status='queued' AND o.next_at<=? ORDER BY o.next_at LIMIT 25`, Date.now());
+  const due = all(`SELECT o.*, p.slug, COALESCE(NULLIF(p.store_id,''),p.country) page_store FROM orders o JOIN pages p ON p.id=o.page_id WHERE o.status='queued' AND o.next_at<=? ORDER BY o.next_at LIMIT 25`, Date.now());
   let done = 0;
-  // An OMS that is down for one country's key is not hammered again this tick; another country's orders still go.
+  // An OMS that is down for one store's key is not hammered again this tick; another store's orders still go.
   const down = new Set<string>();
   for (const o of due) {
-    const cc = orDefault(o.page_country);
+    const cc = storeOrDefault(o.page_store);
     if (down.has(cc)) continue;
     try {
       const input = JSON.parse(decrypt(o.payload)) as OmsOrderInput;
-      // The page's country, and the same key the order first went with while it is still held (the OMS's idempotency is per key).
+      // The page's store, and the same key the order first went with while it is still held (the OMS's idempotency is per key).
       const r = await omsFor(cc, o.oms_key).createOrder(input, o.idem);
       const page = get('SELECT * FROM pages WHERE id=?', o.page_id)!;
       recordSent(o.id, page, o.variant, input.attribution?.utm_source ?? '', r);

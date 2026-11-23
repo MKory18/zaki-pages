@@ -31,7 +31,7 @@
 ```json
 {
   "id": "…", "sku": "…", "name": "…", "description": "…", "images": ["https://…/api/public/media/…"],
-  "basePrice": 15, "currency": "JOD", "minorUnit": 3, "country": "JO", "storeName": "…",
+  "basePrice": 15, "currency": "JOD", "minorUnit": 3, "country": "JO", "storeId": "…", "storeName": "…",
   "status": "ACTIVE", "storeActive": true, "availableStock": null,
   "offers": [{ "id": "…", "name": "عبوتان", "quantity": 2, "freeQuantity": 0, "price": 22, "listPrice": 25,
                "compareAtPrice": null, "isDefault": true, "deliveryIncluded": true, "endsAt": null, "sortOrder": 1 }]
