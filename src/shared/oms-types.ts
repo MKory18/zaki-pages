@@ -15,6 +15,9 @@ export interface OmsOffer {
   sortOrder: number;
 }
 
+/** A store of the OMS as a landing key sees it (`GET /stores`): what «أضف بلد / أضف متجر» lists. */
+export interface OmsStore { id: string; name: string; active: boolean; country: string; countryName: string; currency: string; minorUnit: number }
+
 export interface OmsProduct {
   id: string;
   sku: string;

@@ -5,7 +5,8 @@ import { z } from 'zod';
 import { all, audit, get, rateLimit, run, tx, uid, type Row } from './db.ts';
 import { config } from './config.ts';
 import { domainToken, encrypt, hashPassword, secretHint, decrypt, sha256, signPreview, verifyPassword } from './secrets.ts';
-import { invalidate, omsFor, OmsDown, OmsRejected, pingOms, productBelongs, tokenCountries, type Oms } from './oms.ts';
+import type { OmsStore } from '../shared/oms-types.ts';
+import { invalidate, omsFor, OmsDown, OmsRejected, pingOms, productBelongs, tokenCountries, tokenStores, type Oms } from './oms.ts';
 import { clearOmsToken, omsToken, omsTokenProblem, omsTokenView, saveOmsToken } from './oms-token.ts';
 import { activeCountry, addCountry, countries, countryName, isCountry, orDefault, removeCountry, removeCountryProblem } from './countries.ts';
 import { activeStore, addStore, allStores, isStore, removeStore, removeStoreProblem, renameStore, storeById, storeCountry, storeNameProblem, storeOfPage, storesOf } from './stores.ts';
@@ -755,16 +756,45 @@ adminApp.delete('/countries/:code', need('owner'), (c) => {
 });
 
 /**
- * «أضف متجر»: another independent store in a country the install sells in — its name, and its own token from the OMS
- * (a key bound to that store on «توكنات الأنظمة»), checked with the OMS before anything is kept.
+ * «متاجر هالبلد بنظام الطلبات»: the OMS's own stores of one country (read with that country's token), each said to be
+ * linked here already or not — what «أضف متجر» offers instead of a name typed by hand. `stores: null` when the OMS
+ * cannot list them (an older release, or no token yet): the screen then asks for the name as before.
+ */
+adminApp.get('/oms-stores', need('owner'), async (c) => {
+  const cc = c.req.query('country') ?? '';
+  if (!isCountry(cc)) return c.json({ error: 'البلد غير موجود' }, 400);
+  const list = await tokenStores(omsToken(cc).token);
+  if (!list) return c.json({ stores: null });
+  const here = storesOf(cc);
+  return c.json({
+    stores: list.filter((s) => s.country === cc).map((s) => {
+      const linked = here.find((x) => x.omsStoreId === s.id);
+      return { ...s, linkedTo: linked ? { id: linked.id, name: linked.name } : null };
+    }),
+  });
+});
+
+/**
+ * «أضف متجر»: another independent store in a country the install sells in — chosen from the OMS's own stores of that
+ * country (`omsStoreId`, its name taken from the OMS) or named by hand, and its own token (a key bound to that store
+ * on «توكنات الأنظمة»), checked with the OMS before anything is kept: a token that sees another store, or every store of
+ * the country, is refused when a store was chosen.
  */
 adminApp.post('/stores', need('owner'), async (c) => {
   const u = c.get('user');
-  const b = await c.req.json().catch(() => ({})) as { country?: unknown; name?: unknown; token?: unknown };
+  const b = await c.req.json().catch(() => ({})) as { country?: unknown; name?: unknown; token?: unknown; omsStoreId?: unknown };
   if (!isCountry(b.country)) return c.json({ error: 'اختار البلد' }, 400);
-  const nameProblem = storeNameProblem(b.name);
+  const omsStoreId = typeof b.omsStoreId === 'string' && b.omsStoreId ? b.omsStoreId.slice(0, 64) : null;
+  if (omsStoreId && storesOf(b.country).some((s) => s.omsStoreId === omsStoreId)) return c.json({ error: 'هالمتجر مضاف من قبل' }, 409);
+  let chosen: OmsStore | null = null;
+  if (omsStoreId) {
+    // Its name comes from the OMS's list (read with the country's token), unless the owner typed one.
+    chosen = (await tokenStores(omsToken(b.country).token))?.find((s) => s.id === omsStoreId && s.country === b.country) ?? null;
+  }
+  const typedName = typeof b.name === 'string' && b.name.trim() ? b.name : chosen?.name;
+  const nameProblem = storeNameProblem(typedName);
   if (nameProblem) return c.json({ error: nameProblem }, 400);
-  const name = String(b.name).trim();
+  const name = String(typedName).trim().slice(0, 40);
   if (storesOf(b.country).some((s) => s.name === name)) return c.json({ error: 'في متجر بهالاسم بهالبلد' }, 409);
   const token = typeof b.token === 'string' ? b.token.trim() : '';
   const problem = omsTokenProblem(token);
@@ -772,7 +802,16 @@ adminApp.post('/stores', need('owner'), async (c) => {
   // Checked as the token of a new store of that country (`tokenRefusal` reads the country from the id it is given).
   const why = await tokenRefusal(b.country, token).then((w) => w || (allStores().some((s) => omsToken(s.id).token === token) ? 'هالتوكن محفوظ لمتجر تاني: كل متجر بدّه توكن خاص فيه' : ''));
   if (why) return c.json({ error: why }, 400);
-  const s = addStore(b.country, name);
+  if (omsStoreId) {
+    // The token must be that store's own key: it sees that one store and no other.
+    const seen = await tokenStores(token);
+    if (seen && !(seen.length === 1 && seen[0].id === omsStoreId)) {
+      return c.json({ error: seen.length > 1
+        ? `هالتوكن بيشوف ${seen.length} متاجر: اعمل توكن من «توكنات الأنظمة» واختار «المتجر: ${chosen?.name ?? name}» حتى يكون مستقل`
+        : `هالتوكن لمتجر تاني («${seen[0]?.name ?? '؟'}»): اعمل توكن لـ«${chosen?.name ?? name}»` }, 400);
+    }
+  }
+  const s = addStore(b.country, name, omsStoreId);
   saveOmsToken(s.id, token);
   invalidate();
   audit(u.workspace_id, u.email, 'store.add', s.id, { country: s.country, name });

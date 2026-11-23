@@ -200,3 +200,24 @@ test('removing a store: never one with pages, never a main store; an empty one g
   assert.equal(left.n, 0, 'its token went with it');
   assert.ok(!(await j(await admin('/me'))).stores.some((x: any) => x.id === s));
 });
+
+test('adding a store from the OMS list: the country\'s OMS stores with their currency, and only that store\'s own key links one', async () => {
+  const list = await j(await admin('/oms-stores?country=JO'));
+  assert.deepEqual(list.stores.map((s: any) => [s.id, s.currency, s.linkedTo]), [['st-jo', 'JOD', null], ['st-jo-fashion', 'JOD', null]]);
+  assert.equal((await admin('/oms-stores?country=IQ')).status, 400);
+  // A key that sees the whole country is not one store's own key.
+  const wide = sysToken(); await mint(wide, 'JO');
+  const refused = await post('/stores', { country: 'JO', omsStoreId: 'st-jo', token: wide });
+  assert.equal(refused.status, 400); assert.match((await j(refused)).error, /2/);
+  // Another store's key is refused too.
+  const other = sysToken(); await mint(other, 'JO', 'st-jo-fashion');
+  assert.equal((await post('/stores', { country: 'JO', omsStoreId: 'st-jo', token: other })).status, 400);
+  // Its own key: added, named as in the OMS, and shown as linked.
+  const own = sysToken(); await mint(own, 'JO', 'st-jo');
+  const ok = await post('/stores', { country: 'JO', omsStoreId: 'st-jo', token: own });
+  assert.equal(ok.status, 200, await ok.clone().text());
+  assert.equal((await j(ok)).store.name, 'متجر الأردن');
+  const after = await j(await admin('/oms-stores?country=JO'));
+  assert.equal(after.stores.find((s: any) => s.id === 'st-jo').linkedTo.name, 'متجر الأردن');
+  assert.equal((await post('/stores', { country: 'JO', omsStoreId: 'st-jo', token: sysToken() })).status, 409, 'already linked');
+});

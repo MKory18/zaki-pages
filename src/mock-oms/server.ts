@@ -203,6 +203,13 @@ app.use('/api/v1/landing/*', async (c, next) => {
 });
 const api = new Hono();
 api.get('/health', (c) => c.json({ ok: true }));
+// The stores a key sees (contract: «GET /stores»): every store, its country's, or its one store.
+const MOCK_STORES = [
+  { id: 'st-jo', name: 'متجر الأردن', active: true, country: 'JO', countryName: 'الأردن', currency: 'JOD', minorUnit: 3 },
+  { id: 'st-jo-fashion', name: 'متجر الأزياء', active: true, country: 'JO', countryName: 'الأردن', currency: 'JOD', minorUnit: 3 },
+  { id: 'st-sy', name: 'متجر سوريا', active: true, country: 'SY', countryName: 'سوريا', currency: 'SYP', minorUnit: 0 },
+];
+api.get('/stores', (c) => { const s = storeOf(c); return c.json({ stores: MOCK_STORES.filter((x) => sees(c, x.country) && (!s || s === x.id)) }); });
 api.get('/products', (c) => c.json({ products: products.filter((p) => seesProduct(c, p)).map((p) => productView(p)) }));
 api.get('/products/:id', (c) => { const p = products.find((x) => x.id === c.req.param('id')); return p && seesProduct(c, p) ? c.json(productView(p, true)) : c.json(envelope('NOT_FOUND'), 404); });
 api.get('/geo/:country', (c) => !sees(c, c.req.param('country')) ? c.json(envelope('NOT_FOUND'), 404) : c.json({ country: c.req.param('country'), regions: (REGIONS[c.req.param('country')] ?? []).map(({ id, name }) => ({ id, name })) }));
