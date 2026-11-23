@@ -316,6 +316,7 @@ function PagePanel({ page, doc, products, commit, reload, flash, publicUrl, canP
     <Field label={`العنوان (${seo.title.length}/70)`}><input value={seo.title} maxLength={70} onChange={(e) => setSeo('title', e.target.value)} /></Field>
     <Field label={`الوصف (${seo.description.length}/170)`}><textarea rows={2} value={seo.description} maxLength={170} onChange={(e) => setSeo('description', e.target.value)} /></Field>
     <Field label="صورة المشاركة"><ImageInput value={seo.image} onChange={(v) => setSeo('image', v)} /></Field>
+    <OgCheck pageId={page.id} image={seo.image} productId={page.productId} />
     <div className="field"><Toggle on={seo.noindex} onChange={(v) => setSeo('noindex', v)} label="إخفاء عن محركات البحث" /></div>
     <h4><FlaskConical size={14} /> تجربة A/B</h4>
     {!exp ? <button type="button" className="btn ghost full" disabled={page.status !== 'published'} onClick={async () => { try { await api(`/pages/${page.id}/experiment`, 'POST'); await reload(); flash('بدأت التجربة. عدّل النسخة B من الشريط العلوي.'); } catch (e) { setErr((e as Error).message); } }}>ابدأ تجربة</button>
@@ -358,4 +359,16 @@ function HistoryModal({ id, onClose, onRestore }: { id: string; onClose: () => v
   return <Modal title="سجل النسخ المنشورة" onClose={onClose}>
     {v === null ? <div className="spinner" /> : v.length === 0 ? <p>لا توجد نسخ منشورة بعد.</p> : <ul className="hist">{v.map((x) => <li key={x.id}><div><b>نسخة {x.n}</b><small>{when(x.created_at)} · {x.by_email}</small></div><button type="button" className="btn ghost small" onClick={async () => { await api(`/pages/${id}/versions/${x.id}/restore`, 'POST'); onRestore(); }}>استرجاع</button></li>)}</ul>}
   </Modal>;
+}
+
+
+/** A warning under «صورة المشاركة» when the share picture is another product's than the page's own (server: og-check). */
+function OgCheck({ pageId, image, productId }: { pageId: string; image: string; productId: string | null }) {
+  const [warning, setWarning] = useState<string | null>(null);
+  useEffect(() => {
+    if (!productId) { setWarning(null); return; }
+    const t = setTimeout(() => { api<{ warning: string | null }>(`/pages/${pageId}/og-check${image ? `?image=${encodeURIComponent(image)}` : ''}`).then((r) => setWarning(r.warning)).catch(() => setWarning(null)); }, 600);
+    return () => clearTimeout(t);
+  }, [pageId, image, productId]);
+  return warning ? <p className="banner warn" role="alert">{warning}</p> : null;
 }

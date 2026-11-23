@@ -1,5 +1,5 @@
 // Designs are data: treatment (shape language) × mood × palette × type × finish.
-// Every font pair stays inside FONT_BUDGET_KB, so any design's first screen fits 70KB with a full-size hero picture.
+// Every font pair stays inside FONT_BUDGET_KB, so fonts stay light: they arrive beside the first load (110KB of page, script and hero picture, admin.ts WEIGHT_BUDGET).
 import type { Theme } from './sections.ts';
 
 type Finish = Partial<Pick<Theme, 'buttonStyle' | 'shadow' | 'pattern' | 'headingScale' | 'pulse'>>;

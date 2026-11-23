@@ -38,10 +38,13 @@ export function ThemePanel({ theme, onChange }: { theme: Theme; onChange: (t: Th
   </>;
 }
 
-interface Weight { total: number; budget: number; parts: { html: number; js: number; fonts: number; hero: number }; fontFiles: number; later: { count: number; bytes: number }; pending: number }
+interface Weight { total: number; budget: number; parts: { html: number; js: number; hero: number }; fonts: { files: number; bytes: number }; later: { count: number; bytes: number }; pending: number }
 const kb = (n: number) => `${Math.round(n / 1024)}KB`;
 
-/** What the first screen of the draft weighs on a phone, against the 70KB budget. */
+/**
+ * What the first load of the draft weighs on a phone, against the 110KB budget: the page, its script and the hero
+ * picture at 720 wide. The pictures further down load as they are reached: their total is shown apart, as are the fonts.
+ */
 export function WeightChip({ id, tick }: { id: string; tick: unknown }) {
   const [w, setW] = useState<Weight | null>(null);
   const [open, setOpen] = useState(false);
@@ -52,18 +55,18 @@ export function WeightChip({ id, tick }: { id: string; tick: unknown }) {
   if (!w) return null;
   const level = w.total <= w.budget ? 'ok' : w.total <= w.budget * 1.3 ? 'warn' : 'bad';
   return <div className="weight">
-    <button type="button" className={`weight-chip ${level}`} onClick={() => setOpen((o) => !o)} title="وزن أول شاشة على الموبايل"><Scale size={14} /> {kb(w.total)} / {kb(w.budget)}</button>
+    <button type="button" className={`weight-chip ${level}`} onClick={() => setOpen((o) => !o)} title="وزن أول تحميل على الموبايل"><Scale size={14} /> {kb(w.total)} / {kb(w.budget)}{w.later.count > 0 && <small> · +{kb(w.later.bytes)} لاحقاً</small>}</button>
     {open && <div className="weight-pop" role="dialog" aria-label="وزن الصفحة">
-      <b>وزن أول شاشة على الموبايل</b>
+      <b>وزن أول تحميل على الموبايل</b>
       <ul>
         <li><span>الصفحة والتنسيق</span><span>{kb(w.parts.html)}</span></li>
         <li><span>كود الصفحة</span><span>{kb(w.parts.js)}</span></li>
-        <li><span>الخطوط ({w.fontFiles} ملفات)</span><span>{kb(w.parts.fonts)}</span></li>
-        <li><span>صورة الواجهة</span><span>{w.parts.hero ? kb(w.parts.hero) : '—'}</span></li>
+        <li><span>صورة الواجهة (بعرض 720)</span><span>{w.parts.hero ? kb(w.parts.hero) : '—'}</span></li>
       </ul>
-      {w.later.count > 0 && <p className="muted">وبعدها {w.later.count} صور بتنزل وقت يوصلها الزائر: {kb(w.later.bytes)}</p>}
-      {w.pending > 0 && <p className="muted">{w.pending} صور لسا عم تنضغط، الرقم بينزل بعد شوي.</p>}
-      {level !== 'ok' && <p className="muted">خفّف بخط واحد بدل اثنين، أو اختر خط مش تقيل، أو استعمل خط الجهاز.</p>}
+      {w.later.count > 0 && <p className="muted">مش محسوبة: {w.later.count} صور بتنزل وقت يوصلها الزائر بالتمرير، مجموعها {kb(w.later.bytes)}.</p>}
+      {w.fonts.files > 0 && <p className="muted">مش محسوبة كمان: الخطوط ({w.fonts.files} ملفات، {kb(w.fonts.bytes)}) مقصوصة على حروف الصفحة.</p>}
+      {w.pending > 0 && <p className="muted">{w.pending} صور لسا عم تتجهّز بالأحجام الجديدة، الرقم بيتغيّر بعد شوي.</p>}
+      {level !== 'ok' && <p className="muted">خفّف صورة الواجهة (صورة أخف أو أقصر)، أو قلّل الأقسام بأول الصفحة.</p>}
       <p className="muted">البكسل ما محسوب، لأنه بينزل من مواقع المنصات نفسها.</p>
     </div>}
   </div>;

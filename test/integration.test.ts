@@ -636,7 +636,8 @@ test('publishing compresses every picture to a phone and a large copy, and cuts 
   const c = await j(await admin('/pages', { method: 'POST', body: JSON.stringify({ name: 'خفيفة', slug: 'light-page', productId: 'prod-honey', structure: 'offer-first', design: 'cod-clean' }) }));
   assert.equal((await admin(`/pages/${c.id}/publish`, { method: 'POST' })).status, 200);
   const html = await (await fetch(`${BASE}/lp/light-page`)).text();
-  assert.match(html, /<img[^>]+src="\/m\/[\w-]+\.webp" srcset="\/m\/[\w-]+\.webp 480w, \/m\/[\w-]+\.webp 800w"[^>]+width="\d+" height="\d+"/);
+  // Every picture a <picture>: AVIF then WebP at its widths (sharp-images.test.ts), the main WebP as the plain <img>, its size stated.
+  assert.match(html, /<picture><source type="image\/avif" srcset="\/m\/[\w-]+\.avif \d+w[^"]*" sizes="[^"]+"><source type="image\/webp"[^>]+><img[^>]+src="\/m\/[\w-]+\.webp" srcset="[^"]+"[^>]+width="\d+" height="\d+"/);
   assert.ok(!html.includes('/a/f/'), 'a full font file is still referenced');
   const font = /url\((\/a\/fs\/[\w]+\.woff2)\)/.exec(html)![1];
   const r = await fetch(BASE + font);
@@ -645,7 +646,7 @@ test('publishing compresses every picture to a phone and a large copy, and cuts 
   assert.ok((await r.arrayBuffer()).byteLength < 12 * 1024);
   const w = await j(await admin(`/pages/${c.id}/weight`));
   assert.ok(w.total > 0 && w.total <= w.budget, JSON.stringify(w));
-  assert.ok(w.parts.hero > 0 && w.parts.hero <= 29 * 1024, JSON.stringify(w.parts));
+  assert.ok(w.parts.hero > 0 && w.parts.hero <= 60 * 1024, JSON.stringify(w.parts));
 });
 
 test('a clothes page opens on its rail, keeps a strict script policy, and the chosen colour reaches the order', async () => {

@@ -306,7 +306,8 @@ const trust: R<'trust'> = (s, c) => {
 
 const footer: R<'footer'> = (s, c) => {
   const cols = s.columns.filter((col) => col.title || col.links.some((l) => l.label && l.url));
-  const logo = c.brand.logo ? img(c.brand.logo, '', false, c.brand.name) : '';
+  // `lg`: the brand logo is never the page's hero picture (images.ts `heroFirst`).
+  const logo = c.brand.logo ? img(c.brand.logo, 'lg', false, c.brand.name) : '';
   const phone = c.brand.phone ? `<a href="tel:${e(c.brand.phone.replace(/[^+\d]/g, ''))}" dir="ltr">${e(c.brand.phone)}</a>` : '';
   return `<footer class="ft" data-sid="${e(s.id)}"${lookStyle(s.look)}><div class="w">${logo}${cols.length ? `<div class="ftc">${cols.map((col) => `<div><b>${e(col.title)}</b>${col.links.filter((l) => l.label && l.url).map((l) => `<a href="${e(l.url)}" target="_blank" rel="noopener noreferrer nofollow">${e(l.label)}</a>`).join('')}</div>`).join('')}</div>` : ''}${phone}<p>${s.text ? rich(s.text) : 'جميع الحقوق محفوظة'}</p></div></footer>`;
 };
