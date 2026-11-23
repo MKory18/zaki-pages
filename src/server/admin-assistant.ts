@@ -2,10 +2,11 @@
 // order, and the log of real conversations with customers.
 import type { Context, Next } from 'hono';
 import { streamSSE } from 'hono/streaming';
-import { adminApp, here } from './admin.ts';
+import { adminApp, hereStore } from './admin.ts';
 import { all, audit, get, rateLimit, type Row } from './db.ts';
 import { config } from './config.ts';
-import { profileOf, profileSchema, saveProfile, SandboxRefused } from './assistant.ts';
+import { dropOwnProfile, ownProfile, profileOf, profileSchema, saveProfile, SandboxRefused } from './assistant.ts';
+import { allStores, storeById } from './stores.ts';
 import { ChatBusy, chatView, ENDED, MAX_LEN, openSandbox, runTurn, shownState, unblockChat } from './chat.ts';
 import { LlmError, pingModel } from './chat-llm.ts';
 import { OmsDown, OmsRejected } from './oms.ts';
@@ -21,15 +22,28 @@ const ws = (c: Context<any>): string => c.get('user').workspace_id;
 adminApp.get('/assistant', (c) => {
   const { key, source } = aiKey();
   // Where the key comes from, never the key: «الإعدادات» (saved, encrypted) or the app's environment (Coolify).
-  return c.json({ profile: profileOf(ws(c)), status: { configured: !!key, keySource: key ? source : null, base: config.aiBase, model: config.aiModel || null } });
+  // The assistant of the store the owner works in (the workspace's, until that store has its own).
+  const sid = hereStore(c), several = allStores().length > 1;
+  return c.json({ profile: profileOf(ws(c), sid), store: several ? { name: storeById(sid)?.name ?? '', own: ownProfile(ws(c), sid) } : null, status: { configured: !!key, keySource: key ? source : null, base: config.aiBase, model: config.aiModel || null } });
 });
 
 adminApp.put('/assistant', atLeast('publisher'), async (c) => {
-  const parsed = profileSchema.safeParse(await c.req.json().catch(() => ({})));
+  const body = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+  const parsed = profileSchema.safeParse(body);
   if (!parsed.success) return c.json({ error: parsed.error.issues[0].message }, 400);
-  saveProfile(ws(c), parsed.data);
-  audit(ws(c), c.get('user').email, 'assistant.profile', undefined, { name: parsed.data.name, allPages: parsed.data.allPages });
-  return c.json({ profile: parsed.data });
+  // The general assistant (every store without one of its own, and the only one of a one-store install), unless the
+  // store the owner works in has its own — or is being given one now (`own: true`, «مساعد خاص لهالمتجر»).
+  const sid = hereStore(c), own = body.own === true || ownProfile(ws(c), sid);
+  saveProfile(ws(c), parsed.data, own ? sid : null);
+  audit(ws(c), c.get('user').email, 'assistant.profile', own ? sid : undefined, { name: parsed.data.name, allPages: parsed.data.allPages });
+  return c.json({ profile: parsed.data, store: allStores().length > 1 ? { name: storeById(sid)?.name ?? '', own } : null });
+});
+/** «مساعد خاص لهالمتجر» off: the store speaks with the general assistant again (its own is forgotten). */
+adminApp.delete('/assistant/own', atLeast('publisher'), (c) => {
+  const sid = hereStore(c);
+  dropOwnProfile(ws(c), sid);
+  audit(ws(c), c.get('user').email, 'assistant.profile', sid, { own: false });
+  return c.json({ profile: profileOf(ws(c), sid), store: allStores().length > 1 ? { name: storeById(sid)?.name ?? '', own: false } : null });
 });
 
 /** One tiny request, to see the key, the address and the model answer. */
@@ -47,7 +61,7 @@ adminApp.post('/assistant/test', atLeast('editor'), async (c) => {
   const b = await c.req.json().catch(() => ({})) as { productId?: unknown; pageId?: unknown };
   const pageId = typeof b.pageId === 'string' ? b.pageId : '';
   if (!pageId && (typeof b.productId !== 'string' || !b.productId)) return c.json({ error: 'اختار منتج أو صفحة' }, 400);
-  try { return c.json(await openSandbox(ws(c), String(b.productId ?? ''), pageId, here(c))); } catch (e) {
+  try { return c.json(await openSandbox(ws(c), String(b.productId ?? ''), pageId, hereStore(c))); } catch (e) {
     if (e instanceof SandboxRefused || e instanceof OmsRejected) return c.json({ error: e instanceof SandboxRefused ? e.body.error : e.body.error }, e.status as 400);
     if (e instanceof OmsDown) return c.json({ error: 'تعذر الوصول إلى نظام الطلبات الآن' }, 503);
     throw e;
@@ -85,10 +99,10 @@ adminApp.get('/chats', (c) => {
   // BLOCKED is not a state: the conversation keeps its own, and the flag says the assistant stopped.
   const where = state === 'BLOCKED' ? 'AND s.blocked_at>0' : state && STATES.includes(state) ? 'AND s.state=?' : '';
   const rows = all(`SELECT s.id, s.order_number, s.state, s.outcome, s.details, s.user_msgs, s.created_at, s.updated_at, s.order_json, s.blocked_at, p.name page_name, p.slug
-    FROM chat_sessions s LEFT JOIN pages p ON p.id=s.page_id WHERE s.workspace_id=? AND s.country=? AND s.sandbox=0 ${where}
-    ORDER BY s.created_at DESC LIMIT 200`, ...[ws(c), here(c), ...(where.includes('?') ? [state!] : [])]);
-  const counts = Object.fromEntries(all(`SELECT state, COUNT(*) n FROM chat_sessions WHERE workspace_id=? AND country=? AND sandbox=0 AND created_at>? GROUP BY state`, ws(c), here(c), Date.now() - 30 * 864e5).map((r) => [r.state, r.n]));
-  const blocked = get(`SELECT COUNT(*) n FROM chat_sessions WHERE workspace_id=? AND country=? AND sandbox=0 AND blocked_at>0`, ws(c), here(c))!.n;
+    FROM chat_sessions s LEFT JOIN pages p ON p.id=s.page_id WHERE s.workspace_id=? AND s.store_id=? AND s.sandbox=0 ${where}
+    ORDER BY s.created_at DESC LIMIT 200`, ...[ws(c), hereStore(c), ...(where.includes('?') ? [state!] : [])]);
+  const counts = Object.fromEntries(all(`SELECT state, COUNT(*) n FROM chat_sessions WHERE workspace_id=? AND store_id=? AND sandbox=0 AND created_at>? GROUP BY state`, ws(c), hereStore(c), Date.now() - 30 * 864e5).map((r) => [r.state, r.n]));
+  const blocked = get(`SELECT COUNT(*) n FROM chat_sessions WHERE workspace_id=? AND store_id=? AND sandbox=0 AND blocked_at>0`, ws(c), hereStore(c))!.n;
   return c.json({
     counts, blocked: Number(blocked),
     chats: rows.map((r) => {

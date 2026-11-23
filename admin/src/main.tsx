@@ -17,7 +17,7 @@ import { Assistant } from './Assistant.tsx';
 import { Products } from './Products.tsx';
 import { Store } from './Store.tsx';
 import { Apps } from './Apps.tsx';
-import { CountrySwitcher } from './Country.tsx';
+import { CountrySwitcher, StoreSwitcher } from './Country.tsx';
 import './styles.css';
 import logo from './brand/logo.webp';
 
@@ -88,6 +88,7 @@ function App() {
     <header className="topbar">
       <button type="button" className="tb-brand" aria-label="Zaki pages، لوحة التحكم" title="Zaki pages" onClick={() => navigate('/')}><img className="tb-logo" src={logo} alt="" width={40} height={40} /></button>
       {user.countries?.length > 0 && <CountrySwitcher country={user.country} countries={user.countries} owner={user.role === 'owner'} onChange={(m) => { setUser({ ...user, ...m }); setHome(null); }} />}
+      {user.stores?.length > 0 && <StoreSwitcher store={user.store} stores={user.stores} owner={user.role === 'owner'} onChange={(m) => { setUser({ ...user, ...m }); setHome(null); }} />}
       <div className="tb-stats">
         <div><small>طلبات اليوم</small><b>{fmt(home?.today.orders ?? 0)}</b></div>
         <div><small>قيمة طلبات اليوم</small><b dir="ltr">{fmt(Math.round((home?.today.revenue ?? 0) * 100) / 100)}</b></div>
@@ -113,7 +114,7 @@ function App() {
         })}
         <div className="promo"><Sparkles size={18} /><b>نظام تصميم جديد</b><p>24 خط عربي، و38 تصميم، وصفحات خفيفة حتى على النت الضعيف.</p><button type="button" onClick={() => navigate('/pages')}>جرّبه بصفحة</button></div>
       </nav>
-      <main className="content" key={user.country}>{route === '/' ? <Home data={home} reload={loadHome} /> : route === '/pages' ? <Pages /> : route === '/products' ? <Products canEdit={user.role === 'owner' || user.role === 'publisher'} /> : route === '/orders' ? <Orders /> : route === '/store' ? <Store canEdit={user.role === 'owner' || user.role === 'publisher'} /> : route === '/assistant' ? <Assistant canEdit={user.role === 'owner' || user.role === 'publisher'} /> : route === '/leads' ? <Leads /> : route === '/media' ? <MediaLibrary /> : route === '/code' ? <CustomCode /> : route === '/analytics' ? <Analytics /> : route === '/pixels' ? <Pixels /> : route === '/domains' ? <Domains /> : route === '/settings' ? <Settings owner={user.role === 'owner'} /> : route === '/generate' ? <ComingSoon /> : route === '/team' && user.role === 'owner' ? <Team me={user} /> : route === '/apps' && user.role === 'owner' ? <Apps /> : route === '/account' ? <Account me={user} look={look} onMe={(m) => setUser({ ...user, ...m })} onLook={setLook} /> : <Home data={home} reload={loadHome} />}</main>
+      <main className="content" key={`${user.country}:${user.store ?? ""}`}>{route === '/' ? <Home data={home} reload={loadHome} /> : route === '/pages' ? <Pages /> : route === '/products' ? <Products canEdit={user.role === 'owner' || user.role === 'publisher'} /> : route === '/orders' ? <Orders /> : route === '/store' ? <Store canEdit={user.role === 'owner' || user.role === 'publisher'} /> : route === '/assistant' ? <Assistant canEdit={user.role === 'owner' || user.role === 'publisher'} /> : route === '/leads' ? <Leads /> : route === '/media' ? <MediaLibrary /> : route === '/code' ? <CustomCode /> : route === '/analytics' ? <Analytics /> : route === '/pixels' ? <Pixels /> : route === '/domains' ? <Domains /> : route === '/settings' ? <Settings owner={user.role === 'owner'} /> : route === '/generate' ? <ComingSoon /> : route === '/team' && user.role === 'owner' ? <Team me={user} /> : route === '/apps' && user.role === 'owner' ? <Apps /> : route === '/account' ? <Account me={user} look={look} onMe={(m) => setUser({ ...user, ...m })} onLook={setLook} /> : <Home data={home} reload={loadHome} />}</main>
     </div>
     {drawer && <Notifications onClose={() => setDrawer(false)} onRead={loadHome} />}
   </div>;

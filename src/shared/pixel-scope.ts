@@ -7,9 +7,12 @@
 export type PixelScope = 'ALL' | 'LANDING' | 'PAGES' | 'COUNTRY';
 export const SCOPES: PixelScope[] = ['ALL', 'LANDING', 'PAGES', 'COUNTRY'];
 
-export interface ScopeRow { scope?: string | null; page_ids?: string | null; country?: string | null }
-/** The page being served or the order's page: kind 'landing' | 'store'; country = the product's (OMS) country. */
-export interface ScopePage { id: string; kind?: string | null; country?: string | null }
+export interface ScopeRow { scope?: string | null; page_ids?: string | null; country?: string | null; store_id?: string | null }
+/**
+ * The page being served or the order's page: kind 'landing' | 'store'; country = the product's (OMS) country; store =
+ * the store the page belongs to (stores.ts). A pixel of one store never runs on another store's page.
+ */
+export interface ScopePage { id: string; kind?: string | null; country?: string | null; store?: string | null }
 
 /** The markets the order form knows (phone-rules.ts), with the name the screen shows. */
 export const COUNTRIES: { code: string; name: string }[] = [
@@ -27,8 +30,12 @@ export function pageIdsOf(row: ScopeRow): string[] {
   try { const v = JSON.parse(row.page_ids); return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []; } catch { return []; }
 }
 
-/** Does this pixel run on (and report the orders of) this page? */
+/**
+ * Does this pixel run on (and report the orders of) this page? First its store — a pixel with no store (from before
+ * stores) runs on every store, as it always did — then its scope within it.
+ */
 export function pixelCovers(row: ScopeRow, page: ScopePage): boolean {
+  if (row.store_id && page.store !== undefined && page.store !== null && row.store_id !== page.store) return false;
   switch (scopeOf(row)) {
     case 'ALL': return true;
     case 'LANDING': return (page.kind ?? 'landing') === 'landing';

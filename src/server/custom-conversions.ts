@@ -8,6 +8,7 @@ import { all, get, run, uid, type Row } from './db.ts';
 import { config } from './config.ts';
 import { capiIp, metaUserData, postMeta } from './capi.ts';
 import { LATE_MS, pixelCovers, type Moment, type ScopePage } from '../shared/pixel-scope.ts';
+import { storeOfPage } from './stores.ts';
 
 /** The conversions (and their pixels) that apply to a page at a moment: enabled, Meta, with a server token. */
 function conversionsFor(workspaceId: string, page: ScopePage, moment?: Moment): Row[] {
@@ -31,7 +32,8 @@ export function firstMetaPixel(workspaceId: string, page: ScopePage): string | u
 export function enqueueCustom(orderId: string, moment: Moment, value: number | null, currency: string | null, at = Date.now()): number {
   const o = get('SELECT * FROM orders WHERE id=?', orderId);
   if (!o?.order_number) return 0;
-  const page = { id: o.page_id, kind: (get('SELECT kind FROM pages WHERE id=?', o.page_id)?.kind as string | undefined) ?? 'landing', country: o.country ?? null };
+  const row = get('SELECT kind, store_id, country FROM pages WHERE id=?', o.page_id);
+  const page = { id: o.page_id, kind: (row?.kind as string | undefined) ?? 'landing', country: o.country ?? null, store: storeOfPage(row) };
   const late = at - o.created_at > LATE_MS || Date.now() - at > LATE_MS;
   let n = 0;
   for (const c of conversionsFor(o.workspace_id, page, moment)) {

@@ -52,9 +52,19 @@ export function Assistant({ canEdit }: { canEdit: boolean }) {
   const [status, setStatus] = useState<Status | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [err, setErr] = useState('');
-  useEffect(() => { api<{ profile: Profile; status: Status }>('/assistant').then((r) => { setProfile(r.profile); setStatus(r.status); }).catch((e) => setErr(e.message)); }, []);
+  /** Several stores: whose assistant this is (the store chosen at the top), and whether it has its own yet. */
+  const [store, setStore] = useState<{ name: string; own: boolean } | null>(null);
+  useEffect(() => { api<{ profile: Profile; status: Status; store?: { name: string; own: boolean } | null }>('/assistant').then((r) => { setProfile(r.profile); setStatus(r.status); setStore(r.store ?? null); }).catch((e) => setErr(e.message)); }, []);
   return <div className="screen as">
-    <header className="screen-h"><div><h1>المساعد الذكي</h1><p>شخصية المساعد اللي بيأكد الطلبات مع الزبائن، وتجربته قبل ما يحكي مع حدا، ومحادثاته كلها.</p></div></header>
+    <header className="screen-h"><div><h1>المساعد الذكي</h1><p>شخصية المساعد اللي بيأكد الطلبات مع الزبائن، وتجربته قبل ما يحكي مع حدا، ومحادثاته كلها.</p>
+      {store && profile && <label className="px-check" title="بدون ملف خاص، المتجر بيحكي بالمساعد العام المشترك بين المتاجر">
+        <input type="checkbox" checked={store.own} disabled={!canEdit} onChange={async (e) => {
+          try {
+            const r = e.target.checked ? await api<{ profile: Profile; store: { name: string; own: boolean } }>('/assistant', 'PUT', { ...profile, own: true })
+              : confirm(`نرجّع «${store.name}» للمساعد العام؟ ملفه الخاص بينحذف.`) ? await api<{ profile: Profile; store: { name: string; own: boolean } }>('/assistant/own', 'DELETE') : null;
+            if (r) { setProfile(r.profile); setStore(r.store); }
+          } catch (er) { setErr((er as Error).message); }
+        }} /> مساعد خاص لـ«{store.name}» (اسمه وصورته وترحيبه وشخصيته){store.own ? '' : ' — هلأ عم يحكي بالمساعد العام'}</label>}</div></header>
     <div className="as-tabs" role="tablist">
       {([['profile', 'الملف والشخصية', UserRoundCog], ['test', 'جرّبه', Sparkles], ['chats', 'المحادثات', MessagesSquare]] as const).map(([k, l, Icon]) =>
         <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}><Icon size={16} /> {l}</button>)}

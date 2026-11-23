@@ -200,6 +200,21 @@ addColumn('users', 'country', `TEXT NOT NULL DEFAULT ''`);
 addColumn('orders', 'oms_key', 'TEXT');
 addColumn('chat_sessions', 'oms_key', 'TEXT');
 db.exec(`CREATE INDEX IF NOT EXISTS pages_country ON pages(workspace_id, country)`);
+// Several independent stores in one country, like the OMS (stores.ts): each store has its own OMS token, pages, pixels,
+// assistant, orders, carts, chats and numbers. A country's first store has the country's code as its id, so the token
+// saved for that country, its cursors and its caches are that store's with nothing moved. '' on an older row until
+// stores.ts stamps it at start (the page's country = its main store).
+db.exec(`CREATE TABLE IF NOT EXISTS stores (id TEXT PRIMARY KEY, country TEXT NOT NULL, name TEXT NOT NULL, position INTEGER NOT NULL, created_at INTEGER NOT NULL)`);
+addColumn('pages', 'store_id', `TEXT NOT NULL DEFAULT ''`);
+addColumn('leads', 'store_id', `TEXT NOT NULL DEFAULT ''`);
+addColumn('chat_sessions', 'store_id', `TEXT NOT NULL DEFAULT ''`);
+// The store each person works in on the dashboard (the switcher beside the country). '' = the country's main store.
+addColumn('users', 'store', `TEXT NOT NULL DEFAULT ''`);
+// The one store a pixel (and its custom conversions) fires in. NULL: every store, as every pixel before stores did.
+addColumn('pixels', 'store_id', 'TEXT');
+// The assistant of one store (name, photo, welcome, personality); a store with none speaks with the workspace's.
+db.exec(`CREATE TABLE IF NOT EXISTS assistant_store (store_id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, profile TEXT NOT NULL, updated_at INTEGER NOT NULL)`);
+db.exec(`CREATE INDEX IF NOT EXISTS pages_store ON pages(workspace_id, store_id)`);
 
 export function tx<T>(fn: () => T): T {
   db.exec('BEGIN IMMEDIATE');

@@ -3,7 +3,7 @@
 import { z } from 'zod';
 import { get, run } from './db.ts';
 import { omsFor } from './oms.ts';
-import { rowCountry } from './countries.ts';
+import { pageStore, rowStore } from './stores.ts';
 import { SYSTEM_PROMPT } from './chat-prompt.ts';
 import type { ChatAction, ChatOrder } from '../shared/oms-types.ts';
 import { cleanInfo, type ProductInfo } from '../shared/product-info.ts';
@@ -27,11 +27,24 @@ export const profileSchema = z.object({
 });
 export type Profile = z.infer<typeof profileSchema>;
 
-export function profileOf(workspaceId: string): Profile {
-  const row = get('SELECT profile FROM assistant WHERE workspace_id=?', workspaceId);
+/**
+ * The assistant of a store: its own (name, photo, welcome, personality, «كل الصفحات») when the owner set one for it, else
+ * the workspace's — which is every store's until then, so an install with one store speaks exactly as before.
+ */
+export function profileOf(workspaceId: string, store?: string | null): Profile {
+  const own = store ? get('SELECT profile FROM assistant_store WHERE store_id=? AND workspace_id=?', store, workspaceId) : undefined;
+  const row = own ?? get('SELECT profile FROM assistant WHERE workspace_id=?', workspaceId);
   try { return profileSchema.parse(row ? JSON.parse(row.profile) : {}); } catch { return profileSchema.parse({}); }
 }
-export function saveProfile(workspaceId: string, p: Profile) {
+/** Has this store an assistant of its own (else it speaks with the workspace's)? */
+export const ownProfile = (workspaceId: string, store: string): boolean => !!get('SELECT 1 x FROM assistant_store WHERE store_id=? AND workspace_id=?', store, workspaceId);
+export const dropOwnProfile = (workspaceId: string, store: string) => run('DELETE FROM assistant_store WHERE store_id=? AND workspace_id=?', store, workspaceId);
+/** Saved for one store (its own assistant), or — no store — as the general one every store without its own uses. */
+export function saveProfile(workspaceId: string, p: Profile, store?: string | null) {
+  if (store) {
+    run(`INSERT INTO assistant_store(store_id,workspace_id,profile,updated_at) VALUES(?,?,?,?) ON CONFLICT(store_id) DO UPDATE SET profile=excluded.profile, updated_at=excluded.updated_at`, store, workspaceId, JSON.stringify(p), Date.now());
+    return;
+  }
   run(`INSERT INTO assistant(workspace_id,profile,updated_at) VALUES(?,?,?) ON CONFLICT(workspace_id) DO UPDATE SET profile=excluded.profile, updated_at=excluded.updated_at`, workspaceId, JSON.stringify(p), Date.now());
 }
 export const welcomeOf = (p: Profile) => p.welcome.replaceAll('{الاسم}', p.name);
@@ -68,7 +81,7 @@ export function productInfoOf(workspaceId: string, productId: string): Record<st
 
 /** The assistant a customer meets on one page: the page's own name, photo and welcome over the general profile. */
 export function profileFor(workspaceId: string, pageId: string, draft = false): Profile {
-  const base = profileOf(workspaceId), pg = pageAi(pageId, draft);
+  const base = profileOf(workspaceId, pageId ? pageStore(pageId) : null), pg = pageAi(pageId, draft);
   const name = pg.aiName?.trim();
   return {
     ...base,
@@ -156,8 +169,8 @@ function sandboxDoor(read: () => ChatOrder, country: string): Door {
 }
 
 export function doorFor(s: Record<string, any>, addon: string): Door {
-  // The conversation's country: its page's, and the token that goes with it.
-  const cc = rowCountry(s);
+  // The conversation's store: its page's, and the token that goes with it.
+  const cc = rowStore(s);
   if (s.sandbox) return sandboxDoor(() => JSON.parse(get('SELECT order_json FROM chat_sessions WHERE id=?', s.id)!.order_json), cc);
   const oms = omsFor(cc);
   return {

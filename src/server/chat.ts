@@ -8,7 +8,7 @@ import { hasAiKey } from './ai-key.ts';
 import { all, audit, get, run, uid, type Row } from './db.ts';
 import { hmac, safeEqual, sha256 } from './secrets.ts';
 import { omsFor, OmsRejected } from './oms.ts';
-import { orDefault, rowCountry } from './countries.ts';
+import { rowStore, storeCountry, storeOfPage, storeOrDefault } from './stores.ts';
 import { esc, notifyText } from './telegram.ts';
 import { INTAKE_PROMPT, INTAKE_TOOLS, LANDING_INTAKE_NOTE, TOOLS, TOPIC_PROMPT } from './chat-prompt.ts';
 import { draftOrder, placeChatOrder, type Visit } from './store.ts';
@@ -48,9 +48,9 @@ export const shownState = (s: Row): string => (s.blocked_at ? 'CLOSED' : s.state
 export const chatToken = (id: string) => hmac(config.appKey, `chat:${id}`);
 
 /** On where the page's form asks for it, or everywhere once the owner puts the assistant in charge of all pages. */
-export function chatEnabled(content: PageContent | null | undefined, workspaceId: string): boolean {
+export function chatEnabled(content: PageContent | null | undefined, workspaceId: string, store?: string | null): boolean {
   if (!hasAiKey()) return false;
-  return profileOf(workspaceId).allPages || !!content?.sections.some((s) => s.type === 'form' && s.enabled && (s as { aiChat?: boolean }).aiChat);
+  return profileOf(workspaceId, store).allPages || !!content?.sections.some((s) => s.type === 'form' && s.enabled && (s as { aiChat?: boolean }).aiChat);
 }
 
 /** «عندك سؤال؟» before the order: a landing page (not a store page) with a product, whose form leaves it on (the default). */
@@ -108,12 +108,12 @@ export async function openChat(page: Row, orderIdem: string): Promise<{ id: stri
   const addon = (() => { try { return JSON.parse(o.receipt).addonToken as string; } catch { return ''; } })();
   if (!addon) return null;
   let order: ChatOrder;
-  try { order = await omsFor(page.country).chatOrder(o.order_number, addon, 4000); } catch { return null; }
+  try { order = await omsFor(storeOfPage(page)).chatOrder(o.order_number, addon, 4000); } catch { return null; }
   if (!['NEW', 'IN_PROGRESS'].includes(order.confirmationStatus)) return null;
   const id = uid(), now = Date.now();
   try {
-    run(`INSERT INTO chat_sessions(id,workspace_id,page_id,order_id,order_number,state,order_json,created_at,updated_at,expires_at,country) VALUES(?,?,?,?,?,'INITIALIZING',?,?,?,?,?)`,
-      id, page.workspace_id, page.id, o.id, o.order_number, JSON.stringify(order), now, now, now + CHAT_TTL, orDefault(page.country));
+    run(`INSERT INTO chat_sessions(id,workspace_id,page_id,order_id,order_number,state,order_json,created_at,updated_at,expires_at,country,store_id) VALUES(?,?,?,?,?,'INITIALIZING',?,?,?,?,?,?)`,
+      id, page.workspace_id, page.id, o.id, o.order_number, JSON.stringify(order), now, now, now + CHAT_TTL, storeCountry(storeOfPage(page)), storeOfPage(page));
   } catch {
     const again = get('SELECT id FROM chat_sessions WHERE order_number=?', o.order_number); // two presses at once
     return again ? { id: again.id, token: chatToken(again.id) } : null;
@@ -135,8 +135,8 @@ function greet(id: string, workspaceId: string, pageId: string, draft: boolean, 
 export async function openIntake(page: Row, product: OmsProduct, offerId: string, visit: Visit, sandbox = false): Promise<{ id: string; token: string }> {
   const id = uid(), now = Date.now();
   const draft = draftOrder(product, offerId);
-  run(`INSERT INTO chat_sessions(id,workspace_id,page_id,order_id,order_number,state,order_json,created_at,updated_at,expires_at,mode,attr,sandbox,country) VALUES(?,?,?,'',?,'INITIALIZING',?,?,?,?,'intake',?,?,?)`,
-    id, page.workspace_id, page.id, `draft-${id}`, JSON.stringify(draft), now, now, now + CHAT_TTL, JSON.stringify(visit), sandbox ? 1 : 0, orDefault(page.country));
+  run(`INSERT INTO chat_sessions(id,workspace_id,page_id,order_id,order_number,state,order_json,created_at,updated_at,expires_at,mode,attr,sandbox,country,store_id) VALUES(?,?,?,'',?,'INITIALIZING',?,?,?,?,'intake',?,?,?,?)`,
+    id, page.workspace_id, page.id, `draft-${id}`, JSON.stringify(draft), now, now, now + CHAT_TTL, JSON.stringify(visit), sandbox ? 1 : 0, storeCountry(storeOfPage(page)), storeOfPage(page));
   const p = profileFor(page.workspace_id, page.id, sandbox);
   if (page.kind !== 'store') {
     // A landing page: the visitor came to ask, and the page's form stays the main way to order.
@@ -163,7 +163,7 @@ export async function continueChat(s: Row, page: Row, orderIdem: string, review:
   if (get('SELECT 1 x FROM chat_sessions WHERE order_number=?', o.order_number)) return null;
   const addon = (() => { try { return JSON.parse(o.receipt).addonToken as string; } catch { return ''; } })();
   let order: ChatOrder | null = null;
-  if (addon) { try { order = await omsFor(page.country).chatOrder(o.order_number, addon, 4000); } catch { /* its details follow on the next turn */ } }
+  if (addon) { try { order = await omsFor(storeOfPage(page)).chatOrder(o.order_number, addon, 4000); } catch { /* its details follow on the next turn */ } }
   const held: ChatOrder = order ?? { ...(JSON.parse(s.order_json) as ChatOrder), orderNumber: o.order_number, confirmationStatus: 'NEW' };
   const live = ['NEW', 'IN_PROGRESS'].includes(held.confirmationStatus);
   const now = Date.now();
@@ -185,23 +185,23 @@ export async function continueChat(s: Row, page: Row, orderIdem: string, review:
 
 /** A practice conversation for the owner: a real product and real prices, and no order anywhere.
  *  Given a landing page, it runs as that page: its product, and its own assistant from the draft being edited. */
-export async function openSandbox(workspaceId: string, productId: string, pageId = '', country = ''): Promise<{ id: string }> {
-  const page = pageId ? get('SELECT id, name, product_id, kind, workspace_id, country FROM pages WHERE id=? AND workspace_id=?', pageId, workspaceId) : undefined;
+export async function openSandbox(workspaceId: string, productId: string, pageId = '', store = ''): Promise<{ id: string }> {
+  const page = pageId ? get('SELECT id, name, product_id, kind, workspace_id, country, store_id FROM pages WHERE id=? AND workspace_id=?', pageId, workspaceId) : undefined;
   if (pageId && !page) throw new SandboxRefused(404, 'الصفحة غير موجودة');
   if (page && !page.product_id) throw new SandboxRefused(409, 'هالصفحة مش مربوطة بمنتج');
-  // A page's test chat is that page's country; a product's, the country the owner is working in.
-  const cc = orDefault(page?.country ?? country), oms = omsFor(cc);
+  // A page's test chat is that page's store; a product's, the store the owner is working in.
+  const sid = page ? storeOfPage(page) : storeOrDefault(store), oms = omsFor(sid);
   const p = await oms.product(page?.product_id ?? productId);
   // A store page's test chat takes a practice order, as a visitor from an ad would.
   if (page?.kind === 'store' && p) return { id: (await openIntake(page, p, '', { ip: 'local', ua: '', attribution: {} }, true)).id };
   if (!p) throw new SandboxRefused(404, 'المنتج غير موجود بنظام الطلبات');
   const regions = (await oms.geo(p.country))?.regions ?? [];
   if (!regions.length) throw new SandboxRefused(409, 'ما في مناطق لبلد هالمنتج بنظام الطلبات');
-  const order = await sandboxOrder(cc, p.id, '', regions[0].name, 'عنوان تجريبي، شارع رئيسي 1');
+  const order = await sandboxOrder(sid, p.id, '', regions[0].name, 'عنوان تجريبي، شارع رئيسي 1');
   const id = uid(), now = Date.now();
   run(`DELETE FROM chat_sessions WHERE sandbox=1 AND created_at<?`, now - CHAT_TTL);
-  run(`INSERT INTO chat_sessions(id,workspace_id,page_id,order_id,order_number,state,order_json,created_at,updated_at,expires_at,sandbox,country) VALUES(?,?,?,'',?,'INITIALIZING',?,?,?,?,1,?)`,
-    id, workspaceId, page?.id ?? '', `${order.orderNumber}-${id.slice(0, 8)}`, JSON.stringify(order), now, now, now + CHAT_TTL, cc);
+  run(`INSERT INTO chat_sessions(id,workspace_id,page_id,order_id,order_number,state,order_json,created_at,updated_at,expires_at,sandbox,country,store_id) VALUES(?,?,?,'',?,'INITIALIZING',?,?,?,?,1,?,?)`,
+    id, workspaceId, page?.id ?? '', `${order.orderNumber}-${id.slice(0, 8)}`, JSON.stringify(order), now, now, now + CHAT_TTL, storeCountry(sid), sid);
   greet(id, workspaceId, page?.id ?? '', true, order.orderNumber, page?.name ?? 'صفحة تجريبية');
   return { id };
 }
@@ -430,7 +430,7 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
   const units = (p.data as { units?: string[] }).units;
   const { s, addon } = ctx;
   const door = doorFor(s, addon);
-  const oms = omsFor(rowCountry(s));
+  const oms = omsFor(rowStore(s));
   const order = (): ChatOrder => JSON.parse(current(s.id).order_json);
   const log = (action: string, detail?: unknown) => { if (!s.sandbox) audit(s.workspace_id, 'المساعد الذكي', action, s.order_number, detail); };
 

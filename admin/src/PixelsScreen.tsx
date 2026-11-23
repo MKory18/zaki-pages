@@ -11,10 +11,13 @@ type Platform = 'META' | 'TIKTOK' | 'SNAPCHAT' | 'GOOGLE';
 interface Status { lastAt: number | null; lastEvent: string | null; lastOk: boolean | null; today: number; failedToday: number; late: number; reason: string | null }
 interface PixelRow {
   id: string; platform: Platform; pixelId: string; name: string; enabled: boolean; pageIds: string[] | null; scope: 'ALL' | 'LANDING' | 'PAGES' | 'COUNTRY'; country: string | null;
+  /** The one store it fires in; null: every store (a pixel from before stores, until given to one). */
+  store: string | null;
   orderEvent: 'Purchase' | 'Lead'; sendViewContent: boolean; sendInitiateCheckout: boolean; capiOn: string; capiTestCode: string; capiHint: string; capiDataset: string; status: Status;
 }
 interface PageOpt { id: string; name: string; kind: string }
 interface Country { code: string; name: string }
+interface StoreOpt { id: string; name: string; country: string; countryName: string }
 type Msg = { ok: boolean; text: string } | null;
 
 /** What Meta says the token is (`debug_token`) — never the token itself. */
@@ -88,23 +91,24 @@ export function PixelsScreen() {
   const [pixels, setPixels] = useState<PixelRow[] | null>(null);
   const [pages, setPages] = useState<PageOpt[]>([]);
   const [countries, setCountries] = useState<Country[]>([]);
+  const [stores, setStores] = useState<StoreOpt[]>([]);
   const [health, setHealth] = useState<Record<string, Health>>({});
   const load = useCallback(async () => {
     try {
       const r = await api('/pixels');
-      setPixels(r.pixels); setPages(r.pages ?? []); setCountries(r.countries ?? []);
+      setPixels(r.pixels); setPages(r.pages ?? []); setCountries(r.countries ?? []); setStores(r.stores ?? []);
     } catch { setPixels([]); }
     api('/pixels/health').then((r) => setHealth(Object.fromEntries(r.pixels.map((h: Health) => [h.id, h])))).catch(() => {});
   }, []);
   useEffect(() => { void load(); }, [load]);
   return <div className="screen narrow">
     <header className="screen-h"><div><h1>بكسل الإعلانات</h1><p>البكسلات التي تحمّلها صفحاتك، وما يُرسله الخادم بعد الطلب — في مكان واحد.</p></div></header>
-    <TrackingCard pixels={pixels} pages={pages} countries={countries} health={health} reload={load} />
+    <TrackingCard pixels={pixels} pages={pages} countries={countries} stores={stores} health={health} reload={load} />
     <CustomConversionsCard pixels={pixels} reload={load} />
   </div>;
 }
 
-function TrackingCard({ pixels, pages, countries, health, reload }: { pixels: PixelRow[] | null; pages: PageOpt[]; countries: Country[]; health: Record<string, Health>; reload: () => Promise<void> }) {
+function TrackingCard({ pixels, pages, countries, stores, health, reload }: { pixels: PixelRow[] | null; pages: PageOpt[]; countries: Country[]; stores: StoreOpt[]; health: Record<string, Health>; reload: () => Promise<void> }) {
   const [platform, setPlatform] = useState<Platform>('META');
   const [newId, setNewId] = useState('');
   const [newWhere, setNewWhere] = useState('ALL');
@@ -141,7 +145,7 @@ function TrackingCard({ pixels, pages, countries, health, reload }: { pixels: Pi
 
   return <section className="card px-card">
     <div className="px-title"><Radar size={17} /><h3>بكسل الإعلانات</h3></div>
-    <p className="muted px-lead">البكسلات تعمل على صفحات البيع وحدها — صفحات الهبوط وصفحات المتجر — ولا تُحمَّل أبداً داخل لوحة التحكم ولا في المعاينة.</p>
+    <p className="muted px-lead">البكسلات تعمل على صفحات البيع وحدها — صفحات الهبوط وصفحات المتجر — ولا تُحمَّل أبداً داخل لوحة التحكم ولا في المعاينة.{stores.length > 1 && ' كل بكسل لمتجر واحد: البكسل اللي بتضيفه هون بيشتغل على صفحات المتجر المختار فوق بس.'}</p>
     <div className="banner warn px-banner"><AlertTriangle size={16} /><span>كل بكسل إضافي سكربت آخر يحمّله متصفح الزبون قبل أن تكتمل الصفحة — أضف ما تحتاجه فعلاً، وعطّل ما لم تعد تستعمله بدل أن تتركه يعمل.</span></div>
     <div className="px-tabs" role="tablist">
       {PLATFORMS.map((p) => <button key={p.key} type="button" role="tab" aria-selected={p.key === platform} className={`px-tab${p.key === platform ? ' on' : ''}`} onClick={() => { setPlatform(p.key); setNewId(''); setMsg(null); }}>
@@ -154,7 +158,7 @@ function TrackingCard({ pixels, pages, countries, health, reload }: { pixels: Pi
       {rows.map((p) => <div key={p.id} className="px-row" data-testid="pixel-row">
         <div className="px-main">
           <span className={`dot ${p.enabled ? 'ok' : ''}`} title={p.enabled ? 'يعمل' : 'معطّل'} />
-          <div className="px-name"><b>{p.name}</b><small dir="ltr" className="mono">{p.pixelId}</small></div>
+          <div className="px-name"><b>{p.name}</b><small dir="ltr" className="mono">{p.pixelId}</small>{p.store === null && stores.length > 1 && <small className="cc-code">كل المتاجر</small>}</div>
           <div className="px-acts">
             <button type="button" className="btn small ghost" onClick={() => void send(`/pixels/${p.id}`, 'PATCH', { enabled: !p.enabled }, p.enabled ? 'عُطّل البكسل.' : 'فُعّل البكسل.')}>{p.enabled ? 'تعطيل' : 'تفعيل'}</button>
             <button type="button" className="icon-btn" aria-label="تعديل الاسم" title="تعديل الاسم" onClick={() => void rename(p)}><Pencil size={15} /></button>
@@ -169,6 +173,10 @@ function TrackingCard({ pixels, pages, countries, health, reload }: { pixels: Pi
           </select>
           <label className="px-check"><input type="checkbox" checked={p.sendViewContent} onChange={(e) => void send(`/pixels/${p.id}`, 'PATCH', { sendViewContent: e.target.checked }, 'حُفظ.')} /> مشاهدة المنتج</label>
           <label className="px-check"><input type="checkbox" checked={p.sendInitiateCheckout} onChange={(e) => void send(`/pixels/${p.id}`, 'PATCH', { sendInitiateCheckout: e.target.checked }, 'حُفظ.')} /> بدء الطلب</label>
+          {p.store === null && stores.length > 1 && <select aria-label="المتجر" title="بكسل من قبل المتاجر بيشتغل على كل المتاجر: اختار متجره" value="" onChange={(e) => { if (e.target.value && confirm('بعد ما تختار المتجر، البكسل بيشتغل على صفحات هالمتجر بس، وما بيرجع لكل المتاجر.')) void send(`/pixels/${p.id}`, 'PATCH', { store: e.target.value }, 'صار البكسل لهالمتجر.'); }}>
+            <option value="">كل المتاجر — اختار متجره…</option>
+            {stores.map((st) => <option key={st.id} value={st.id}>{st.name} ({st.countryName})</option>)}
+          </select>}
         </div>
         <StatusLine s={p.status} p={p} />
         {health[p.id] && <PixelWarnings warnings={health[p.id].warnings.filter((w) => w.code !== 'no_token')} />}

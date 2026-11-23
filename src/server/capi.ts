@@ -13,6 +13,7 @@ import type { FunnelData, FunnelEvent } from '../shared/funnel.ts';
 import { metaOutcome, networkOutcome, type Outcome } from './capi-outcome.ts';
 export { capiIp, metaOutcome, metaUserData, networkOutcome, scrub, type Outcome } from './capi-outcome.ts';
 import { pixelCovers } from '../shared/pixel-scope.ts';
+import { storeOfPage } from './stores.ts';
 import { capiIp } from './capi-outcome.ts';
 
 export interface LogTarget { workspaceId: string; pixelRow: string; platform: string; pixelId: string; eventName: string; eventId: string; orderId?: string | null; orderNumber?: string | null; test?: boolean }
@@ -65,7 +66,7 @@ export interface FunnelVisitor { ip: string; ua: string; fbp?: string; fbc?: str
 
 /** Meta pixels of this page with a server token. The funnel is Meta only (TikTok, Snapchat and Google are not sent). */
 const serverMetaPixels = (page: Row, country?: string) => all(`SELECT * FROM pixels WHERE workspace_id=? AND enabled=1 AND platform='META' AND capi_token IS NOT NULL`, page.workspace_id)
-  .filter((p) => pixelCovers(p, { id: page.id, kind: page.kind ?? 'landing', country: country ?? null }));
+  .filter((p) => pixelCovers(p, { id: page.id, kind: page.kind ?? 'landing', country: country ?? null, store: storeOfPage(page) }));
 
 /** Sends one funnel event to every such pixel, once per pixel per event id (a repeat is skipped). Returns how many Meta took. */
 export async function sendFunnel(page: Row, name: FunnelEvent, eventId: string, data: FunnelData, v: FunnelVisitor): Promise<number> {

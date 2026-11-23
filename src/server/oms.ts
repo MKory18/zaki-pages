@@ -1,11 +1,13 @@
 // The only module that talks to the OMS (contracts/oms-lp.v1.md).
-// Every call is for ONE country and carries that country's token (oms-token.ts): `omsFor(country)` is the only way in,
-// so a page, order, cart or chat of one country can never be sent with another country's key.
+// Every call is for ONE store and carries that store's token (oms-token.ts): `omsFor(store)` is the only way in, so a
+// page, order, cart or chat of one store can never be sent with another store's key. A country's main store has the
+// country's code as its id (stores.ts), so `omsFor(country)` still names that country's main store, as it always did.
 import { createHash } from 'node:crypto';
 import { config } from './config.ts';
 import { get, run } from './db.ts';
 import { dropRetired, scrubToken, tokenFor } from './oms-token.ts';
-import { countries, legacyCountry, orDefault } from './countries.ts';
+import { countries, legacyCountry } from './countries.ts';
+import { storeCountry, storeOrDefault } from './stores.ts';
 import type { ChatAction, ChatOrder, OmsChatUpdate, OmsError, OmsGeo, OmsOrderCreated, OmsOrderInput, OmsProduct, OmsQuote, OmsOfferSwap } from '../shared/oms-types.ts';
 
 const BASE = '/api/v1/landing';
@@ -16,11 +18,11 @@ export class OmsRejected extends Error {
   constructor(status: number, body: OmsError) { super(body.error); this.status = status; this.body = body; }
 }
 
-/** Who a call is for: the country whose token it carries, and (`pin`) the key an order or thread was first sent with. */
-export interface OmsKey { country: string; pin?: string | null }
+/** Who a call is for: the store whose token it carries, and (`pin`) the key an order or thread was first sent with. */
+export interface OmsKey { store: string; pin?: string | null }
 
 async function call<T>(key: OmsKey, method: string, path: string, body?: unknown, extra: Record<string, string> = {}, timeoutMs = 7000, token?: string): Promise<T> {
-  const t = token !== undefined ? { token, retired: false } : tokenFor(key.country, key.pin);
+  const t = token !== undefined ? { token, retired: false } : tokenFor(key.store, key.pin);
   const headers: Record<string, string> = { authorization: `Bearer ${t.token}`, ...extra };
   if (body !== undefined) headers['content-type'] = 'application/json';
   let res: Response;
@@ -67,7 +69,7 @@ export async function pingOms(token: string): Promise<{ ok: true; ms: number } |
 /** The countries of the products a token lists (to tell which country a pasted token belongs to). Null when it cannot list. */
 export async function tokenCountries(token: string): Promise<string[] | null> {
   try {
-    const r = await call<{ products: OmsProduct[] }>({ country: '' }, 'GET', '/products', undefined, {}, 20_000, token);
+    const r = await call<{ products: OmsProduct[] }>({ store: '' }, 'GET', '/products', undefined, {}, 20_000, token);
     return [...new Set((r.products ?? []).map((p) => String(p.country ?? '').toUpperCase()).filter(Boolean))];
   } catch { return null; }
 }
@@ -103,17 +105,22 @@ export function productBelongs(p: { country?: string | null }, cc: string): bool
   return pc === cc || !pc || !countries().includes(pc);
 }
 
-/** The OMS, as one country sees it: every call carries that country's token (and `pin`, the key a retry must reuse). */
-export function omsFor(country: string, pin?: string | null) {
-  const cc = orDefault(country);
-  const key: OmsKey = { country: cc, pin };
-  const legacy = cc === legacyCountry();
+/**
+ * The OMS, as one store sees it: every call carries that store's token (and `pin`, the key a retry must reuse). The
+ * store's country keeps its products to that country; a key bound to the store (on the OMS) keeps them to the store.
+ */
+export function omsFor(store: string, pin?: string | null) {
+  const sid = storeOrDefault(store);
+  const cc = storeCountry(sid);
+  const key: OmsKey = { store: sid, pin };
+  const legacy = sid === legacyCountry();
   return {
     country: cc,
-    /** This country's products. An every-country key lists all countries: only this country's are kept. */
+    store: sid,
+    /** This store's products. An every-country key lists all countries: only this store's country's are kept. */
     listProducts: () => call<{ products: OmsProduct[] }>(key, 'GET', '/products', undefined, {}, 20_000).then((r) => r.products.filter((p) => productBelongs(p, cc))),
-    product: (id: string) => cached(`p:${cc}:${id}`, TTL, () => call<OmsProduct>(key, 'GET', `/products/${encodeURIComponent(id)}`), legacy ? `p:${id}` : undefined),
-    geo: (country: string) => cached(`g:${cc}:${country}`, 3600_000, () => call<OmsGeo>(key, 'GET', `/geo/${encodeURIComponent(country)}`), legacy ? `g:${country}` : undefined),
+    product: (id: string) => cached(`p:${sid}:${id}`, TTL, () => call<OmsProduct>(key, 'GET', `/products/${encodeURIComponent(id)}`), legacy ? `p:${id}` : undefined),
+    geo: (country: string) => cached(`g:${sid}:${country}`, 3600_000, () => call<OmsGeo>(key, 'GET', `/geo/${encodeURIComponent(country)}`), legacy ? `g:${country}` : undefined),
     /** §3. `units`: one variant id per piece (paid first, then free); left out, the quote is the offer's base price. */
     quote: ({ units, ...q }: { productId: string; offerId: string; city: string; units?: string[] }) =>
       call<OmsQuote>(key, 'GET', `/quote?${new URLSearchParams(units?.length ? { ...q, units: units.join(',') } : q)}`),
@@ -141,7 +148,7 @@ export type Oms = ReturnType<typeof omsFor>;
 
 /** §11: what the staff did since `after`, for the conversations this token sees (a country-bound key: its country only). */
 export const chatUpdatesWith = (token: string, after: string) =>
-  call<{ updates: OmsChatUpdate[]; cursor: string; more?: boolean }>({ country: '' }, 'GET', `/chat/updates?${new URLSearchParams({ after })}`, undefined, {}, 6000, token);
+  call<{ updates: OmsChatUpdate[]; cursor: string; more?: boolean }>({ store: '' }, 'GET', `/chat/updates?${new URLSearchParams({ after })}`, undefined, {}, 6000, token);
 
 /** A product's snapshot changed in the OMS: forgotten under every country. */
 export function invalidate(productId?: string) {

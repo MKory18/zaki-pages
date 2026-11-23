@@ -1,53 +1,71 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, CircleAlert, Earth, Link2, PlugZap, Plus, Trash2 } from 'lucide-react';
+import { CheckCircle2, CircleAlert, Earth, Link2, Pencil, PlugZap, Plus, Store, Trash2 } from 'lucide-react';
 import { api } from './api.ts';
 
-interface TokenView { country: string; name: string; set: boolean; source: 'settings' | 'env' | 'none'; envSet: boolean; last4?: string }
+interface StoreToken { store: string; storeName: string; main: boolean; set: boolean; source: 'settings' | 'env' | 'none'; envSet: boolean; last4?: string }
+interface TokenView extends StoreToken { country: string; name: string; stores: StoreToken[] }
 interface Tokens { countries: TokenView[]; choices: { code: string; name: string }[] }
 type Ping = { ok: boolean; ms?: number; error?: string };
 
 /**
- * «الربط بنظام الطلبات»: one OMS system token per country, write-only. Saved encrypted on the server; the screen gets back
- * only each token's last 4 characters. Adding a country = choosing it and pasting its token (checked with the OMS first).
+ * «الربط بنظام الطلبات»: one OMS system token per STORE, write-only. A country starts with one store («المتجر الرئيسي»,
+ * whose token is the country's as before); «أضف متجر» adds another independent store to the same country, with its own
+ * token — a key bound to that store on the OMS. Saved encrypted on the server; the screen gets back only each token's
+ * last 4 characters.
  */
 export function OmsTokenCard() {
   const [d, setD] = useState<Tokens | null>(null);
   const [err, setErr] = useState('');
   const load = () => api<Tokens>('/settings/oms-tokens').then(setD).catch((e) => setErr(e.message));
   useEffect(() => { load(); }, []);
-  const many = (d?.countries.length ?? 0) > 1;
+  const many = (d?.countries.length ?? 0) > 1 || (d?.countries.some((c) => c.stores.length > 1) ?? false);
   return <section className="card">
     <div className="card-h"><div><h3><Link2 size={17} /> الربط بنظام الطلبات</h3>
-      <small>اعمل توكن من نظام الطلبات: «الإعدادات ← توكنات الأنظمة» ← «نظام صفحات الهبوط»{many ? ' واختار البلد' : ''}، والصقه هون مرة وحدة. بينحفظ مشفّر، وما بيرجع يطلع غير آخر 4 خانات. كل بلد إله توكنه، وباقي الإعدادات مشتركة.</small></div></div>
+      <small>اعمل توكن من نظام الطلبات: «الإعدادات ← توكنات الأنظمة» ← «نظام صفحات الهبوط»{many ? ' واختار البلد والمتجر' : ''}، والصقه هون مرة وحدة. بينحفظ مشفّر، وما بيرجع يطلع غير آخر 4 خانات. كل متجر إله توكنه وصفحاته وبكسله ومساعده، والعملة من نظام الطلبات حسب بلد المتجر.</small></div></div>
     {!d ? !err && <div className="spinner" /> : <>
-      {d.countries.map((v) => <CountryToken key={v.country} v={v} many={many} onChange={load} />)}
+      {d.countries.map((v) => <div key={v.country} className={many ? 'cc-block' : ''}>
+        {many && <h4 className="cc-title"><Earth size={15} /> {v.name} <span className="cc-code" dir="ltr">{v.country}</span></h4>}
+        {v.stores.map((s) => <StoreTokenRow key={s.store} v={s} country={v} many={many} onChange={load} />)}
+        <AddStore country={v} onAdded={load} />
+      </div>)}
       <AddCountry choices={d.choices} onAdded={() => { load(); }} />
     </>}
     {err && <p className="err-text">{err}</p>}
   </section>;
 }
 
-function CountryToken({ v: initial, many, onChange }: { v: TokenView; many: boolean; onChange: () => void }) {
+function StoreTokenRow({ v: initial, country, many, onChange }: { v: StoreToken; country: TokenView; many: boolean; onChange: () => void }) {
   const [v, setV] = useState(initial);
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(''); const [err, setErr] = useState(''); const [msg, setMsg] = useState('');
   const [ping, setPing] = useState<Ping | null>(null);
   useEffect(() => setV(initial), [initial]);
   const act = async (what: string, fn: () => Promise<void>) => { setBusy(what); setErr(''); setMsg(''); try { await fn(); } catch (e) { setErr((e as Error).message); } finally { setBusy(''); } };
-  const q = `?country=${v.country}`;
-  const save = () => act('save', async () => { const r = await api<TokenView>('/settings/oms-token', 'PUT', { token, country: v.country }); setV({ ...v, ...r }); setToken(''); setPing(null); setMsg(`انحفظ التوكن، وطلبات ${v.name} صارت تروح فيه`); });
+  const label = country.stores.length > 1 ? `${v.storeName} (${country.name})` : country.name;
+  const q = `?store=${encodeURIComponent(v.store)}`;
+  const save = () => act('save', async () => { const r = await api<StoreToken>('/settings/oms-token', 'PUT', { token, store: v.store }); setV({ ...v, ...r }); setToken(''); setPing(null); setMsg(`انحفظ التوكن، وطلبات ${label} صارت تروح فيه`); });
   const remove = () => act('del', async () => {
-    if (!confirm(v.envSet ? 'نحذف التوكن المحفوظ؟ الصفحات رح ترجع تستعمل المفتاح من Coolify (OMS_API_KEY).' : `نحذف توكن ${v.name}؟ طلبات صفحات ${v.name} رح توقف توصل لنظام الطلبات (بتستنى بالدور) لحد ما تحط توكن.`)) return;
-    const r = await api<TokenView>(`/settings/oms-token${q}`, 'DELETE'); setV({ ...v, ...r }); setPing(null); setMsg('انحذف التوكن');
+    if (!confirm(v.envSet ? 'نحذف التوكن المحفوظ؟ الصفحات رح ترجع تستعمل المفتاح من Coolify (OMS_API_KEY).' : `نحذف توكن ${label}؟ طلبات صفحاته رح توقف توصل لنظام الطلبات (بتستنى بالدور) لحد ما تحط توكن.`)) return;
+    const r = await api<StoreToken>(`/settings/oms-token${q}`, 'DELETE'); setV({ ...v, ...r }); setPing(null); setMsg('انحذف التوكن');
   });
-  const test = () => act('test', async () => { setPing(null); setPing(await api<Ping>('/settings/oms-token/test', 'POST', token.trim() ? { token: token.trim(), country: v.country } : { country: v.country })); });
-  const drop = () => act('drop', async () => {
-    if (!confirm(`نشيل ${v.name} من البرنامج؟ توكنه بينحذف. (ما بينفع إذا في صفحات لهالبلد)`)) return;
-    await api(`/countries/${v.country}`, 'DELETE'); onChange();
+  const test = () => act('test', async () => { setPing(null); setPing(await api<Ping>('/settings/oms-token/test', 'POST', token.trim() ? { token: token.trim(), store: v.store } : { store: v.store })); });
+  const rename = () => act('rename', async () => {
+    const name = prompt('اسم المتجر', v.storeName)?.trim();
+    if (!name || name === v.storeName) return;
+    await api(`/stores/${encodeURIComponent(v.store)}`, 'PATCH', { name }); onChange();
   });
-  const id = `oms-token-${v.country}`;
-  return <div className={many ? 'cc-block' : ''}>
-    {many && <h4 className="cc-title"><Earth size={15} /> {v.name} <span className="cc-code" dir="ltr">{v.country}</span></h4>}
+  const dropStore = () => act('drop', async () => {
+    if (!confirm(`نشيل «${v.storeName}» من البرنامج؟ توكنه وبكسله ومساعده بينحذفوا. (ما بينفع إذا في صفحات لهالمتجر)`)) return;
+    await api(`/stores/${encodeURIComponent(v.store)}`, 'DELETE'); onChange();
+  });
+  const dropCountry = () => act('drop', async () => {
+    if (!confirm(`نشيل ${country.name} من البرنامج؟ توكنه بينحذف. (ما بينفع إذا في صفحات أو متاجر تانية لهالبلد)`)) return;
+    await api(`/countries/${country.country}`, 'DELETE'); onChange();
+  });
+  const id = `oms-token-${v.store}`;
+  const several = country.stores.length > 1;
+  return <div className={several ? 'cc-block' : ''}>
+    {several && <h4 className="cc-title"><Store size={15} /> {v.storeName}{v.main && <span className="cc-code">الرئيسي</span>}</h4>}
     <p className="status">
       {v.source === 'settings' ? <span className="as-ok"><CheckCircle2 size={15} /> محفوظ ✓{v.last4 && <> · آخر 4 خانات <code dir="ltr">{v.last4}</code></>}، والطلبات عم تروح فيه</span>
         : v.source === 'env' ? <span className="as-ok"><CheckCircle2 size={15} /> الصفحات عم تستعمل المفتاح من Coolify (OMS_API_KEY). إذا حطيت توكن هون، بيصير هو المستعمل.</span>
@@ -60,10 +78,41 @@ function CountryToken({ v: initial, many, onChange }: { v: TokenView; many: bool
       <button type="button" className="btn primary" disabled={!token.trim() || !!busy} onClick={save}>{busy === 'save' ? 'عم يحفظ…' : 'احفظ'}</button>
       <button type="button" className="btn ghost" disabled={!!busy || (!token.trim() && v.source === 'none')} onClick={test}><PlugZap size={15} /> {busy === 'test' ? 'عم جرّب…' : 'اختبر الربط'}</button>
       {v.set && <button type="button" className="btn ghost" disabled={!!busy} onClick={remove}><Trash2 size={15} /> احذف التوكن</button>}
-      {many && <button type="button" className="btn ghost" disabled={!!busy} onClick={drop}>شيل البلد</button>}
+      {several && <button type="button" className="btn ghost" disabled={!!busy} onClick={rename}><Pencil size={15} /> غيّر الاسم</button>}
+      {!v.main && <button type="button" className="btn ghost" disabled={!!busy} onClick={dropStore}>شيل المتجر</button>}
+      {v.main && many && <button type="button" className="btn ghost" disabled={!!busy} onClick={dropCountry}>شيل البلد</button>}
     </div>
     {ping && (ping.ok ? <p className="as-ok"><CheckCircle2 size={15} /> نظام الطلبات ردّ خلال {ping.ms} ms، والتوكن شغّال</p> : <p className="as-bad"><CircleAlert size={15} /> {ping.error}</p>)}
     {msg && <p className="as-ok">{msg}</p>}{err && <p className="err-text">{err}</p>}
+  </div>;
+}
+
+/** «أضف متجر»: another independent store in this country — its name and its own token (a key bound to that store on the OMS). */
+function AddStore({ country, onAdded }: { country: TokenView; onAdded: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState('');
+  const [token, setToken] = useState('');
+  const [busy, setBusy] = useState(false); const [err, setErr] = useState(''); const [msg, setMsg] = useState('');
+  if (!open) return <div className="row wrap">{msg && <p className="as-ok">{msg}</p>}<button type="button" className="btn ghost" onClick={() => { setOpen(true); setMsg(''); }}><Plus size={15} /> أضف متجر تاني بـ{country.name}</button></div>;
+  const add = async () => {
+    setBusy(true); setErr('');
+    try {
+      await api('/stores', 'POST', { country: country.country, name: name.trim(), token: token.trim() });
+      setOpen(false); setToken(''); setName(''); setMsg(`انضاف «${name.trim()}»: بدّل له من علامة المتجر فوق، وأنشئ صفحاته وبكسله`); onAdded();
+    } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  };
+  return <div className="cc-block">
+    <h4 className="cc-title"><Plus size={15} /> متجر جديد بـ{country.name}</h4>
+    <label className="field"><span className="lbl">اسم المتجر</span>
+      <input value={name} maxLength={40} placeholder="متل اسمه بنظام الطلبات" onChange={(e) => setName(e.target.value)} /></label>
+    <label className="field"><span className="lbl">توكن هالمتجر</span>
+      <input dir="ltr" type="password" autoComplete="off" spellCheck={false} value={token} maxLength={400} placeholder="zk1_…" onChange={(e) => setToken(e.target.value)} />
+      <small className="muted">من نظام الطلبات: «توكنات الأنظمة» ← توكن جديد لـ«نظام صفحات الهبوط» مع «البلد: {country.name}» و«المتجر». منجرّبه قبل ما نحفظه.</small></label>
+    <div className="row wrap">
+      <button type="button" className="btn primary" disabled={name.trim().length < 2 || !token.trim() || busy} onClick={add}>{busy ? 'عم نجرّب…' : 'أضف المتجر'}</button>
+      <button type="button" className="btn ghost" disabled={busy} onClick={() => { setOpen(false); setErr(''); }}>إلغاء</button>
+    </div>
+    {err && <p className="err-text">{err}</p>}
   </div>;
 }
 

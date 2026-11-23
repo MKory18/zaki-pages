@@ -21,7 +21,7 @@ interface Offer { id: string; name: string; quantity: number; freeQuantity: numb
 /** §1 variants as the OMS stores them: each combination's own stock (null: not counted), and whether it is still sold. */
 interface Combo { id: string; values: string[]; priceDelta: number; active: boolean; stock: number | null }
 interface Variants { options: { id: string; name: string; values: { id: string; label: string; swatch: string | null }[] }[]; combos: Combo[] }
-interface Product { id: string; sku: string; name: string; description: string; images: string[]; basePrice: number; currency: string; minorUnit: number; country: string; storeName?: string; status: string; storeActive: boolean; availableStock: number | null; offers: Offer[]; variants?: Variants | null }
+interface Product { id: string; sku: string; name: string; description: string; images: string[]; basePrice: number; currency: string; minorUnit: number; country: string; storeName?: string; storeId?: string; status: string; storeActive: boolean; availableStock: number | null; offers: Offer[]; variants?: Variants | null }
 
 const SIZES = [['s', 'S'], ['m', 'M'], ['l', 'L'], ['xl', 'XL']] as const;
 const COLOURS = [['black', 'أسود', '#111111'], ['navy', 'كحلي', '#1f2a44'], ['white', 'أبيض', '#f5f5f5']] as const;
@@ -49,7 +49,7 @@ export const products: Product[] = [
     ] },
   { id: 'prod-lamp', sku: 'LAMP-1', name: 'مصباح القراءة القابل للشحن', description: 'مصباح مكتبي يُشحن بكابل USB مع ثلاث درجات إضاءة.', images: [`${SELF}/img/lamp.svg`], basePrice: 185000, currency: 'SYP', minorUnit: 0, country: 'SY', status: 'ACTIVE', storeActive: true, availableStock: null,
     offers: [O('of-l1', 'قطعة واحدة', 1, 0, 185000, { isDefault: true }), O('of-l2', 'قطعتان', 2, 0, 340000, { sortOrder: 1, deliveryIncluded: true })], variants: null },
-  { id: 'prod-shirt', sku: 'SHIRT-1', name: 'قميص قطني كلاسيك', description: 'قميص قطن ناعم بقصة مريحة، بأربع مقاسات وثلاثة ألوان.', images: [`${SELF}/img/lamp.svg`], basePrice: 12, currency: 'JOD', minorUnit: 3, country: 'JO', status: 'ACTIVE', storeActive: true, availableStock: null,
+  { id: 'prod-shirt', sku: 'SHIRT-1', name: 'قميص قطني كلاسيك', description: 'قميص قطن ناعم بقصة مريحة، بأربع مقاسات وثلاثة ألوان.', images: [`${SELF}/img/lamp.svg`], basePrice: 12, currency: 'JOD', minorUnit: 3, country: 'JO', storeId: 'st-jo-fashion', storeName: 'متجر الأزياء', status: 'ACTIVE', storeActive: true, availableStock: null,
     offers: [
       O('of-s1', 'قطعة واحدة', 1, 0, 12, { isDefault: true }),
       O('of-s2', 'قطعتان', 2, 0, 22, { sortOrder: 1 }),
@@ -95,8 +95,10 @@ const seq = { n: 0 };
 let forcedDown = false;
 let keyRevoked = false;
 /** System tokens the mock accepts besides OMS_API_KEY. */
-// A system token minted on «توكنات الأنظمة»: bound to one country («البلد»), or null for every country.
+// A system token minted on «توكنات الأنظمة»: bound to one country («البلد»), or null for every country — and, within it,
+// to one store («المتجر»), or null for every store of that country.
 const systemTokens = new Map<string, string | null>();
+const tokenStores = new Map<string, string>();
 /** Every call and the key it carried (its last 6 characters, or 'env'): which country's token went where. */
 const callLog: { key: string; method: string; path: string }[] = [];
 const keyTail = (presented: string) => (presented === KEY ? 'env' : presented.slice(-6));
@@ -105,6 +107,11 @@ const presentedOf = (c: { req: { header: (n: string) => string | undefined } }) 
 const boundOf = (c: { req: { header: (n: string) => string | undefined } }): string | null => systemTokens.get(presentedOf(c)) ?? null;
 /** May this key touch something of that country? */
 const sees = (c: { req: { header: (n: string) => string | undefined } }, country: string | null | undefined) => { const b = boundOf(c); return !b || b === country; };
+/** The store the calling key is bound to (null = every store of its country). */
+const storeOf = (c: { req: { header: (n: string) => string | undefined } }): string | null => tokenStores.get(presentedOf(c)) ?? null;
+/** May this key touch this product: its country, and its store when the key is bound to one? */
+const seesProduct = (c: { req: { header: (n: string) => string | undefined } }, p: Product | undefined) => { const s = storeOf(c); return !!p && sees(c, p.country) && (!s || s === storeIdOf(p)); };
+const storeIdOf = (p: Product) => p.storeId ?? (p.country === 'JO' ? 'st-jo' : 'st-sy');
 /** Which token each accepted call carried: 'env' or the system token's last 6 characters (a test reads it). */
 const authLog: string[] = [];
 
@@ -121,7 +128,7 @@ const variantsView = (v: Variants | null | undefined, detail: boolean) => (v ? {
 // An older OMS leaves «variants» out: a product seeded without the key keeps it out.
 const productView = (p: Product, detail = false) => {
   const { variants, ...rest } = p;
-  return { ...rest, storeName: p.storeName ?? (p.country === 'JO' ? 'متجر الأردن' : 'متجر سوريا'), offers: p.offers.filter((o) => !o.postOrder).map((o) => view(o, p.minorUnit)), ...('variants' in p ? { variants: variantsView(variants, detail) } : {}) };
+  return { ...rest, storeId: storeIdOf(p), storeName: p.storeName ?? (p.country === 'JO' ? 'متجر الأردن' : 'متجر سوريا'), offers: p.offers.filter((o) => !o.postOrder).map((o) => view(o, p.minorUnit)), ...('variants' in p ? { variants: variantsView(variants, detail) } : {}) };
 };
 
 const netOf = (o: Offer, p: Product) => roundMinor(o.sellingPrice - o.discount, p.minorUnit);
@@ -196,12 +203,12 @@ app.use('/api/v1/landing/*', async (c, next) => {
 });
 const api = new Hono();
 api.get('/health', (c) => c.json({ ok: true }));
-api.get('/products', (c) => c.json({ products: products.filter((p) => sees(c, p.country)).map((p) => productView(p)) }));
-api.get('/products/:id', (c) => { const p = products.find((x) => x.id === c.req.param('id')); return p && sees(c, p.country) ? c.json(productView(p, true)) : c.json(envelope('NOT_FOUND'), 404); });
+api.get('/products', (c) => c.json({ products: products.filter((p) => seesProduct(c, p)).map((p) => productView(p)) }));
+api.get('/products/:id', (c) => { const p = products.find((x) => x.id === c.req.param('id')); return p && seesProduct(c, p) ? c.json(productView(p, true)) : c.json(envelope('NOT_FOUND'), 404); });
 api.get('/geo/:country', (c) => !sees(c, c.req.param('country')) ? c.json(envelope('NOT_FOUND'), 404) : c.json({ country: c.req.param('country'), regions: (REGIONS[c.req.param('country')] ?? []).map(({ id, name }) => ({ id, name })) }));
 api.get('/quote', (c) => {
   const p = products.find((x) => x.id === c.req.query('productId'));
-  if (!p || !sees(c, p.country)) return c.json({ error: 'هذا العرض لم يعد متاحًا' }, 409);
+  if (!p || !seesProduct(c, p)) return c.json({ error: 'هذا العرض لم يعد متاحًا' }, 409);
   const city = c.req.query('city') ?? '';
   if (!REGIONS[p.country]?.some((r) => r.name === city)) return c.json({ error: 'يرجى اختيار المدينة من القائمة.', fieldErrors: { city: 'يرجى اختيار المدينة من القائمة.' } }, 400);
   const offerId = c.req.query('offerId') ?? '';
@@ -223,8 +230,8 @@ api.post('/orders', async (c) => {
   const b = await c.req.json();
   const p = products.find((x) => x.id === b.productId);
   if (!p) return c.json({ error: 'هذا المنتج غير متاح للطلب حاليًا' }, 400);
-  // A key bound to another country: refused, nothing written.
-  if (!sees(c, p.country)) return c.json({ error: 'هذا العرض لم يعد متاحًا' }, 409);
+  // A key bound to another country (or another store): refused, nothing written.
+  if (!seesProduct(c, p)) return c.json({ error: 'هذا العرض لم يعد متاحًا' }, 409);
   if (p.status !== 'ACTIVE' || !p.storeActive) return c.json({ error: 'هذه الصفحة لا تقبل الطلبات حاليًا' }, 409);
   const live = p.offers.filter((o) => !o.postOrder);
   if (live.length && !live.some((o) => o.id === b.offerId && (!o.endsAt || Date.parse(o.endsAt) > Date.now())))
@@ -464,8 +471,9 @@ async function emit(event: string, data: object) {
 app.get('/__mock/orders', (c) => c.json({ orders }));
 app.post('/__mock/down', async (c) => { forcedDown = (await c.req.json()).down; return c.json({ forcedDown }); });
 app.post('/__mock/tokens', async (c) => {
-  const b = await c.req.json() as { add?: string; revoke?: string; country?: string };
+  const b = await c.req.json() as { add?: string; revoke?: string; country?: string; store?: string };
   if (b.add) systemTokens.set(b.add, b.country ?? null);
+  if (b.add && b.store) tokenStores.set(b.add, b.store);
   if (b.revoke) systemTokens.delete(b.revoke);
   return c.json({ count: systemTokens.size });
 });
