@@ -72,6 +72,11 @@ addColumn('image_cache', 'url480', 'TEXT');
 addColumn('image_cache', 'bytes480', 'INTEGER');
 addColumn('image_cache', 'width', 'INTEGER');
 addColumn('image_cache', 'height', 'INTEGER');
+// Every width as AVIF + WebP (JSON, images.ts `Variant[]`), and whether the picture was made without its original.
+addColumn('image_cache', 'variants', 'TEXT');
+addColumn('image_cache', 'no_original', 'INTEGER NOT NULL DEFAULT 0');
+// Made again once with the widths, from the original where one is kept; the old copies keep serving until then.
+run(`UPDATE image_cache SET status='pending', attempts=0, next_at=0 WHERE status IN ('done','failed') AND variants IS NULL`);
 // Copies made before the phone size existed are made again, once.
 run(`UPDATE image_cache SET status='pending', attempts=0, next_at=0 WHERE status='done' AND url480 IS NULL`);
 if (!(get(`SELECT sql FROM sqlite_master WHERE type='table' AND name='users'`)!.sql as string).includes('publisher')) {

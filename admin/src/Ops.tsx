@@ -28,6 +28,41 @@ type Media = { id: string; url: string; name: string; width: number; height: num
 const KIND_AR = { product: 'صورة المنتج', review: 'رأي عميل' } as const;
 const CAPTION_MAX = 120;
 
+type NeedsOriginal = { src: string; name: string; width: number; pages: { id: string; name: string; slug: string }[] };
+
+/**
+ * «صور بحاجة لأصل»: pictures on live pages that were uploaded before originals were kept, so they cannot be made
+ * sharper than their light copy. Uploading the original makes every width again from it; the page keeps its address.
+ */
+function NeedsOriginalCard() {
+  const [list, setList] = useState<NeedsOriginal[] | null>(null);
+  const [busy, setBusy] = useState(''); const [err, setErr] = useState('');
+  const load = () => api<{ images: NeedsOriginal[] }>('/media/needs-original').then((r) => setList(r.images)).catch(() => setList([]));
+  useEffect(() => { void load(); }, []);
+  if (!list || list.length === 0) return null;
+  const send = async (src: string, f: File | undefined) => {
+    if (!f) return;
+    setBusy(src); setErr('');
+    try {
+      const fd = new FormData(); fd.append('file', f); fd.append('src', src);
+      const r = await fetch('/admin-api/media/original', { method: 'POST', body: fd, credentials: 'same-origin' });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? 'تعذر الرفع');
+      await load();
+    } catch (e) { setErr((e as Error).message); } finally { setBusy(''); }
+  };
+  return <section className="card">
+    <h3>صور بحاجة لأصل ({list.length})</h3>
+    <p className="muted">هالصور انرفعت قبل ما نصير نحفظ الأصل، فما منقدر نطلع منها نسخة أوضح على الموبايلات. ارفع الصورة الأصلية (بأعلى دقة عندك) لكل وحدة، وبتتجهّز من جديد بنفس الرابط بالصفحات.</p>
+    <table className="tbl"><thead><tr><th>الصورة</th><th>عرضها الحالي</th><th>بالصفحات</th><th /></tr></thead><tbody>{list.map((m) => <tr key={m.src}>
+      <td><img src={m.src} alt="" width={56} height={56} style={{ objectFit: 'cover', borderRadius: 6 }} /> {m.name}</td>
+      <td dir="ltr">{m.width}px</td>
+      <td>{m.pages.map((p) => p.name).join('، ')}</td>
+      <td><label className="btn ghost small"><Upload size={14} /> {busy === m.src ? 'عم يرفع…' : 'ارفع الأصل'}<input type="file" accept="image/jpeg,image/png,image/webp,image/gif" hidden disabled={!!busy} onChange={(e) => send(m.src, e.target.files?.[0])} /></label></td>
+    </tr>)}</tbody></table>
+    {err && <p className="err-text">{err}</p>}
+  </section>;
+}
+
 export function MediaLibrary() {
   const [list, setList] = useState<Media[] | null>(null);
   const [products, setProducts] = useState<{ id: string; name: string }[]>([]);
@@ -47,8 +82,9 @@ export function MediaLibrary() {
   const saved = (m: Media) => setList((l) => l?.map((x) => (x.id === m.id ? m : x)) ?? l);
   const names = new Map(products.map((p) => [p.id, p.name]));
   return <div className="screen">
-    <header className="screen-h"><div><h1>مكتبة الصور</h1><p>كل صورة تتحوّل تلقائيًا إلى WebP بقياس 800 بكسل، ويستهدف الضغط أقل من 50KB. اربط الصورة بمنتج (صورة المنتج أو رأي عميل) والمساعد الذكي بيقدر يبعتها للزبون بالمحادثة.</p></div>
+    <header className="screen-h"><div><h1>مكتبة الصور</h1><p>بننحفظ الصورة الأصلية، والصفحات بتاخد منها تلقائيًا AVIF و WebP بثلاث أحجام (480 و720 و1080) حسب شاشة الزائر. اربط الصورة بمنتج (صورة المنتج أو رأي عميل) والمساعد الذكي بيقدر يبعتها للزبون بالمحادثة.</p></div>
       <label className="btn primary"><Upload size={15} /> {busy ? 'جارٍ الرفع…' : 'رفع صور'}<input type="file" multiple hidden accept="image/jpeg,image/png,image/webp,image/gif" onChange={(e) => add(e.target.files)} /></label></header>
+    <NeedsOriginalCard />
     <div className="row wrap media-filter">
       <select value={product} onChange={(e) => setProduct(e.target.value)} aria-label="فلتر المنتج">
         <option value="">كل المنتجات</option>

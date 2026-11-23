@@ -48,7 +48,7 @@ export const FONT_KEYS = FONTS.map((f) => f.key) as [string, ...string[]];
 export const fontByKey = (key: string): FontDef | undefined => FONTS.find((f) => f.key === key);
 
 /**
- * The first screen's whole budget is 70KB: about 15KB of page and script and up to 28KB of hero picture leave 26KB of fonts.
+ * Fonts are kept light: the first load (page, script and the hero picture at 720) is held to 110KB without them (admin.ts WEIGHT_BUDGET), and 26KB of fonts beside it is what a slow line carries without the text waiting.
  * A pair over this still works; the editor's weight meter just turns amber.
  */
 export const FONT_BUDGET_KB = 26;

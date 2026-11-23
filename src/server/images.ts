@@ -1,6 +1,6 @@
 import sharp from 'sharp';
 import { promises as dns } from 'node:dns';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { join } from 'node:path';
 import { config } from './config.ts';
@@ -32,10 +32,34 @@ export async function toWebp(input: Buffer, side = IMAGE_SIDE, target = IMAGE_TA
   return { data: out.data, width: out.info.width, height: out.info.pageHeight ?? out.info.height };
 }
 
-export function storeMedia(data: Buffer): string {
-  const name = `${uid()}.webp`;
+export function storeMedia(data: Buffer, ext: 'webp' | 'avif' = 'webp'): string {
+  const name = `${uid()}.${ext}`;
   writeFileSync(join(config.dataDir, 'media', name), data);
   return `/m/${name}`;
+}
+
+// ── the original of an upload, kept beside its served file (media/originals/<served name>.<its own type>) ──
+const ORIGINALS = () => join(config.dataDir, 'media', 'originals');
+const servedName = (src: string) => src.slice(3).replace(/\.[a-z]+$/i, '');
+/** The original upload behind a served `/m/…` file, when one was kept. */
+export function originalOf(src: string): string | null {
+  if (!LOCAL_MEDIA.test(src) || !existsSync(ORIGINALS())) return null;
+  const stem = servedName(src);
+  const f = readdirSync(ORIGINALS()).find((n) => n.replace(/\.[a-z]+$/i, '') === stem);
+  return f ? join(ORIGINALS(), f) : null;
+}
+/**
+ * Keeps the uploaded bytes untouched as the original of `src` (its type from its own signature). `replace`: the owner
+ * hands the original of a picture made without one («صور بحاجة لأصل»); otherwise the first one kept stays.
+ */
+export function keepOriginal(src: string, data: Buffer, ext: string, replace = false) {
+  mkdirSync(ORIGINALS(), { recursive: true });
+  for (const n of readdirSync(ORIGINALS())) {
+    if (n.replace(/\.[a-z]+$/i, '') !== servedName(src)) continue;
+    if (!replace) return;
+    unlinkSync(join(ORIGINALS(), n));
+  }
+  writeFileSync(join(ORIGINALS(), `${servedName(src)}.${ext}`), data);
 }
 
 const LOCAL_MEDIA = /^\/m\/[\w-]+\.(?:png|jpe?g|gif|webp)$/;
@@ -66,8 +90,11 @@ async function fetchRemote(url: string): Promise<Buffer> {
   throw new Error('too many redirects');
 }
 
+/** The best bytes for a picture: its kept original, else the file itself (a remote address is its own original). */
 async function sourceBytes(src: string): Promise<Buffer> {
   if (LOCAL_MEDIA.test(src)) {
+    const orig = originalOf(src);
+    if (orig) return readFileSync(orig);
     const p = join(config.dataDir, 'media', src.slice(3));
     if (!existsSync(p)) throw new Error('missing');
     return readFileSync(p);
@@ -76,37 +103,74 @@ async function sourceBytes(src: string): Promise<Buffer> {
 }
 
 // ── the page's pictures, swapped for compressed copies once they exist ──
-interface Ready { url: string; url480: string; width: number; height: number }
-function ready(src: string): Ready | null {
+/** One width of a picture: AVIF (absent for an animation) and WebP, with their weights. */
+export interface Variant { w: number; h: number; avif?: string; webp: string; avifBytes?: number; webpBytes: number }
+export interface Ready { url: string; url480: string; width: number; height: number; variants: Variant[] | null }
+export function ready(src: string): Ready | null {
   const row = get('SELECT * FROM image_cache WHERE src=?', src);
-  if (row?.status === 'done' && row.url && row.url480) return { url: row.url, url480: row.url480, width: row.width ?? 0, height: row.height ?? 0 };
+  let variants: Variant[] | null = null;
+  try { variants = row?.variants ? JSON.parse(row.variants) : null; } catch { variants = null; }
+  // A picture being made again (the new widths) keeps serving its old copies until the new ones exist.
+  if (row?.url && row.url480 && (row.status === 'done' || variants === null)) return { url: row.url, url480: row.url480, width: row.width ?? 0, height: row.height ?? 0, variants };
   if (!row) run(`INSERT OR IGNORE INTO image_cache(src,status,attempts,next_at) VALUES(?,'pending',0,0)`, src);
   return null;
 }
 
 const unescape = (s: string) => s.replace(/&amp;/g, '&').replace(/\\u0026/g, '&');
-const SIZES = '(max-width:560px) 94vw, 560px';
+/** The page column is 520px wide at most: on a phone a picture is the screen's width. */
+export const SIZES = '(max-width: 520px) 100vw, 520px';
+/** The widths made of every picture (never wider than its original). */
+export const WIDTHS = [480, 720, 1080] as const;
+/** The width that stands for a picture on a phone's first screen (the hero's weight in the budget, a background, the JSON). */
+export const MAIN_WIDTH = 720;
+export const mainVariant = (v: Variant[]) => v.find((x) => x.w >= MAIN_WIDTH) ?? v.at(-1)!;
+const srcsetOf = (v: Variant[], k: 'avif' | 'webp') => v.filter((x) => x[k]).map((x) => `${x[k]} ${x.w}w`).join(', ');
+
+/** An <img> as a <picture>: AVIF then WebP, every width, the main WebP as the plain fallback, its size stated. */
+function pictureOf(tag: string, srcAttr: string, v: Variant[]): string {
+  const main = mainVariant(v);
+  const img = tag.replace(srcAttr, ` src="${main.webp}" srcset="${srcsetOf(v, 'webp')}" sizes="${SIZES}" width="${main.w}" height="${main.h}"`)
+    .replace(/\s(width|height)="\d+"(?=[^>]*\s\1=")/g, '');
+  const avif = srcsetOf(v, 'avif');
+  return `<picture>${avif ? `<source type="image/avif" srcset="${avif}" sizes="${SIZES}">` : ''}<source type="image/webp" srcset="${srcsetOf(v, 'webp')}" sizes="${SIZES}">${img}</picture>`;
+}
 
 /**
  * Every picture in the public page: an <img> gets the phone and the large copy with its size (no layout jump),
  * a background gets the large copy, a value inside the page's JSON the phone copy. Until a copy exists the original stays.
  */
+/**
+ * ONE picture loads first: the page's first picture (its hero) eager with fetchpriority="high"; every other one lazy and
+ * decoded off the main thread. A hero drawn as a background (the «worldFirst» hero) is the first picture itself, so then
+ * every <img> waits. The sticky bar's thumbnail and the brand logo never count as the hero.
+ */
+export function heroFirst(html: string): string {
+  let taken = /class="s hero" data-v="worldFirst"[^>]*url\(/.test(html);
+  return html.replace(/<img\b[^>]*>/g, (tag) => {
+    const t = tag.replace(/\s(?:fetchpriority|loading|decoding)="[^"]*"/g, '');
+    if (!taken && !/\sclass="(?:sti|lg)"/.test(t)) { taken = true; return t.replace(/^<img/, '<img fetchpriority="high"'); }
+    return t.replace(/>$/, ' loading="lazy" decoding="async">');
+  });
+}
+
 export function localizeImages(html: string): string {
-  let out = html.replace(/<img\b[^>]*>/g, (tag) => {
+  let out = heroFirst(html).replace(/<img\b[^>]*>/g, (tag) => {
     const m = /\ssrc="([^"]+)"/.exec(tag);
     if (!m) return tag;
     const src = unescape(m[1]);
     if (!compressible(src)) return tag;
     const r = ready(src);
     if (!r) return tag;
+    if (r.variants?.length) return pictureOf(tag.replace(/\s(width|height)="\d+"/g, ''), m[0], r.variants);
+    // Copies from before the widths existed: their true width, never a width they do not have.
     const dims = r.width && r.height ? ` width="${r.width}" height="${r.height}"` : '';
-    return tag.replace(m[0], ` src="${r.url}" srcset="${r.url480} 480w, ${r.url} 800w" sizes="${SIZES}"${dims}`);
+    return tag.replace(m[0], ` src="${r.url}" srcset="${r.url480} 480w, ${r.url} ${r.width || 800}w" sizes="${SIZES}"${dims}`);
   });
   out = out.replace(/url\((&#39;|'|&quot;|")?([^'")&]+?)(&#39;|'|&quot;|")?\)/g, (whole, q1, src, q2) => {
     const s = unescape(src);
     if (!compressible(s)) return whole;
     const r = ready(s);
-    return r ? `url(${q1 ?? ''}${r.url}${q2 ?? ''})` : whole;
+    return r ? `url(${q1 ?? ''}${r.variants?.length ? mainVariant(r.variants).webp : r.url}${q2 ?? ''})` : whole;
   });
   // Inside the page script's JSON only (the after-order picture): the phone copy.
   out = out.replace(/(<script type="application\/json" id="lp-cfg">)([\s\S]*?)(<\/script>)/, (_, open: string, json: string, close: string) =>
@@ -114,24 +178,68 @@ export function localizeImages(html: string): string {
       const s = unescape(src);
       if (!compressible(s) || !/\.(png|jpe?g|gif|webp|svg)(\?|$)|\/media\//i.test(s)) return whole;
       const r = ready(s);
-      return r ? `"${r.url480}"` : whole;
+      return r ? `"${r.variants?.length ? mainVariant(r.variants).webp : r.url480}"` : whole;
     }) + close);
   // The share preview: crawlers want a full address, and a light picture they fetch before giving up.
   out = out.replace(/<meta property="og:image" content="([^"]+)">/, (whole, src: string) => {
     const s = unescape(src);
     const r = compressible(s) ? ready(s) : null;
-    const url = r ? r.url : s;
+    // The largest WebP: sharp in a chat preview, a format every crawler reads.
+    const url = r ? (r.variants?.length ? r.variants.at(-1)!.webp : r.url) : s;
     return `<meta property="og:image" content="${url.startsWith('/') ? config.publicBase + url : url}">`;
   });
+  return out;
+}
+
+/**
+ * What one width may weigh at most. AVIF 50 / WebP 78 are where every picture starts; a long picture (a designed strip
+ * 720×1280) at those qualities came out heavier than the light copy served before (62KB AVIF, 81KB WebP for a 49KB
+ * hero), which would slow the first screen on a slow line — so a width over its ceiling steps its quality down.
+ */
+export const CEILING: Record<number, number> = { 480: 24 * 1024, 720: 48 * 1024, 1080: 96 * 1024 };
+const AVIF_Q = [50, 45, 40, 36, 32];
+const WEBP_Q = [78, 72, 66, 60, 54, 48];
+const ceilingOf = (w: number) => CEILING[[480, 720, 1080].find((x) => w <= x) ?? 1080];
+
+/**
+ * Every width of a picture (480 / 720 / 1080, never beyond the original), each as AVIF (from quality 50) and WebP (from
+ * 78), sharpened lightly after the resize, held under its width's ceiling; sharp writes no metadata. An animation stays
+ * an animated WebP (no AVIF). A picture whose AVIF is not lighter than its WebP is served as WebP only.
+ */
+export async function makeVariants(buf: Buffer): Promise<Variant[]> {
+  const meta = await sharp(buf, { animated: true }).metadata();
+  const animated = (meta.pages ?? 1) > 1;
+  const rotated = !animated && (meta.orientation ?? 1) >= 5;
+  const width = (rotated ? meta.height : meta.width) ?? WIDTHS[0];
+  const widths = [...new Set(WIDTHS.map((w) => Math.min(w, width)))];
+  const out: Variant[] = [];
+  for (const w of widths) {
+    const base = () => (animated ? sharp(buf, { animated: true }) : sharp(buf).rotate()).resize({ width: w, withoutEnlargement: true }).sharpen({ sigma: 0.5 });
+    const cap = ceilingOf(w);
+    let webp = await base().webp({ quality: WEBP_Q[0], effort: 5, smartSubsample: true }).toBuffer({ resolveWithObject: true });
+    for (const q of WEBP_Q.slice(1)) { if (webp.data.length <= cap) break; webp = await base().webp({ quality: q, effort: 5, smartSubsample: true }).toBuffer({ resolveWithObject: true }); }
+    let avif = animated ? null : await base().avif({ quality: AVIF_Q[0], effort: 4 }).toBuffer();
+    for (const q of AVIF_Q.slice(1)) { if (!avif || avif.length <= cap) break; avif = await base().avif({ quality: q, effort: 4 }).toBuffer(); }
+    out.push({
+      w: webp.info.width, h: webp.info.pageHeight ?? webp.info.height,
+      webp: storeMedia(webp.data), webpBytes: webp.data.length,
+      ...(avif ? { avif: storeMedia(avif, 'avif'), avifBytes: avif.length } : {}),
+    });
+  }
+  // AVIF only where it is the lighter one at every width (an already-compressed source can come out heavier).
+  if (out.some((v) => v.avif && (v.avifBytes ?? 0) >= v.webpBytes)) for (const v of out) { delete v.avif; delete v.avifBytes; }
   return out;
 }
 
 async function compressOne(row: Record<string, any>): Promise<boolean> {
   try {
     const buf = await sourceBytes(row.src);
-    const [small, large] = await Promise.all(VARIANTS.map((v) => toWebp(buf, v.side, v.target)));
-    run(`UPDATE image_cache SET url=?, url480=?, bytes=?, bytes480=?, width=?, height=?, status='done' WHERE src=?`,
-      storeMedia(large.data), storeMedia(small.data), large.data.length, small.data.length, large.width, large.height, row.src);
+    const v = await makeVariants(buf);
+    const main = mainVariant(v), small = v[0];
+    // url / url480 stay filled (the main and the smallest WebP) for every reader that knows only those.
+    const noOriginal = LOCAL_MEDIA.test(row.src) && !originalOf(row.src) ? 1 : 0;
+    run(`UPDATE image_cache SET url=?, url480=?, bytes=?, bytes480=?, width=?, height=?, variants=?, no_original=?, status='done' WHERE src=?`,
+      main.webp, small.webp, main.webpBytes, small.webpBytes, main.w, main.h, JSON.stringify(v), noOriginal, row.src);
     return true;
   } catch (e) {
     console.error('[images] could not compress', row.src.slice(0, 120), '-', e instanceof Error ? e.message : e);

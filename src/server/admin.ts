@@ -14,7 +14,7 @@ import { COUNTRIES, SCOPES, scopeOf } from '../shared/pixel-scope.ts';
 import { pixelStatus, verifyMetaToken } from './capi.ts';
 import { retryCartsNow } from './carts.ts';
 import { pageCache, parseStored, publishPage, purgePage, releaseHeld, verifyDomain } from './services.ts';
-import { compressNow, storeMedia, toWebp } from './images.ts';
+import { compressible, compressNow, heroFirst, keepOriginal, mainVariant, ready, storeMedia, toWebp } from './images.ts';
 import { buildPublicHtml, finishPublic } from './public.ts';
 import { subsetFontsMap } from './fonts-subset.ts';
 import { localizeImages } from './images.ts';
@@ -289,17 +289,29 @@ adminApp.post('/pages/:id/publish', need('publisher'), async (c) => {
 });
 
 // ── what the first screen of this draft weighs on a phone ──
-export const WEIGHT_BUDGET = 70 * 1024;
+/**
+ * THE FIRST LOAD: the page (HTML with its CSS inline), its script, and the hero picture at its 720 width (AVIF where it
+ * exists, as a phone gets it). Every other picture loads lazily as it is scrolled to: its total is told apart, not counted.
+ * Fonts are told apart too (they arrive with the text, cut down to the page's own letters).
+ */
+export const WEIGHT_BUDGET = 110 * 1024;
 let islandGz = 0;
 function fileBytes(url: string): number {
   const path = url.startsWith('/a/fs/') ? join(config.dataDir, 'fonts', url.slice(6)) : url.startsWith('/a/') ? join('dist/public', url.slice(3)) : url.startsWith('/m/') ? join(config.dataDir, 'media', url.slice(3)) : '';
   return path && existsSync(path) ? statSync(path).size : 0;
 }
+/** What a picture weighs at the width a phone's first screen shows it: the main variant's AVIF (else WebP), else its file. */
+function mainBytes(src: string): number {
+  const r = compressible(src) ? ready(src) : null;
+  if (r?.variants?.length) { const m = mainVariant(r.variants); return m.avifBytes ?? m.webpBytes; }
+  return r ? fileBytes(r.url) : src.startsWith('/m/') ? fileBytes(src) : 0;
+}
 adminApp.get('/pages/:id/weight', async (c) => {
   const p = pageOf(c);
   if (!p) return c.json({ error: 'الصفحة غير موجودة' }, 404);
   const content = parseStored(p.draft);
-  const { html, map } = await subsetFontsMap(localizeImages(await buildPublicHtml(p, content)));
+  const raw = heroFirst(await buildPublicHtml(p, content));
+  const { html, map } = await subsetFontsMap(localizeImages(raw));
   if (!islandGz && manifest.lp && existsSync(join('dist/public', manifest.lp))) islandGz = gzipSync(readFileSync(join('dist/public', manifest.lp))).length;
   // What a phone downloads: the body font in both weights; a separate headline font only in bold, since headlines are bold.
   const body = fontByKey(content.theme.font), head = fontByKey(content.theme.headingFont || content.theme.font);
@@ -310,16 +322,51 @@ adminApp.get('/pages/:id/weight', async (c) => {
   }
   const fonts = [...needed].map((file) => map[file] ?? `/a/f/${file}`);
   const fontBytes = fonts.reduce((n, u) => n + fileBytes(u), 0);
-  const imgs = [...html.matchAll(/<img\b[^>]*>/g)].map((m) => m[0]);
-  const srcOf = (tag: string) => /\ssrc="([^"]+)"/.exec(tag)?.[1] ?? '';
+  // The pictures as the page states them (before their copies are swapped in): the hero, and the rest.
+  const unesc = (x: string) => x.replace(/&amp;/g, '&');
+  const imgs = [...raw.matchAll(/<img\b[^>]*>/g)].map((m) => m[0]);
+  const srcOf = (tag: string) => unesc(/\ssrc="([^"]+)"/.exec(tag)?.[1] ?? '');
   const heroTag = imgs.find((t) => t.includes('fetchpriority="high"'));
-  const bgHero = /class="s hero" data-v="worldFirst"[^>]*url\(&#39;([^&]+)&#39;\)/.exec(html)?.[1];
+  const bgHero = /class="s hero" data-v="worldFirst"[^>]*url\(&#39;([^&]+)&#39;\)/.exec(raw)?.[1];
   const heroSrc = heroTag ? srcOf(heroTag) : bgHero ?? '';
-  const pending = imgs.map(srcOf).filter((s) => s && !s.startsWith('/m/')).length + (bgHero && !bgHero.startsWith('/m/') ? 1 : 0);
-  const hero = heroSrc.startsWith('/m/') ? fileBytes(heroSrc) : 0;
-  const rest = imgs.filter((t) => t !== heroTag).map(srcOf).filter((s) => s.startsWith('/m/'));
-  const parts = { html: gzipSync(html).length, js: islandGz, fonts: fontBytes, hero };
-  return c.json({ total: parts.html + parts.js + parts.fonts + parts.hero, budget: WEIGHT_BUDGET, parts, fontFiles: fonts.length, later: { count: rest.length, bytes: rest.reduce((n, s) => n + fileBytes(s), 0) }, pending });
+  const waiting = (src: string) => !!src && compressible(src) && !ready(src)?.variants?.length;
+  const pending = [heroSrc, ...imgs.filter((t) => t !== heroTag).map(srcOf)].filter(waiting).length;
+  const hero = heroSrc ? mainBytes(heroSrc) : 0;
+  const rest = imgs.filter((t) => t !== heroTag).map(srcOf).filter(Boolean);
+  const parts = { html: gzipSync(html).length, js: islandGz, hero };
+  return c.json({
+    total: parts.html + parts.js + parts.hero, budget: WEIGHT_BUDGET, parts,
+    fonts: { files: fonts.length, bytes: fontBytes },
+    later: { count: rest.length, bytes: rest.reduce((n, src) => n + mainBytes(src), 0) }, pending,
+  });
+});
+
+/**
+ * «صورة المشاركة»: does the picture a chat or a feed shows for this page belong to ANOTHER product than the page's own?
+ * `?image=` is the picture in the editor now (else the draft's, else the product's first, as the page itself picks).
+ * A picture is another product's when the media library ties it to that product, or it is one of that product's own
+ * pictures in the OMS and not this one's. A picture of unknown origin is not called wrong.
+ */
+adminApp.get('/pages/:id/og-check', async (c) => {
+  const p = pageOf(c);
+  if (!p) return c.json({ error: 'الصفحة غير موجودة' }, 404);
+  if (!p.product_id) return c.json({ warning: null });
+  const oms = omsFor(storeOfPage(p));
+  const own = await oms.product(p.product_id).catch(() => null);
+  const asked = (c.req.query('image') ?? '').trim();
+  const image = asked || (parseStored(p.draft).seo?.image ?? '') || own?.images?.[0] || '';
+  if (!image || own?.images?.includes(image)) return c.json({ warning: null });
+  const tagged = get('SELECT product_id FROM media WHERE workspace_id=? AND url=? AND product_id IS NOT NULL', p.workspace_id, image)?.product_id as string | undefined;
+  let other: { id: string; name: string } | null = null;
+  if (tagged && tagged !== p.product_id) {
+    other = { id: tagged, name: (await oms.product(tagged).catch(() => null))?.name ?? '' };
+  } else if (!tagged) {
+    const list = await oms.listProducts().catch(() => []);
+    const hit = list.find((x) => x.id !== p.product_id && (x.images ?? []).includes(image));
+    if (hit) other = { id: hit.id, name: hit.name };
+  }
+  if (!other) return c.json({ warning: null });
+  return c.json({ warning: `صورة المشاركة لمنتج تاني${other.name ? ` («${other.name}»)` : ''}، مش لـ«${own?.name ?? 'منتج الصفحة'}». اللي بيشوف الرابط بواتساب أو فيسبوك رح يشوف المنتج الغلط.`, otherProductId: other.id });
 });
 
 adminApp.post('/pages/:id/schedule', need('publisher'), async (c) => {
@@ -929,8 +976,41 @@ adminApp.post('/media', need('editor'), async (c) => {
   let out: Awaited<ReturnType<typeof toWebp>>;
   try { out = await toWebp(buf); } catch { return c.json({ error: 'تعذر قراءة الصورة، جرّب ملفًا آخر' }, 400); }
   const u = c.get('user'), url = storeMedia(out.data);
+  // The upload itself is kept as the original: every width a page serves is made from it, never from the light copy.
+  keepOriginal(url, buf, kind[0]);
   run('INSERT INTO media(id,workspace_id,url,name,width,height,bytes,original_bytes,by_email,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)', uid(), u.workspace_id, url, f.name.slice(0, 120), out.width, out.height, out.data.length, buf.length, u.email, Date.now());
   return c.json({ url, bytes: out.data.length, originalBytes: buf.length, width: out.width, height: out.height });
+});
+/**
+ * «صور بحاجة لأصل»: pictures uploaded before originals were kept — their widths are made from the light copy, so they
+ * cannot be sharper than it. Each with the pages that show it; the owner uploads the original and it is made again.
+ */
+adminApp.get('/media/needs-original', need('editor'), (c) => {
+  const ws = c.get('user').workspace_id;
+  const pages = all('SELECT id, name, slug, draft, live FROM pages WHERE workspace_id=?', ws);
+  const rows = all(`SELECT src, width FROM image_cache WHERE no_original=1 AND status='done' AND src LIKE '/m/%'`)
+    .map((r) => ({ src: String(r.src), width: Number(r.width ?? 0), pages: pages.filter((p) => String(p.draft).includes(r.src) || String(p.live ?? '').includes(r.src)).map((p) => ({ id: p.id, name: p.name, slug: p.slug })) }))
+    .filter((r) => r.pages.length > 0);
+  const named = new Map(all('SELECT url, name FROM media WHERE workspace_id=?', ws).map((m) => [String(m.url), String(m.name)]));
+  return c.json({ images: rows.map((r) => ({ ...r, name: named.get(r.src) ?? '' })) });
+});
+/** The original of a picture «بحاجة لأصل»: kept, and every width made again from it (the page keeps the same address). */
+adminApp.post('/media/original', need('editor'), async (c) => {
+  const body = await c.req.parseBody();
+  const f = body.file, src = String(body.src ?? '');
+  if (!(f instanceof File)) return c.json({ error: 'اختر ملفًا' }, 400);
+  if (!/^\/m\/[\w-]+\.(?:png|jpe?g|gif|webp)$/.test(src) || !get('SELECT 1 x FROM image_cache WHERE src=?', src)) return c.json({ error: 'الصورة غير موجودة' }, 404);
+  if (f.size > 12 * 1024 * 1024) return c.json({ error: 'حجم الصورة أكبر من 12 ميغابايت' }, 413);
+  const buf = Buffer.from(await f.arrayBuffer());
+  const kind = MAGIC.find(([, sig]) => sig.every((b, i) => buf[i] === b));
+  if (!kind || (kind[0] === 'webp' && buf.subarray(8, 12).toString() !== 'WEBP')) return c.json({ error: 'الصيغ المقبولة: JPG, PNG, WebP, GIF' }, 400);
+  try { await toWebp(buf, 64, 1e9); } catch { return c.json({ error: 'تعذر قراءة الصورة، جرّب ملفًا آخر' }, 400); }
+  keepOriginal(src, buf, kind[0], true);
+  run(`UPDATE image_cache SET status='pending', attempts=0, next_at=0, no_original=0 WHERE src=?`, src);
+  await compressNow(`<img src="${src}">`).catch(() => {}); // this picture, now, from its original
+  purgePage();
+  audit(c.get('user').workspace_id, c.get('user').email, 'media.original', src);
+  return c.json({ ok: true });
 });
 // ?product=<id> and ?kind=product|review|none narrow the list («مكتبة الصور» filters); without them, every image as before.
 adminApp.get('/media', (c) => {
