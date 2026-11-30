@@ -173,11 +173,20 @@ const sectionVariants = [
     eyebrow: text(60, 'تشكيلة جديدة · ستريت وير'), title: rich(120),
     caption: text(140, 'اضغط على القطعة لتلفّها، واضغط مرة ثانية لتشوفها عن قرب'),
     kind: z.enum(['hoodie', 'tee']).default('hoodie'),
-    hanger: z.enum(['wood', 'matte', 'none']).default('wood'),
+    // آ«photoآ»: the pictures already show their own hanger and price tag, so the rail draws neither.
+    hanger: z.enum(['wood', 'matte', 'none', 'photo']).default('wood'),
     autoplay: z.boolean().default(false),
     showPrice: z.boolean().default(true),
     ctaText: text(40, 'تسوّق التشكيلة'),
     orderText: text(40, 'اطلب هذا اللون'),
+    // «studio»: the cream studio look (a thin rope, paper tags, the piece's name under the rail, a full-screen close-up
+    // with colour dots and sizes). A rail saved before it keeps «pastel».
+    style: z.enum(['pastel', 'studio']).default('pastel'),
+    // The studio's line beside the link under the rail: what the pieces are made of, in the seller's words.
+    blurb: text(140),
+    // The sizes the close-up offers, each with its own measurements line. A product with a size option in the OMS
+    // shows the OMS's sizes instead; a line here still shows under the one with the same label.
+    sizes: z.array(z.object({ label: text(8), note: text(48) })).max(8).default([]),
     items: z.array(z.object({
       name: text(40), color: z.string().regex(/^#[0-9a-fA-F]{6}$/, 'لون غير صالح').default('#8e9196'),
       image: imageUrl, backImage: imageUrl, tag: text(24), description: text(240), details: text(160),
@@ -240,7 +249,7 @@ const FIELD_AR: Record<string, string> = {
   ask: 'السؤال', options: 'الخيارات', doubt: 'الاعتراض', answer: 'الجواب', when: 'الموعد', what: 'الوصف',
   aspect: 'وجه المقارنة', ours: 'منتجنا', theirs: 'البدائل', url: 'الرابط',
   eyebrow: 'السطر الصغير', caption: 'سطر الإرشاد', name: 'الاسم', color: 'اللون', backImage: 'صورة الخلف', tag: 'بطاقة السعر',
-  description: 'الوصف', details: 'التفاصيل', pieces: 'القطع',
+  description: 'الوصف', details: 'التفاصيل', pieces: 'القطع', sizes: 'المقاسات',
 };
 
 export const SECTION_LABEL: Record<SectionType, string> = {
@@ -299,11 +308,13 @@ const SEEDS: Partial<Record<SectionType, Record<string, unknown>>> = {
   trust: { items: [] },
   marquee: { items: ['توصيل مجاني لكل المحافظات', 'الدفع عند الاستلام', 'عرض لفترة محدودة'] },
   // Colours only, so the rail shows at once; names say what they are, prices come from the OMS.
-  rail: { items: [
+  // A new rail is the studio one (the owner, 29/11); sizes are labels only — the seller writes the measurements.
+  rail: { style: 'studio', eyebrow: 'تشكيلة جديدة · هوديز', orderText: 'اطلب هذا',
+    caption: 'اضغط على قطعة لتلفّها وتفتحها عن قرب', items: [
     { name: 'هودي رمادي', color: '#8e9196' },
     { name: 'هودي كحلي', color: '#1f2a44' },
     { name: 'هودي أخضر', color: '#4f6b52' },
-  ] },
+  ], sizes: ['S', 'M', 'L', 'XL'].map((label) => ({ label, note: '' })) },
 };
 
 export function newSection<T extends SectionType>(type: T, over: Record<string, unknown> = {}): SectionOf<T> {

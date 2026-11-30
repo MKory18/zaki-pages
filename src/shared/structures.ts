@@ -43,7 +43,7 @@ export const STRUCTURES: Structure[] = [
     sequence: ['hero', 'timeline', 'mechanism', 'benefits', 'reviews', 'offers', 'faq', ...tail] },
   { id: 'objections', name: 'جواب الشكوك', forWhom: 'زبون متردد وسعر يحتاج تبرير', temperature: 'hesitant',
     sequence: ['hero', 'objections', 'comparison', 'reviews', 'offers', 'faq', ...tail] },
-  { id: 'fashion', name: 'ملابس — رف وأزياء', forWhom: 'ملابس بألوان: هودي، تيشيرت، جاكيت', temperature: 'warm', design: 'street-pastel',
+  { id: 'fashion', name: 'ملابس — رف وأزياء', forWhom: 'ملابس بألوان: هودي، تيشيرت، جاكيت', temperature: 'warm', design: 'studio-cream',
     sequence: ['rail', 'looks', 'offers', 'benefits', 'faq', ...tail], titles: { benefits: 'ليش رح تحبّها' } },
 ];
 

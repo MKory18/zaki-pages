@@ -423,33 +423,80 @@ function garmentSvg(kind: 'hoodie' | 'tee', face: 'front' | 'back'): string {
 const HANGER = '<svg class="rl-hg" viewBox="0 0 200 44" aria-hidden="true" focusable="false"><path d="M100 32V15C100 7 107 3 112 8" fill="none" stroke="#8d939c" stroke-width="3" stroke-linecap="round"/><path class="hb" d="M34 40Q100 16 166 40" fill="none" stroke-width="6" stroke-linecap="round"/></svg>';
 const ARROW = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>';
 const chips = (v: string) => v.split(/[،,\n]/).map((x) => x.trim()).filter(Boolean).slice(0, 6);
+const CHEVRON = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+const BAG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8h12l-1 12H7L6 8Z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg>';
+const SIZE_OPTION = /مقاس|قياس|size/i;
+/** The sizes the studio close-up offers: the OMS's own when the product has a size option, else the seller's. */
+export function railSizes(s: SectionOf<'rail'>, product: OmsProduct | null): { label: string; note: string }[] {
+  const notes = new Map(s.sizes.map((x) => [x.label.trim().toLowerCase(), x.note]));
+  const opt = variantsOf(product)?.options.find((o) => SIZE_OPTION.test(o.name));
+  if (opt) return opt.values.map((x) => ({ label: x.label, note: notes.get(x.label.trim().toLowerCase()) ?? '' }));
+  return s.sizes.filter((x) => x.label.trim());
+}
+const count = (n: number) => (n === 1 ? 'قطعة وحدة' : n === 2 ? 'قطعتين' : `${n} قطع`);
+const two = (n: number) => String(n).padStart(2, '0');
 
 const rail: R<'rail'> = (s, c) => {
   const items = s.items.filter((it) => it.name || it.image);
   if (!items.length) return isPreview(c) ? wrap(s, 'rail', ph(c, 'رف الملابس — أضف قطعة بلونها أو صورتها')) : '';
+  const studio = s.style === 'studio';
+  // The rail draws its own hanger unless there is none, or the pictures bring theirs.
+  const drawn = s.hanger !== 'none' && s.hanger !== 'photo';
   const sel = defaultOffer(c);
   const price = s.showPrice ? (sel?.price ?? c.product?.basePrice ?? 0) : 0;
   const capId = `rl-cap-${e(s.id)}`;
+  const tagOf = (it: (typeof items)[number]) => it.tag || (price > 0 ? money(c, price) : '');
   const pieces = items.map((it, i) => {
-    const tag = it.tag || (price > 0 ? money(c, price) : '');
+    const tag = tagOf(it);
     const front = it.image ? img(it.image, '', i === 0, it.name) : garmentSvg(s.kind, 'front');
     // The back waits inside a hidden box: a lazy picture there is not fetched until the close-up asks for it.
     const back = it.image ? (it.backImage ? img(it.backImage, '', false, it.name) : '') : garmentSvg(s.kind, 'back');
     const ch = chips(it.details);
-    return `<li class="rl-i" style="--c:${it.color};--i:${i}"><button type="button" class="rl-p" aria-pressed="false" aria-describedby="${capId}" aria-label="${e(it.name || `القطعة ${i + 1}`)}"><span class="rl-sw"><span class="rl-g">${s.hanger === 'none' ? '' : HANGER}<span class="rl-f">${front}</span></span></span>${tag ? `<span class="rl-tag">${e(tag)}</span>` : ''}</button>
+    return `<li class="rl-i" style="--c:${it.color};--i:${i}"${studio && tag ? ` data-pr="${e(tag)}"` : ''}><button type="button" class="rl-p" aria-pressed="false" aria-describedby="${capId}" aria-label="${e(it.name || `القطعة ${i + 1}`)}"><span class="rl-sw"><span class="rl-g">${drawn ? HANGER : ''}<span class="rl-f">${front}</span></span></span>${tag && s.hanger !== 'photo' ? `<span class="rl-tag">${e(tag)}</span>` : ''}</button>
 <div class="rl-x" hidden><h3>${e(it.name)}</h3>${it.description ? `<p>${e(it.description)}</p>` : ''}${ch.length ? `<ul class="rl-ch">${ch.map((x) => `<li>${e(x)}</li>`).join('')}</ul>` : ''}${back ? `<div class="rl-bk">${back}</div>` : ''}</div></li>`;
   }).join('');
-  const dots = items.length > 1 ? `<div class="rl-dots">${items.map((it, i) => `<button type="button" aria-label="${e(it.name || `القطعة ${i + 1}`)}"></button>`).join('')}</div>` : '';
+  const dots = !studio && items.length > 1 ? `<div class="rl-dots">${items.map((it, i) => `<button type="button" aria-label="${e(it.name || `القطعة ${i + 1}`)}"></button>`).join('')}</div>` : '';
   const tag = c.hasHero ? 'h2' : 'h1';
   const title = s.title ? `<${tag} class="rl-h"${ed(c, 'title')}>${rich(s.title)}</${tag}>` : '';
-  const dialog = isPreview(c) ? '' : `<div class="rl-dlg" role="dialog" aria-modal="true" aria-labelledby="rl-dn-${e(s.id)}" hidden><div class="rl-dc">
+  const cap = s.caption ? `<p class="rl-cap" id="${capId}"${ed(c, 'caption')}>${e(s.caption)}</p>` : '';
+  const cta = s.ctaText ? `<a class="rl-cta" href="#lp-form" data-go>${e(s.ctaText)}${ARROW}</a>` : '';
+  const sid = e(s.id);
+  let dialog = '';
+  if (!isPreview(c) && !studio) {
+    dialog = `<div class="rl-dlg" role="dialog" aria-modal="true" aria-labelledby="rl-dn-${sid}" hidden><div class="rl-dc">
 <button type="button" class="rl-close" aria-label="إغلاق">×</button><div class="rl-st"><div class="rl-spin"><div class="rl-sf"></div><div class="rl-sb"></div></div></div>
 <div class="rl-seg" role="group" aria-label="وجه القطعة"><button type="button" aria-pressed="true" data-face="f">أمام</button><button type="button" aria-pressed="false" data-face="b">خلف</button></div>
-<h3 id="rl-dn-${e(s.id)}" class="rl-dn"></h3><div class="rl-dd"></div><button type="button" class="btn wide" data-rl-order>${e(s.orderText)}</button></div></div>`;
-  return `<section class="s rail" data-sid="${e(s.id)}"${lookStyle(s.look)}><div class="w">
-${s.eyebrow ? `<p class="rl-eb"${ed(c, 'eyebrow')}>${e(s.eyebrow)}</p>` : ''}${title}
+<h3 id="rl-dn-${sid}" class="rl-dn"></h3><div class="rl-dd"></div><button type="button" class="btn wide" data-rl-order>${e(s.orderText)}</button></div></div>`;
+  } else if (!isPreview(c)) {
+    // The studio close-up: the whole screen, the piece on the rope, its colours down the side, «02 / 08», sizes with
+    // their measurements, one dark press. Everything per piece is filled in by the script from the piece's own row.
+    const sizes = railSizes(s, c.product);
+    const colours = items.length > 1
+      ? `<div class="rl-cl" role="radiogroup" aria-label="اللون">${items.map((it, i) => `<button type="button" role="radio" aria-checked="false" data-ci="${i}" style="--c:${it.color};--n:${i}" aria-label="${e(it.name || `القطعة ${i + 1}`)}"></button>`).join('')}<small class="rl-cn" aria-hidden="true"></small></div>`
+      : '';
+    const sizeBox = sizes.length
+      ? `<div class="rl-sz"><div class="rl-szh"><span id="rl-szl-${sid}">المقاس</span><small class="rl-szn"></small></div><div class="rl-szp" role="radiogroup" aria-labelledby="rl-szl-${sid}">${sizes.map((x) => `<button type="button" role="radio" aria-checked="false" data-size="${e(x.label)}" data-note="${e(x.note)}">${e(x.label)}</button>`).join('')}</div><small class="rl-sze" role="alert"></small></div>`
+      : '';
+    dialog = `<div class="rl-dlg rl-full" data-h="${s.hanger}" role="dialog" aria-modal="true" aria-labelledby="rl-dn-${sid}" hidden><div class="rl-dc">
+<button type="button" class="rl-close" aria-label="رجوع">${CHEVRON}</button><span class="rl-dbag" aria-hidden="true">${BAG}<b class="rl-cnt"></b></span><div class="rl-st"><span class="rl-rope" aria-hidden="true"></span>${drawn ? `<span class="rl-sh">${HANGER}</span>` : ''}<div class="rl-sway"><div class="rl-spin"><div class="rl-core" aria-hidden="true"></div><div class="rl-sf"></div><div class="rl-sb"></div></div></div>${colours}</div>
+<p class="rl-no"><b class="rl-ix"></b> / ${two(items.length)}</p><h3 id="rl-dn-${sid}" class="rl-dn"></h3><p class="rl-dp"></p>
+<div class="rl-seg" role="group" aria-label="وجه القطعة"><button type="button" aria-pressed="true" data-face="f" aria-label="أمام"></button><button type="button" aria-pressed="false" data-face="b" aria-label="خلف"></button><small class="rl-fl" aria-hidden="true"></small></div>
+${sizeBox}<button type="button" class="rl-add" data-rl-order>${BAG}<span class="rl-al">${e(s.orderText)}</span></button><div class="rl-dd"></div></div></div>`;
+  }
+  // Under the studio rail: how to use it until a piece is chosen, then that piece's name and price; how far along the
+  // rail; and on the other side the seller's line with the link to the order.
+  const mid = Math.floor((items.length - 1) / 2), first = items[mid];
+  const foot = studio
+    ? `<div class="rl-ft"><div class="rl-l">${cap}<div class="rl-now"><b class="rl-nm">${e(first.name)}</b><span class="rl-pr">${e(tagOf(first))}</span></div><span class="rl-pg"><i style="--p:${(mid + 1) / items.length}"></i><small>${count(items.length)}</small></span></div><div class="rl-sd">${s.blurb ? `<p class="rl-bl"${ed(c, 'blurb')}>${e(s.blurb)}</p>` : ''}${cta}</div></div>`
+    : `${cap}${cta}`;
+  // The studio's top line: the page's name at the start, the bag (to the order) at the end, the small line under them.
+  const head = studio
+    ? `<div class="rl-hd">${title || '<span></span>'}<a class="rl-bag" href="#lp-form" data-go aria-label="${e(s.ctaText || 'اطلب')}">${BAG}</a></div>`
+    : '';
+  return `<section class="s rail" data-sid="${sid}"${studio ? ' data-style="studio"' : ''}${lookStyle(s.look)}><div class="w">
+${head}${s.eyebrow ? `<p class="rl-eb"${ed(c, 'eyebrow')}>${e(s.eyebrow)}</p>` : ''}${studio ? '' : title}
 <div class="rl" data-rail data-h="${s.hanger}"${s.autoplay ? ' data-auto' : ''} role="group" aria-roledescription="رف ملابس" aria-label="${e(stripTags(s.title) || 'التشكيلة')}"><div class="rl-bar" aria-hidden="true"></div><ul class="rl-t">${pieces}</ul></div>${dots}
-${s.caption ? `<p class="rl-cap" id="${capId}"${ed(c, 'caption')}>${e(s.caption)}</p>` : ''}${s.ctaText ? `<a class="rl-cta" href="#lp-form" data-go>${e(s.ctaText)}${ARROW}</a>` : ''}</div>${dialog}</section>`;
+${foot}</div>${dialog}</section>`;
 };
 
 const looks: R<'looks'> = (s, c) => {

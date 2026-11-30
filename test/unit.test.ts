@@ -13,7 +13,8 @@ import { canPick, chooseMessage, piecesHtml, piecesOf, resizePieces, settle, uni
 import { stripEmoji } from '../src/shared/pixel-events.ts';
 import { FONTS, FONT_BUDGET_KB, fontPairKb } from '../src/shared/fonts.ts';
 import { fontFaces, themeVars as vars } from '../src/server/render/theme.ts';
-import { themeSchema } from '../src/shared/sections.ts';
+import { themeSchema, type PageContent, type SectionOf } from '../src/shared/sections.ts';
+import { railSizes } from '../src/server/render/blocks.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { attrCookie, captureAttribution, cleanAttr, contractView, LEGACY_KEYS, omsAttribution, readAttrCookie } from '../src/shared/attribution.ts';
 import { isPrivateAddress } from '../src/server/net-guard.ts';
@@ -356,8 +357,13 @@ test('the chat window styles travel with the script, not in every page', async (
 test('clothes rail: three hoodies by colour, hanger and copy by default, a colour must be a colour', () => {
   const r = newSection('rail');
   assert.equal(r.kind, 'hoodie'); assert.equal(r.hanger, 'wood'); assert.equal(r.autoplay, false); assert.equal(r.showPrice, true);
-  assert.equal(r.eyebrow, 'تشكيلة جديدة · ستريت وير');
-  assert.equal(r.caption, 'اضغط على القطعة لتلفّها، واضغط مرة ثانية لتشوفها عن قرب');
+  assert.equal(r.style, 'studio', 'a new rail is the studio one');
+  assert.equal(r.eyebrow, 'تشكيلة جديدة · هوديز');
+  assert.equal(r.blurb, '', 'what the cloth is, the seller writes');
+  assert.equal(r.orderText, 'اطلب هذا');
+  assert.deepEqual(r.sizes, ['S', 'M', 'L', 'XL'].map((label) => ({ label, note: '' })), 'sizes by label; the seller writes the measurements');
+  assert.equal(r.caption, 'اضغط على قطعة لتلفّها وتفتحها عن قرب');
+  assert.equal((landingSectionSchema.parse({ id: 'r', type: 'rail' }) as SectionOf<'rail'>).caption, 'اضغط على القطعة لتلفّها، واضغط مرة ثانية لتشوفها عن قرب', 'a rail saved before keeps its words');
   assert.deepEqual(r.items.map((x) => x.name), ['هودي رمادي', 'هودي كحلي', 'هودي أخضر']);
   assert.ok(r.items.every((x) => /^#[0-9a-f]{6}$/i.test(x.color) && !x.image && !x.tag), 'colours only: no photo, no typed price');
   assert.equal(landingSectionSchema.safeParse({ id: 'r', type: 'rail', items: [{ name: 'x', color: 'red;background:url(x)' }] }).success, false);
@@ -368,6 +374,8 @@ test('clothes rail: three hoodies by colour, hanger and copy by default, a colou
 
 test('clothes rail: one piece per item, drawn when there is no photo, tagged with the OMS price, with a close-up to order from', () => {
   const c = buildContent('fashion', 'street-pastel', product);
+  // The pastel look, as a rail saved before the studio has it.
+  c.sections = c.sections.map((s) => (s.type === 'rail' ? { ...s, style: 'pastel' as const, orderText: 'اطلب هذا اللون', sizes: [] } : s));
   const html = renderPage(input(c));
   assert.equal((html.match(/<li class="rl-i"/g) ?? []).length, 3);
   assert.equal((html.match(/<button type="button" class="rl-p" aria-pressed="false"/g) ?? []).length, 3);
@@ -415,24 +423,76 @@ test('looks: a snap carousel of the product photos, the first one in focus', () 
   assert.ok(!renderPage(input(none)).includes('class="s looks"'), 'no photos, no empty carousel for the visitor');
 });
 
-test('the clothes structure: rail first, then looks, offers and the order form, in its own pastel design', () => {
+test('the clothes structure: rail first, then looks, offers and the order form, in its own studio design', () => {
   const st = STRUCTURES.find((s) => s.id === 'fashion')!;
   assert.equal(st.name, 'ملابس — رف وأزياء');
   assert.deepEqual(st.sequence.slice(0, 3), ['rail', 'looks', 'offers']);
   const c = buildContent('fashion', st.design!, product);
   assert.ok(contentSchema.safeParse(c).success);
-  assert.equal(c.theme.design, 'street-pastel');
-  assert.equal(c.theme.mood, 'pastel');
+  assert.equal(c.theme.design, 'studio-cream');
+  assert.equal(c.theme.mood, 'warm');
+  assert.equal(c.theme.headingFont, 'markazi', 'a serif for the names, as in the studio');
   const rail = c.sections.find((s) => s.type === 'rail')!;
   assert.equal(rail.type === 'rail' && rail.title, 'منتج');
+  assert.equal(rail.type === 'rail' && rail.style, 'studio');
   const ben = c.sections.find((s) => s.type === 'benefits')!;
   assert.deepEqual(ben.type === 'benefits' && ben.items.map((x) => x.title), ['القماش', 'القصّة والمقاس', 'الدفع عند الاستلام']);
   assert.ok(ben.type === 'benefits' && ben.items.every((x) => !x.text), 'headings only: the seller writes the claims');
   const d = DESIGNS.find((x) => x.id === 'street-pastel')!;
   assert.equal(d.name, 'نسيم'); assert.equal(d.category, 'أزياء'); assert.equal(d.theme.font, 'readex'); assert.equal(d.theme.corners, 'round');
   const vars = renderFragment(input(c)).vars;
-  assert.match(vars, /--bg:#f5f3fb/);
+  assert.match(vars, /--bg:#fbf6ee/);
   assert.match(vars, /--rb:999px/);
+  // The pastel design stays for whoever picks it.
+  assert.equal(renderFragment(input(buildContent('fashion', 'street-pastel', product))).vars.match(/--bg:#f5f3fb/)?.length, 1);
+});
+
+test('studio rail: a rope, the piece in front named under it, and a full-screen close-up with colours, sizes and one dark press', () => {
+  const c = buildContent('fashion', 'studio-cream', product);
+  const html = renderPage(input(c));
+  assert.match(html, /<section class="s rail" data-sid="[^"]+" data-style="studio"/);
+  assert.equal((html.match(/<li class="rl-i" style="--c:#[0-9a-f]{6};--i:\d" data-pr="22 د\.أ">/g) ?? []).length, 3, 'each piece carries its price for the caption');
+  assert.ok(!html.includes('class="rl-dots"'), 'the studio shows how far along the rail it is instead of dots');
+  // The top line: the page's name (the h1) and the bag that goes to the order; no big title over the rack.
+  assert.match(html, /<div class="rl-hd"><h1 class="rl-h">منتج<\/h1><a class="rl-bag" href="#lp-form" data-go aria-label="تسوّق التشكيلة"><svg/);
+  assert.equal((html.match(/class="rl-h"/g) ?? []).length, 1);
+  // Under the rack: how to use it, the piece's name and price (shown once one is chosen), how far along, and the link.
+  assert.match(html, /<div class="rl-ft"><div class="rl-l"><p class="rl-cap" id="rl-cap-[^"]+">اضغط على قطعة لتلفّها وتفتحها عن قرب<\/p><div class="rl-now"><b class="rl-nm">هودي كحلي<\/b><span class="rl-pr">22 د\.أ<\/span><\/div><span class="rl-pg"><i style="--p:0\.6+\d*"><\/i><small>3 قطع<\/small><\/span><\/div><div class="rl-sd"><a class="rl-cta" href="#lp-form" data-go>/);
+  assert.ok(html.includes('.rl-ft .rl-now{display:none}.rl-ft[data-on] .rl-now{display:grid'), 'the name waits until a piece is chosen');
+  const withBlurb = renderPage(input({ ...c, sections: c.sections.map((s) => (s.type === 'rail' ? { ...s, blurb: 'فليس ثقيل' } : s)) }));
+  assert.match(withBlurb, /<div class="rl-sd"><p class="rl-bl">فليس ثقيل<\/p><a class="rl-cta"/);
+  assert.match(html, /class="rl-dlg rl-full" data-h="wood" role="dialog" aria-modal="true"[^>]*hidden/);
+  assert.match(html, /<p class="rl-no"><b class="rl-ix"><\/b> \/ 03<\/p>/);
+  assert.equal((html.match(/<button type="button" role="radio" aria-checked="false" data-ci="\d" style="--c:#/g) ?? []).length, 3, 'one colour dot per piece');
+  assert.deepEqual([...html.matchAll(/data-size="([^"]*)" data-note=""/g)].map((m) => m[1]), ['S', 'M', 'L', 'XL']);
+  assert.match(html, /<button type="button" class="rl-add" data-rl-order><svg[^>]*>.*?<\/svg><span class="rl-al">اطلب هذا<\/span><\/button>/);
+  assert.ok(html.includes('.rail[data-style=studio]{background:linear-gradient(180deg,#f7f4ef,#eee8df)'));
+  assert.ok(!renderPage(input(c, 'preview')).includes('class="rl-dlg rl-full"'), 'no close-up in the editor');
+
+  // The seller's measurements show under their size; a product with a size option in the OMS gives the sizes.
+  const railOf = (x: PageContent) => x.sections.find((s) => s.type === 'rail') as SectionOf<'rail'>;
+  const mine = { ...railOf(c), sizes: [{ label: 'M', note: 'الصدر 57 سم · الطول 70 سم' }, { label: '', note: 'x' }] };
+  assert.deepEqual(railSizes(mine, product as never), [{ label: 'M', note: 'الصدر 57 سم · الطول 70 سم' }], 'an empty size is dropped');
+  const withSizes = { ...product, variants: { options: [
+    { id: 'o1', name: 'اللون', values: [{ id: 'v1', label: 'أسود', swatch: '#000000' }] },
+    { id: 'o2', name: 'المقاس', values: [{ id: 's1', label: 'M', swatch: null }, { id: 's2', label: 'L', swatch: null }] },
+  ], combinations: [] } };
+  assert.deepEqual(railSizes(mine, withSizes as never), [{ label: 'M', note: 'الصدر 57 سم · الطول 70 سم' }, { label: 'L', note: '' }]);
+
+  // The close-up's 3D parts: the depth layers, the turning piece in its sway, and the bag it drops into.
+  assert.match(html, /<span class="rl-dbag" aria-hidden="true"><svg[^>]*>.*?<\/svg><b class="rl-cnt"><\/b><\/span>/);
+  assert.ok(html.includes('<div class="rl-sway"><div class="rl-spin"><div class="rl-core" aria-hidden="true"></div><div class="rl-sf"></div><div class="rl-sb"></div></div></div>'));
+  assert.ok(html.includes('rotateY(-62deg)'), 'at rest the pieces hang side-on');
+
+  // Photos that bring their own hanger and price tag: the rail draws neither, and the price still goes under the rack.
+  const photos = renderPage(input({ ...c, sections: c.sections.map((s) => (s.type === 'rail' ? { ...s, hanger: 'photo' as const, items: s.items.map((it) => ({ ...it, image: '/m/x.webp' })) } : s)) }));
+  assert.ok(!photos.includes('class="rl-tag"') && !photos.includes('class="rl-hg"') && !photos.includes('class="rl-sh"'));
+  assert.match(photos, /data-pr="22 د\.أ"/);
+  assert.match(photos, /<div class="rl" data-rail data-h="photo"/);
+
+  // A rail saved before the studio keeps its pastel look and its own close-up.
+  const old = landingSectionSchema.parse({ id: 'r', type: 'rail', items: [{ name: 'هودي', color: '#111111' }] }) as SectionOf<'rail'>;
+  assert.equal(old.style, 'pastel'); assert.deepEqual(old.sizes, []); assert.equal(old.orderText, 'اطلب هذا اللون');
 });
 
 test('the assistant says it is an automated assistant when asked, in the order chat and the store chat; and stays on topic', () => {

@@ -636,17 +636,19 @@ $$('[role=timer]').forEach((el) => {
 });
 
 // ── clothes rail and looks ──
-// «اطلب هذا اللون»: the colour rides in the order's notes, where the team and the confirming assistant both read it.
-// A product with colours in the OMS takes it on the pieces' own picker instead.
-mountRails((colour) => {
+// «اطلب هذا اللون»: the colour (and the studio close-up's size) ride in the order's notes, where the team and the
+// confirming assistant both read them. A product with that option in the OMS takes it on the pieces' own picker instead.
+const noteLine = (ta: HTMLTextAreaElement, key: string, value: string) => {
+  const box = ta.closest<HTMLElement>('[data-notes]');
+  if (box?.hidden) { box.hidden = false; $('[data-more]')?.remove(); }
+  const line = `${key}: ${value}`, re = new RegExp(`^${key}: .*$`, 'm');
+  ta.value = (re.test(ta.value) ? ta.value.replace(re, line) : ta.value ? `${line}\n${ta.value}` : line).slice(0, 500);
+};
+mountRails(({ colour, size }) => {
   const ta = $<HTMLTextAreaElement>('#f-notes');
-  if (colour && vr && unitsBox && pickColour(colour)) { /* chosen on the picker */ }
-  else if (ta && colour) {
-    const box = ta.closest<HTMLElement>('[data-notes]');
-    if (box?.hidden) { box.hidden = false; $('[data-more]')?.remove(); }
-    const line = `اللون: ${colour}`;
-    ta.value = (/^اللون: .*$/m.test(ta.value) ? ta.value.replace(/^اللون: .*$/m, line) : ta.value ? `${line}\n${ta.value}` : line).slice(0, 500);
-  }
+  // The size line goes first so the colour line ends up on top, as before.
+  if (size && !(vr && unitsBox && pickColour(size)) && ta) noteLine(ta, 'المقاس', size);
+  if (colour && !(vr && unitsBox && pickColour(colour)) && ta) noteLine(ta, 'اللون', colour);
   atc();
   if (c.st) void startIntake(''); else goForm();
 });

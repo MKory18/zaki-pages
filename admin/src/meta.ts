@@ -95,6 +95,7 @@ export const FIELDS: Record<SectionType, F[]> = {
   button: [{ k: 'text', l: 'نص الزر', t: 'text', max: 40 }, { k: 'target', l: 'لوين بيودّي', t: 'select', opts: [['form', 'لفورم الطلب'], ['url', 'لرابط']] }, { k: 'url', l: 'الرابط', t: 'text', max: 2048, hint: 'بس إذا اخترت رابط' }, { k: 'note', l: 'سطر تحت الزر', t: 'rich', max: 140 }],
   spacer: [{ k: 'size', l: 'المسافة', t: 'select', opts: [['s', 'صغيرة'], ['m', 'وسط'], ['l', 'كبيرة']] }, { k: 'line', l: 'خط بالنص', t: 'bool' }],
   rail: [
+    { k: 'style', l: 'شكل الرف', t: 'select', opts: [['studio', 'ستوديو كريمي (حبل وعرض قريب بالمقاسات)'], ['pastel', 'باستيل']] },
     { k: 'eyebrow', l: 'السطر الصغير فوق العنوان', t: 'text', max: 60 },
     title,
     { k: 'items', l: 'القطع', t: 'list', limit: 8, itemLabel: 'قطعة', empty: { name: '', color: '#8e9196', image: '', backImage: '', tag: '', description: '', details: '' }, fields: [
@@ -106,9 +107,14 @@ export const FIELDS: Record<SectionType, F[]> = {
       { k: 'description', l: 'وصف قصير', t: 'area', max: 240 },
       { k: 'details', l: 'تفاصيل', t: 'text', max: 160, hint: 'افصل بينها بفاصلة: قطن ثقيل، قبعة مبطّنة، جيب كنغر' },
     ] },
+    { k: 'sizes', l: 'المقاسات (شكل الستوديو)', t: 'list', limit: 8, itemLabel: 'مقاس', empty: { label: '', note: '' }, fields: [
+      { k: 'label', l: 'المقاس', t: 'text', max: 8, hint: 'مثلًا: M. إذا المنتج إله مقاسات بنظام الطلبات منستعمل تبعه' },
+      { k: 'note', l: 'القياسات', t: 'text', max: 48, hint: 'مثلًا: الصدر 57 سم · الطول 70 سم' },
+    ] },
     { k: 'caption', l: 'سطر الإرشاد تحت الرف', t: 'text', max: 140 },
+    { k: 'blurb', l: 'سطر جنب رابط الطلب (شكل الستوديو)', t: 'text', max: 140, hint: 'مثلًا: قماش فليس ثقيل، قصّة واسعة. اكتب شي صحيح عن قطعتك' },
     { k: 'kind', l: 'شكل الرسمة', t: 'select', opts: [['hoodie', 'هودي'], ['tee', 'تيشيرت']], hint: 'للقطع اللي ما إلها صورة' },
-    { k: 'hanger', l: 'العلّاقة', t: 'select', opts: [['wood', 'خشب'], ['matte', 'أسود مطفي'], ['none', 'بلا علّاقة']] },
+    { k: 'hanger', l: 'العلّاقة', t: 'select', opts: [['wood', 'خشب'], ['matte', 'أسود مطفي'], ['none', 'بلا علّاقة'], ['photo', 'العلّاقة والسعر بالصورة']] },
     { k: 'showPrice', l: 'سعر العرض على البطاقة', t: 'bool', hint: 'من نظام الطلبات، إذا ما كتبت بطاقة بنفسك' },
     { k: 'autoplay', l: 'القطع بتلف لحالها', t: 'bool', hint: 'كل كم ثانية قطعة، لحد ما الزبون يلمس الرف' },
     { k: 'ctaText', l: 'نص الرابط تحت الرف', t: 'text', max: 40, hint: 'بينزل لنموذج الطلب. فاضي: ما بيبين' },
