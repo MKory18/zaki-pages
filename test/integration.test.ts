@@ -661,13 +661,15 @@ test('a clothes page opens on its rail, keeps a strict script policy, and the ch
   const html = await page.text();
   assert.equal((html.match(/<li class="rl-i"/g) ?? []).length, 3);
   assert.match(html, /<span class="rl-tag">22 د\.أ<\/span>/);
-  assert.match(html, /class="rl-dlg" role="dialog"/);
+  // A new clothes page's rail is the studio one, whichever design dresses the rest of the page.
+  assert.match(html, /class="rl-dlg rl-full" data-h="wood" role="dialog"/);
+  assert.match(html, /data-size="M"/);
   assert.match(html, /id="f-notes"/);
   assert.ok(!/<script(?![^>]*(src=|type="application\/(ld\+)?json"))/.test(html), 'no inline script');
-  const r = await post('hoodie-rail', form({ notes: 'اللون: هودي كحلي' }));
+  const r = await post('hoodie-rail', form({ notes: 'اللون: هودي كحلي\nالمقاس: M' }));
   assert.equal(r.status, 200);
   const { orderNumber } = await j(r);
-  assert.equal((await mockOrders()).find((o) => o.orderNumber === orderNumber).payload.notes, 'اللون: هودي كحلي');
+  assert.equal((await mockOrders()).find((o) => o.orderNumber === orderNumber).payload.notes, 'اللون: هودي كحلي\nالمقاس: M');
   const prev = await admin('/design-preview/street-pastel?structure=fashion');
   assert.equal(prev.status, 200);
   assert.match(await prev.text(), /class="s rail"/);

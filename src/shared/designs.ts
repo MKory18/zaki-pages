@@ -41,6 +41,9 @@ export const DESIGNS: Design[] = [
   d('fashion-edit', 'موضة', 'أزياء', 'editorial', 'clean', '#18181b', 'mada', 'sharp', 'editorial', 'changa', { buttonStyle: 'outline', headingScale: 'xl', shadow: 'none' }),
   // Lavender into mint, one grotesk face, pill buttons and soft shadows: made for the clothes rail.
   d('street-pastel', 'نسيم', 'أزياء', 'clean', 'pastel', '#5b4bd6', 'readex', 'round', 'productFirst', '', { shadow: 'soft', headingScale: 'l' }),
+  // Cream studio, near-black ink and a serif for names: made for the studio clothes rail (the owner's video, 29/11).
+  // The device's own face for text and Markazi for names: the serif look in 17KB of font.
+  d('studio-cream', 'ستوديو', 'أزياء', 'clean', 'warm', '#1c1917', 'system', 'round', 'productFirst', 'markazi', { shadow: 'soft', headingScale: 'l' }),
   d('editorial-sage', 'مريمية', 'البيت والمطبخ', 'editorial', 'mint', '#3f6212', 'mada', 'sharp', 'splitProof', 'messiri'),
   d('kitchen-warm', 'مطبخ دافئ', 'البيت والمطبخ', 'organic', 'warm', '#c2410c', 'lemonada', 'round', 'productFirst', '', { pattern: 'waves', buttonStyle: 'raised' }),
   d('pop-candy', 'حلوى', 'أطفال', 'pop', 'blush', '#ec4899', 'lemonada', 'round', 'productFirst'),
