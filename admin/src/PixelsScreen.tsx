@@ -215,7 +215,7 @@ function PixelDetails({ p, health, send }: { p: PixelRow; health?: Health; send:
 
 // ── التحويلات المخصّصة ──
 interface Moment { value: 'submit' | 'confirmed' | 'delivered_paid'; label: string; hint: string; suggested: string }
-interface Conversion { id: string; name: string; eventName: string; moment: Moment['value']; enabled: boolean; pixel: { id: string; name: string; pixelId: string; connected: boolean }; stats: { sent: number; pending: number; failed: number; late: number } }
+interface Conversion { id: string; name: string; eventName: string; moment: Moment['value']; enabled: boolean; pixel: { id: string; name: string; pixelId: string; connected: boolean }; stats: { sent: number; pending: number; failed: number; late: number }; shared?: boolean }
 
 function CustomConversionsCard({ pixels, reload }: { pixels: PixelRow[] | null; reload: () => Promise<void> }) {
   const metaPixels = useMemo(() => (pixels ?? []).filter((p) => p.platform === 'META'), [pixels]);
@@ -297,7 +297,7 @@ function CustomConversionsCard({ pixels, reload }: { pixels: PixelRow[] | null; 
 
       {mine.length > 0 && <div className="px-convs">{mine.map((c) => <div key={c.id} className="px-conv">
         <div>
-          <p className="px-conv-h"><b>{c.name}</b> <span dir="ltr" className="pill mono">{c.eventName}</span>{!c.enabled && <span className="pill">موقوف</span>}</p>
+          <p className="px-conv-h"><b>{c.name}</b> <span dir="ltr" className="pill mono">{c.eventName}</span>{!c.enabled && <span className="pill">موقوف</span>}{c.shared && <span className="pill" title="البكسل من قبل المتاجر: بيشتغل على كل المتاجر لحتى تعطيه لمتجر واحد">على كل المتاجر</span>}</p>
           <p className="hint">عند: {labelOf(c.moment)}</p>
           <p className="px-status"><span>أُرسل <b className="px-good">{fmt(c.stats.sent)}</b></span>{c.stats.pending > 0 && <span>بالانتظار {fmt(c.stats.pending)}</span>}{c.stats.failed > 0 && <span className="px-bad">فشل {fmt(c.stats.failed)}</span>}{c.stats.late > 0 && <span className="px-warn">متأخّر {fmt(c.stats.late)}</span>}</p>
         </div>

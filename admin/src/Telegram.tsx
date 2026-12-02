@@ -6,6 +6,8 @@ import { Toggle } from './Fields.tsx';
 interface Tg {
   connected: boolean; bot: string; tokenHint: string; chatId: string; chatTitle: string; threadId: number | null; threadName: string;
   enabled: boolean; customer: boolean; week: { sent: number; pending: number; failed: number }; lastError: string;
+  /** The store this bot belongs to: each store has its own (the store picker at the top chooses which). */
+  storeName?: string;
 }
 interface Chat { chatId: string; title: string; type: string; forum: boolean; threads: { id: number; name: string }[] }
 
@@ -29,7 +31,7 @@ export function TelegramCard() {
   const chat = chats?.find((c) => c.chatId === form.chatId);
 
   return <section className="card tg-card">
-    <div className="card-h"><div><h3><Bot size={17} /> بوت تيليجرام للطلبات</h3><small>كل طلب جديد بيوصل لمجموعتك، وعلى توبك معيّن إذا المجموعة فيها توبكات.</small></div>
+    <div className="card-h"><div><h3><Bot size={17} /> بوت تيليجرام للطلبات</h3><small>كل طلب جديد بيوصل لمجموعتك، وعلى توبك معيّن إذا المجموعة فيها توبكات.{t.storeName ? <> لمتجر <b>«{t.storeName}»</b> بس: كل متجر إله بوته، بدّل المتجر من فوق.</> : null}</small></div>
       {t.connected && <Toggle on={t.enabled} label={t.enabled ? 'شغّال' : 'موقوف'} onChange={(v) => save({ enabled: v }, v ? 'تشغّل' : 'توقف')} />}</div>
 
     <ol className="tg-steps">

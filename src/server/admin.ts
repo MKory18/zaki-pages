@@ -9,7 +9,7 @@ import type { OmsStore } from '../shared/oms-types.ts';
 import { invalidate, omsFor, OmsDown, OmsRejected, pingOms, productBelongs, tokenCountries, tokenStores, type Oms } from './oms.ts';
 import { clearOmsToken, omsToken, omsTokenProblem, omsTokenView, saveOmsToken } from './oms-token.ts';
 import { activeCountry, addCountry, countries, countryName, isCountry, orDefault, removeCountry, removeCountryProblem } from './countries.ts';
-import { activeStore, addStore, allStores, isStore, removeStore, removeStoreProblem, renameStore, storeById, storeCountry, storeNameProblem, storeOfPage, storesOf } from './stores.ts';
+import { activeStore, addStore, allStores, isStore, linkOmsStore, removeStore, removeStoreProblem, renameStore, storeById, storeCountry, storeNameProblem, storeOfPage, storesOf } from './stores.ts';
 import { COUNTRIES, SCOPES, scopeOf } from '../shared/pixel-scope.ts';
 import { pixelStatus, verifyMetaToken } from './capi.ts';
 import { retryCartsNow } from './carts.ts';
@@ -704,8 +704,30 @@ adminApp.get('/settings/oms-token', need('owner'), (c) => {
   const cc = countryOf(c, c.req.query('store'), c.req.query('country'));
   return cc ? c.json(omsTokenView(cc)) : c.json({ error: 'المتجر غير موجود' }, 400);
 });
+/**
+ * A store carries the name of its store in the OMS (the owner, 02/12: «اسامي المتاجر نفس الاسامي اللي بالoms»): a store whose
+ * token is bound to ONE OMS store takes that store's name, and is tied to it. A token that sees several stores (a whole
+ * country's) names nothing; a name another store of the country already has is left alone. Never throws.
+ */
+export async function syncStoreNames(): Promise<void> {
+  for (const s of allStores()) {
+    try {
+      const token = omsToken(s.id).token;
+      const seen = token ? await tokenStores(token) : null;
+      if (!seen || seen.length !== 1 || seen[0].country !== s.country) continue;
+      const name = String(seen[0].name ?? '').trim().slice(0, 40);
+      if (!storeNameProblem(name) && name !== s.name && !storesOf(s.country).some((x) => x.id !== s.id && x.name === name)) renameStore(s.id, name);
+      if (!s.omsStoreId && !allStores().some((x) => x.omsStoreId === seen[0].id)) linkOmsStore(s.id, seen[0].id);
+    } catch { /* the next look tries again */ }
+  }
+}
+setTimeout(() => { void syncStoreNames(); }, 3000).unref?.();
+
 /** Every country with its stores and each store's token state: the card «الربط بنظام الطلبات». */
-adminApp.get('/settings/oms-tokens', need('owner'), (c) => c.json({ countries: countries().map(tokenView), choices: COUNTRIES.filter((x) => !countries().includes(x.code)) }));
+adminApp.get('/settings/oms-tokens', need('owner'), async (c) => {
+  await syncStoreNames();
+  return c.json({ countries: countries().map(tokenView), choices: COUNTRIES.filter((x) => !countries().includes(x.code)) });
+});
 
 /**
  * Before a token is kept for a country: it must open the OMS, and the products it lists must not all be another
@@ -741,6 +763,7 @@ adminApp.put('/settings/oms-token', need('owner'), async (c) => {
   if (allStores().length > 1) { const why = await tokenRefusal(cc, token); if (why) return c.json({ error: why }, 400); }
   saveOmsToken(cc, token);
   tokenChanged(cc);
+  await syncStoreNames();
   audit(u.workspace_id, u.email, 'settings.oms_token', cc, { saved: true });
   return c.json(omsTokenView(cc));
 });

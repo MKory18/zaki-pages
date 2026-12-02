@@ -9,16 +9,29 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { createServer } from 'node:http';
 
-const PORT = 4941, OMS = 4942;
+const PORT = 4941, OMS = 4942, TG = 4943;
 const BASE = `http://localhost:${PORT}`, MOCK = `http://localhost:${OMS}`;
 const dir = mkdtempSync(join(tmpdir(), 'zps-'));
 const env = {
   ...process.env, ZP_NO_DOTENV: '1', PORT: String(PORT), PUBLIC_BASE_URL: BASE, DATA_DIR: dir, APP_ENCRYPTION_KEY: randomBytes(32).toString('hex'),
   OMS_BASE_URL: MOCK, OMS_API_KEY: 'k'.repeat(32), OMS_WEBHOOK_SECRET: randomBytes(24).toString('hex'), MOCK_OMS_PORT: String(OMS),
   MOCK_WEBHOOK_URL: `${BASE}/webhooks/oms`, ADMIN_EMAIL: 'o@x.co', ADMIN_PASSWORD: 'password-1234', ZP_LEAD_QUIET_MS: '0', ZP_JOB_MS: '300', TRUST_PROXY: 'true',
-  ZP_CHAT_PULL_MS: '300', AI_API_KEY: 'zk-unused-model-key', AI_BASE_URL: 'http://127.0.0.1:9/v1',
+  ZP_CHAT_PULL_MS: '300', AI_API_KEY: 'zk-unused-model-key', AI_BASE_URL: 'http://127.0.0.1:9/v1', TELEGRAM_API_BASE: `http://localhost:${TG}`,
 };
+/** Telegram, as far as the bot card and the outbox use it: every call is kept for the tests. */
+const tgCalls: { method: string; body: any }[] = [];
+const tg = createServer((req, res) => {
+  let b = '';
+  req.on('data', (d) => (b += d));
+  req.on('end', () => {
+    const method = String(req.url).split('/').pop() ?? '';
+    tgCalls.push({ method, body: JSON.parse(b || '{}') });
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ ok: true, result: method === 'getMe' ? { username: 'store_bot' } : { message_id: 1 } }));
+  });
+});
 const procs: ChildProcess[] = [];
 let cookie = '';
 let ipN = 0;
@@ -43,11 +56,12 @@ const joForm = (offerId: string) => ({ phone: `079${String(Math.floor(1e6 + Math
 const db = () => { const d = new DatabaseSync(join(dir, 'zaki-pages.db')); d.exec('PRAGMA busy_timeout=5000'); return d; };
 
 before(async () => {
+  await new Promise<void>((r) => tg.listen(TG, r));
   for (const f of ['src/mock-oms/server.ts', 'src/server/index.ts']) procs.push(spawn(process.execPath, ['--disable-warning=ExperimentalWarning', f], { env, stdio: 'inherit' }));
   await waitFor(async () => (await fetch(`${BASE}/health`)).ok && (await fetch(`${MOCK}/__mock/orders`)).ok, 15000);
   cookie = await login();
 });
-after(() => { procs.forEach((p) => p.kill()); try { rmSync(dir, { recursive: true, force: true }); } catch { /* windows locks */ } });
+after(() => { tg.close(); procs.forEach((p) => p.kill()); try { rmSync(dir, { recursive: true, force: true }); } catch { /* windows locks */ } });
 
 const JO_TOKEN = sysToken(), FASHION_TOKEN = sysToken(), SY_BOUND = sysToken();
 let fashion = '';
@@ -203,7 +217,8 @@ test('removing a store: never one with pages, never a main store; an empty one g
 
 test('adding a store from the OMS list: the country\'s OMS stores with their currency, and only that store\'s own key links one', async () => {
   const list = await j(await admin('/oms-stores?country=JO'));
-  assert.deepEqual(list.stores.map((s: any) => [s.id, s.currency, s.linkedTo]), [['st-jo', 'JOD', null], ['st-jo-fashion', 'JOD', null]]);
+  // The fashion store, added by name with its own store's key, is tied to that OMS store and named as there.
+  assert.deepEqual(list.stores.map((s: any) => [s.id, s.currency, s.linkedTo]), [['st-jo', 'JOD', null], ['st-jo-fashion', 'JOD', { id: fashion, name: 'متجر الأزياء' }]]);
   assert.equal((await admin('/oms-stores?country=IQ')).status, 400);
   // A key that sees the whole country is not one store's own key.
   const wide = sysToken(); await mint(wide, 'JO');
@@ -220,4 +235,29 @@ test('adding a store from the OMS list: the country\'s OMS stores with their cur
   const after = await j(await admin('/oms-stores?country=JO'));
   assert.equal(after.stores.find((s: any) => s.id === 'st-jo').linkedTo.name, 'متجر الأردن');
   assert.equal((await post('/stores', { country: 'JO', omsStoreId: 'st-jo', token: sysToken() })).status, 409, 'already linked');
+});
+
+test('telegram: each store has its own bot and group; an order goes to its own store\'s group and no other', async () => {
+  const BOT = '123456789:AAHfakeTokenForTheStoreTestsOnly_01234567';
+  await put('/me/store', { store: 'JO' });
+  const jo = await j(await put('/telegram', { token: BOT, chatId: '-1001111111111', enabled: true }));
+  assert.equal(jo.connected, true);
+  assert.equal(jo.storeName, (await j(await admin('/me'))).stores.find((x: any) => x.id === 'JO').name, 'the card says whose bot it is');
+  await put('/me/store', { store: fashion });
+  assert.equal((await j(await admin('/telegram'))).connected, false, 'another store starts with no bot: it never borrows one');
+  await put('/telegram', { token: BOT, chatId: '-1002222222222', enabled: true });
+  await put('/me/store', { store: 'JO' });
+  assert.equal((await j(await admin('/telegram'))).chatId, '-1001111111111', 'each store keeps its own group');
+  const mark = tgCalls.length;
+  const honey = await order(honeyPage.slug, joForm('of-h2'));
+  assert.equal(honey.status, 200, await honey.clone().text());
+  await waitFor(async () => tgCalls.slice(mark).some((x) => x.method === 'sendMessage'));
+  await new Promise((r) => setTimeout(r, 700));
+  const sent = tgCalls.slice(mark).filter((x) => x.method === 'sendMessage');
+  assert.deepEqual(sent.map((x) => x.body.chat_id), ['-1001111111111'], 'the main store\'s order reached its own group only');
+  // Disconnecting one store leaves the other's bot as it was.
+  await put('/me/store', { store: fashion });
+  assert.equal((await admin('/telegram', { method: 'DELETE' })).status, 200);
+  await put('/me/store', { store: 'JO' });
+  assert.equal((await j(await admin('/telegram'))).connected, true);
 });

@@ -76,7 +76,7 @@ export async function placeChatOrder(s: Row, f: IntakeFields): Promise<PlaceResu
       const offer = product.offers.find((o) => o.id === f.offer_id);
       const total = result.kind === 'sent' ? Number(result.receipt.total) : offer?.price;
       bumpDims(page.id, dims, 'orders', result.kind === 'sent' ? Number(result.receipt.total) || 0 : 0);
-      notifyOrder(page.workspace_id, {
+      notifyOrder(page.workspace_id, storeOfPage(page), {
         orderNumber: result.kind === 'sent' ? result.receipt.orderNumber : undefined, queued: result.kind === 'queued',
         product: product.name, offer: vr && f.units && offer ? `${offer.name} (${f.units.map((id) => comboById(vr, id)?.label ?? '؟').join('، ')})` : offer?.name, quantity: offer ? offer.quantity + (offer.freeQuantity ?? 0) : undefined, at: Date.now(), total, currency: product.currency,
         name: f.full_name, phone: f.phone, city: f.city, address: f.address, notes: f.notes || undefined, page: `${page.name} (محادثة)`,
