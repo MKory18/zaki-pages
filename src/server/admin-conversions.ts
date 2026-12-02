@@ -1,7 +1,7 @@
 // «التحويلات المخصّصة» on «البكسل»: the Meta server token (checked with Meta before it is kept, write-only), the
 // Dataset, the test code, the conversions themselves, and the OMS order-status hook's secret. No route here ever
 // returns a token or a secret except the one moment a secret is made; none writes one to the audit log.
-import { adminApp, need, pixelView } from './admin.ts';
+import { adminApp, hereStore, need, pixelView } from './admin.ts';
 import { all, audit, get, run, uid, type Row } from './db.ts';
 import { config } from './config.ts';
 import { decrypt, encrypt } from './secrets.ts';
@@ -60,13 +60,17 @@ adminApp.put('/pixels/:id/capi', need('editor'), async (c) => {
 const conversionView = (r: Row) => ({
   id: r.id, name: r.name, eventName: r.event_name, moment: r.moment, enabled: !!r.enabled,
   pixel: { id: r.pixel_row, name: r.pname, pixelId: r.pixel_id, connected: !!r.capi_token },
+  // A pixel from before stores fires on every store, and so does its conversion, until the pixel is given to one store.
+  shared: !r.pstore,
   stats: conversionStats(r.id),
 });
 
+// Each store has its own conversions: those of its own pixels (and of a pixel from before stores, said to be shared).
 adminApp.get('/conversions', (c) => {
-  const ws = (c.get('user') as Row).workspace_id;
+  const ws = (c.get('user') as Row).workspace_id, sid = hereStore(c);
   return c.json({
-    conversions: all(`SELECT c.*, p.name pname, p.pixel_id, p.capi_token FROM custom_conversions c JOIN pixels p ON p.id=c.pixel_row WHERE c.workspace_id=? ORDER BY c.created_at`, ws).map(conversionView),
+    conversions: all(`SELECT c.*, p.name pname, p.pixel_id, p.capi_token, p.store_id pstore FROM custom_conversions c JOIN pixels p ON p.id=c.pixel_row
+      WHERE c.workspace_id=? AND (p.store_id IS NULL OR p.store_id=?) ORDER BY c.created_at`, ws, sid).map(conversionView),
     options: { moments: MOMENTS },
   });
 });
@@ -75,7 +79,8 @@ adminApp.post('/conversions', need('editor'), async (c) => {
   const u = c.get('user') as Row;
   const b = await c.req.json().catch(() => ({})) as Record<string, unknown>;
   const p = pixelOf(u.workspace_id, String(b.pixelId ?? ''));
-  if (!p || p.platform !== 'META') return c.json({ error: 'اختر بكسل ميتا' }, 400);
+  // Only a pixel this store may use: its own, or one from before stores.
+  if (!p || p.platform !== 'META' || (p.store_id && p.store_id !== hereStore(c))) return c.json({ error: 'اختر بكسل ميتا' }, 400);
   const moment = String(b.moment ?? '') as Moment;
   if (!MOMENTS.some((m) => m.value === moment)) return c.json({ error: 'اختر متى يُحتسب التحويل' }, 400);
   const name = String(b.name ?? '').trim().slice(0, 60);

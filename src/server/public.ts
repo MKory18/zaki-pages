@@ -340,7 +340,7 @@ publicApp.post('/lp-api/order/:slug', async (c) => {
     if (first) {
       bumpDims(page.id, v.af === undefined ? vd : { ...vd, af: v.af ? 'on' : 'off' }, 'orders', result.kind === 'sent' ? orderValue(result.receipt) : 0);
       const offer = product.offers.find((o) => o.id === v.offerId);
-      notifyOrder(page.workspace_id, {
+      notifyOrder(page.workspace_id, storeOfPage(page), {
         orderNumber: result.kind === 'sent' ? result.receipt.orderNumber : undefined, queued: result.kind === 'queued',
         product: product.name, offer: vr && units && offer ? `${offer.name} (${units.map((u) => comboById(vr, u.variantId)?.label ?? '؟').join('، ')})` : offer?.name, quantity: offer ? offer.quantity + (offer.freeQuantity ?? 0) : undefined, at: Date.now(), total: result.kind === 'sent' ? orderValue(result.receipt) : offer?.price, currency: result.kind === 'sent' ? (result.receipt as any).currency ?? product.currency : product.currency,
         name: v.full_name, phone: v.phone, city: v.city, address: v.address, notes: v.notes || undefined, page: page.name,

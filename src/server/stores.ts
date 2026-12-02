@@ -67,6 +67,8 @@ export function addStore(country: string, name: string, omsStoreId: string | nul
   return storeById(id)!;
 }
 export const renameStore = (id: string, name: string) => run('UPDATE stores SET name=? WHERE id=?', name, id);
+/** Ties a store to the OMS store its token is bound to (`oms_store_id`). */
+export const linkOmsStore = (id: string, omsStoreId: string) => run('UPDATE stores SET oms_store_id=? WHERE id=?', omsStoreId, id);
 
 /** A store's name as typed: one line, 2–40 characters. */
 export const storeNameProblem = (name: unknown): string =>

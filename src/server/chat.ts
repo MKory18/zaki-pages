@@ -419,7 +419,7 @@ function changed(ctx: Ctx, order: ChatOrder) {
 }
 
 // Test chats never reach the team or the audit log.
-const teamNote = (s: Row, line: string) => { if (!s.sandbox) notifyText(s.workspace_id, `${line}\nرقم الطلب: ${esc(s.order_number)}`); };
+const teamNote = (s: Row, line: string) => { if (!s.sandbox) notifyText(s.workspace_id, rowStore(s), `${line}\nرقم الطلب: ${esc(s.order_number)}`); };
 
 async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut> {
   const schema = SCHEMAS[name as keyof typeof SCHEMAS];
