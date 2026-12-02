@@ -203,6 +203,10 @@ export function servedContent(page: Row, variant: unknown): PageContent {
 }
 
 /** The served version of the page asks for «العنوان» alone, with no city list. */
+/** The page's form hides the size and colour choice: the order goes without one (the team asks on the call). */
+function variantsHidden(page: Row, variant: 'a' | 'b'): boolean {
+  try { return servedContent(page, variant).sections.some((s) => s.type === 'form' && s.variantPicker === 'hidden'); } catch { return false; }
+}
 function addressOnly(page: Row, variant: 'a' | 'b'): boolean {
   try { return servedContent(page, variant).sections.some((s) => s.type === 'form' && s.cityField === 'address'); } catch { return false; }
 }
@@ -300,7 +304,7 @@ publicApp.post('/lp-api/order/:slug', async (c) => {
   } else if (v.city.length < 2) return c.json({ error: 'يرجى التأكد من صحة بيانات الطلب.', fieldErrors: { city: 'يرجى اختيار المدينة.' } }, 400);
   // Sizes and colours: a choice for every piece of the offer, whatever the page's script did (§4). Whether each
   // one is still sold and in stock is the OMS's answer, forwarded as it gives it.
-  const vr = variantsOf(product);
+  const vr = variantsHidden(page, v.variant) ? null : variantsOf(product);
   let units: { variantId: string }[] | undefined;
   if (vr) {
     const live = product.offers.filter((o) => !o.endsAt || Date.parse(o.endsAt) > Date.now());

@@ -56,9 +56,11 @@ export function renderFragment(i: RenderInput): { html: string; css: string; var
   const types = new Set(sections.filter((s) => s.enabled).map((s) => s.type));
   const html = renderSections(sections, ctxFor({ ...i, content: { ...i.content, sections } }));
   const faces = fontFaces(fontsUsed(i.content.theme, html));
+  // The pickers' styles only where pickers are drawn: a form that hides them carries none (page weight).
+  const asked = sections.some((s) => s.type === 'form' && s.enabled && s.variantPicker !== 'hidden');
   return {
     html,
-    css: faces.css + pageCss(types, i.content.theme.treatment, types.has('form') && i.page.kind !== 'store' && !!variantsOf(i.product)),
+    css: faces.css + pageCss(types, i.content.theme.treatment, asked && i.page.kind !== 'store' && !!variantsOf(i.product)),
     vars: themeVars(i.content.theme),
   };
 }
@@ -94,8 +96,9 @@ export function renderPage(i: RenderInput): string {
     // «فتح الكيبورد عند الضغط على اطلب»: 1/0 on a landing page (the visit and the order are counted under it); absent on a store page.
     ...(i.page.kind !== 'store' ? { af: form?.autoFocus === true ? 1 : 0 } : {}),
   } : null;
-  // Sizes and colours: the island redraws one picker per piece. Left out entirely for a product without them.
-  const vr = variantsOf(p);
+  // Sizes and colours: the island redraws one picker per piece. Left out entirely for a product without them, and for a
+  // form that hides them (the team asks on the call).
+  const vr = form?.variantPicker === 'hidden' ? null : variantsOf(p);
   if (cfg && vr && p) Object.assign(cfg, { vr, vq: Object.fromEntries(p.offers.map((x) => [x.id, [x.quantity, x.freeQuantity]])) });
   const faces = fontFaces(fontsUsed(i.content.theme, f.html));
   const code = i.mode === 'public' ? i.customCode : undefined;

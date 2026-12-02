@@ -232,6 +232,25 @@ test('variants: the order route refuses missing or miscounted pieces itself, and
   await fetch(`${MOCK}/__mock/variant`, { method: 'POST', body: JSON.stringify({ productId: 'prod-shirt', reset: true }) });
 });
 
+test('variants: a form set to hide the choice shows none, and its order goes without one for the team to ask', async () => {
+  const c = await j(await admin('/pages', { method: 'POST', body: JSON.stringify({ name: 'قميص بلا ألوان', slug: 'shirt-ask-on-call', productId: 'prod-shirt', structure: 'offer-first', design: 'cod-clean' }) }));
+  const d = await j(await admin(`/pages/${c.id}`));
+  const content = d.content;
+  content.sections.find((s: any) => s.type === 'form').variantPicker = 'hidden';
+  assert.equal((await admin(`/pages/${c.id}/draft`, { method: 'PUT', body: JSON.stringify({ content, baseRev: d.page?.rev ?? d.rev }) })).status, 200);
+  assert.equal((await admin(`/pages/${c.id}/publish`, { method: 'POST' })).status, 200);
+  const html = await (await fetch(`${BASE}/lp/${c.slug}`)).text();
+  assert.ok(!html.includes('lp-units') && !html.includes('"vr"'), 'no picker, and the page script has no sizes to ask for');
+  const r = await post(c.slug, shirtForm());
+  assert.equal(r.status, 200, await r.clone().text());
+  const num = (await j(r)).orderNumber;
+  const sent = (await mockOrders()).find((o) => o.orderNumber === num);
+  assert.ok(!('units' in sent.payload), 'the order goes without a choice: the OMS marks it for the call');
+  // Whatever the browser posts, a hidden choice sends none.
+  const forced = await j(await post(c.slug, shirtForm({ units: ['v-s-black'] })));
+  assert.ok(!('units' in (await mockOrders()).find((o) => o.orderNumber === forced.orderNumber).payload));
+});
+
 test('variants: the one-time offer after the order needs a choice for each of its pieces', async () => {
   const o = await j(await post(shirt, shirtForm({ units: ['v-s-navy'] })));
   assert.equal(o.postOrderOffer.id, 'of-s2');

@@ -106,6 +106,13 @@ const sectionVariants = [
     notes: z.enum(['hidden', 'optional', 'required']).default('optional'),
     /** 'address': no city list, one «العنوان» box; the OMS takes the order without a region and the team sets it when confirming. */
     cityField: z.enum(['select', 'address']).default('select'),
+    /**
+     * «اختيار المتغيرات» of a product that has them in the OMS (any number of kinds: size, colour, material…):
+     * 'customer' = a choice per piece of the chosen offer on the form (every page saved before keeps it); 'hidden' = no
+     * choice here, the order goes with its pieces only and the team picks each one when confirming, by stock (the OMS
+     * records «ما انختار المقاس واللون»).
+     */
+    variantPicker: z.enum(['customer', 'hidden']).default('customer'),
     whatsappAfter: z.boolean().default(true),
     whatsappLabel: text(40, 'أكّد طلبك على واتساب'),
     whatsappMessage: text(300, 'مرحبًا، بدي أأكد طلبي رقم {رقم_الطلب}'),

@@ -269,7 +269,8 @@ const form: R<'form'> = (s, c) => {
     }
   }
   // Sizes and colours: one picker per piece of the chosen offer; the island redraws them when the offer changes.
-  const vr = variantsOf(c.product);
+  // «مخفي»: none on the page; the team asks on the call.
+  const vr = s.variantPicker === 'hidden' ? null : variantsOf(c.product);
   if (vr) picker += `<div class="un" id="lp-units" data-f="units">${piecesHtml(vr, sel, [], (x) => money(c, x))}<div class="err" id="e-units"></div></div>`;
   const city = cityField(c.geo?.regions ?? []);
   // «خانة العنوان بس»: one box for the whole address, no city list; the team sets the region when confirming.
