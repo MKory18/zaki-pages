@@ -70,7 +70,11 @@ let honeyPage = { id: '', slug: '' }, shirtPage = { id: '', slug: '' };
 test('one store per country: an install that never adds a store has each country\'s main store, under the country\'s code', async () => {
   const me = await j(await admin('/me'));
   assert.equal(me.store, 'SY');
-  assert.deepEqual(me.stores, [{ id: 'SY', name: 'المتجر الرئيسي', main: true }]);
+  assert.deepEqual(me.stores.map((s: any) => [s.id, s.main]), [['SY', true]]);
+  // The country's only store takes the name of the only OMS store of that country its key reaches — the key from the
+  // environment reaches every country's, and Syria has one.
+  await admin('/settings/oms-tokens');
+  assert.deepEqual((await j(await admin('/me'))).stores, [{ id: 'SY', name: 'متجر سوريا', main: true }]);
   await mint(JO_TOKEN, 'JO'); await mint(FASHION_TOKEN, 'JO', 'st-jo-fashion'); await mint(SY_BOUND, 'SY');
   assert.equal((await post('/countries', { country: 'JO', token: JO_TOKEN })).status, 200);
   // The token saved for the country is its main store's, under the same name as before stores.

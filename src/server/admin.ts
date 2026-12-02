@@ -706,18 +706,23 @@ adminApp.get('/settings/oms-token', need('owner'), (c) => {
 });
 /**
  * A store carries the name of its store in the OMS (the owner, 02/12: «اسامي المتاجر نفس الاسامي اللي بالoms»): a store whose
- * token is bound to ONE OMS store takes that store's name, and is tied to it. A token that sees several stores (a whole
- * country's) names nothing; a name another store of the country already has is left alone. Never throws.
+ * token is bound to ONE OMS store takes that store's name, and is tied to it. So does a country's ONLY store here whose
+ * token reaches only one OMS store of that country, even if it reaches other countries' too (the key from before
+ * countries, kept in the environment: the owner, 02/12, «متجر سوريا … يكون باسمه الحقيقي»). A token that sees several
+ * stores of the country names nothing; a name another store of the country already has is left alone. Never throws.
  */
 export async function syncStoreNames(): Promise<void> {
   for (const s of allStores()) {
     try {
       const token = omsToken(s.id).token;
       const seen = token ? await tokenStores(token) : null;
-      if (!seen || seen.length !== 1 || seen[0].country !== s.country) continue;
-      const name = String(seen[0].name ?? '').trim().slice(0, 40);
+      if (!seen) continue;
+      const mine = seen.filter((x) => x.country === s.country);
+      const own = seen.length === 1 && mine.length === 1 ? mine[0] : mine.length === 1 && storesOf(s.country).length === 1 ? mine[0] : null;
+      if (!own) continue;
+      const name = String(own.name ?? '').trim().slice(0, 40);
       if (!storeNameProblem(name) && name !== s.name && !storesOf(s.country).some((x) => x.id !== s.id && x.name === name)) renameStore(s.id, name);
-      if (!s.omsStoreId && !allStores().some((x) => x.omsStoreId === seen[0].id)) linkOmsStore(s.id, seen[0].id);
+      if (!s.omsStoreId && !allStores().some((x) => x.omsStoreId === own.id)) linkOmsStore(s.id, own.id);
     } catch { /* the next look tries again */ }
   }
 }
