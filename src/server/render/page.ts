@@ -56,9 +56,11 @@ export function renderFragment(i: RenderInput): { html: string; css: string; var
   const types = new Set(sections.filter((s) => s.enabled).map((s) => s.type));
   const html = renderSections(sections, ctxFor({ ...i, content: { ...i.content, sections } }));
   const faces = fontFaces(fontsUsed(i.content.theme, html));
+  // The pickers' styles only where pickers are drawn: a form that hides them carries none (page weight).
+  const asked = sections.some((s) => s.type === 'form' && s.enabled && s.variantPicker !== 'hidden');
   return {
     html,
-    css: faces.css + pageCss(types, i.content.theme.treatment, types.has('form') && i.page.kind !== 'store' && !!variantsOf(i.product)),
+    css: faces.css + pageCss(types, i.content.theme.treatment, asked && i.page.kind !== 'store' && !!variantsOf(i.product)),
     vars: themeVars(i.content.theme),
   };
 }

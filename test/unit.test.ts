@@ -723,6 +723,41 @@ test('variants: a product without them renders byte for byte as before; one with
   assert.match(html, /\.unp\{/);
 });
 
+test('variants on the form: «يظهر للزبون» by default (a page saved before keeps its pickers), «مخفي» draws none', () => {
+  const c = buildContent('offer-first', DESIGNS[0].id, product);
+  const withVr = (sections: PageContent['sections']) => renderPage({ ...input({ ...c, sections }), product: { ...product, variants: VR } });
+  // (ز) a form saved before the setting existed reads as «يظهر للزبون», and renders exactly as it did.
+  const old = c.sections.map((s) => { if (s.type !== 'form') return s; const { variantPicker: _, ...rest } = s; return landingSectionSchema.parse(rest); });
+  assert.equal((old.find((s) => s.type === 'form') as SectionOf<'form'>).variantPicker, 'customer');
+  assert.equal(withVr(old), withVr(c.sections));
+  assert.match(withVr(old), /<div class="un" id="lp-units" data-f="units">/);
+  // (أ / هـ) hidden, with a product of two kinds (size + colour): no picker, no sizes in the script, no picker styles.
+  const hidden = withVr(c.sections.map((s) => (s.type === 'form' ? { ...s, variantPicker: 'hidden' as const } : s)));
+  assert.ok(!hidden.includes('lp-units') && !hidden.includes('"vr"') && !hidden.includes('.unp{') && !hidden.includes('<fieldset class="fld unp"'));
+  assert.ok(hidden.length < withVr(c.sections).length, 'a lighter page');
+});
+
+test('variants: any number of kinds, each named as the OMS names it — four kinds give four choices per piece', () => {
+  const kinds = [['ok1', 'القصّة', ['ض', 'و']], ['ok2', 'الخامة', ['ق', 'ص']], ['ok3', 'الموديل', ['أ', 'ب']], ['ok4', 'الطول', ['ق1', 'ط1']]] as const;
+  const V4 = {
+    options: kinds.map(([id, name, vals]) => ({ id, name, values: vals.map((label, i) => ({ id: `${id}-${i}`, label, swatch: null })) })),
+    combinations: [
+      { id: 'c-0000', values: ['ok1-0', 'ok2-0', 'ok3-0', 'ok4-0'], label: 'a', priceDelta: 0, available: true, availableStock: null },
+      { id: 'c-1111', values: ['ok1-1', 'ok2-1', 'ok3-1', 'ok4-1'], label: 'b', priceDelta: 3, available: true, availableStock: null },
+    ],
+  };
+  const html = piecesHtml(V4, { quantity: 2, freeQuantity: 1 }, [], (x) => `${x} $`);
+  assert.equal((html.match(/<fieldset class="fld unp"/g) ?? []).length, 3, 'one row per piece, the free one too');
+  assert.equal((html.match(/role="radiogroup"/g) ?? []).length, 12, 'four choices on each of the three pieces');
+  for (const [, name] of kinds) assert.ok(html.includes(`>${name}<`), `«${name}» comes from the OMS`);
+  assert.match(piecesHtml(V4, null, [], String), /<legend>اختر القصّة والخامة والموديل والطول<\/legend>/);
+  // Only a real combination: once «ض» is picked, «ص» (which only exists with «و») is closed for that piece.
+  assert.ok(!canPick(V4, ['ok1-0', null, null, null], 1, 'ok2-1'));
+  assert.equal(unitOf(V4, ['ok1-1', 'ok2-1', 'ok3-1', 'ok4-1'])?.id, 'c-1111', 'a complete piece is one combination id');
+  assert.equal(unitOf(V4, ['ok1-1', 'ok2-1', 'ok3-1', null]), null, 'an unfinished piece is none');
+  assert.match(piecesHtml(V4, null, [['ok1-1', 'ok2-1', 'ok3-1', 'ok4-1']], (x) => `${x} $`), /\+3 \$ لهذا الخيار/);
+});
+
 test('chat inbox (§11): a relay names the page, the product, the order once placed and the customer, with words only', () => {
   const order = JSON.stringify({ orderNumber: 'JO-1', items: [{ productId: 'prod-honey', name: 'عسل سدر' }], customer: { name: '  أحمد علي ', phone: '0791234567' } });
   const page = { id: 'pg1', slug: 'honey-chat', name: 'عسل مع سارة', product_id: 'prod-honey' };
