@@ -495,15 +495,18 @@ test('studio rail: a rope, the piece in front named under it, and a full-screen 
   assert.equal(old.style, 'pastel'); assert.deepEqual(old.sizes, []); assert.equal(old.orderText, 'اطلب هذا اللون');
 });
 
-test('the assistant says it is an automated assistant when asked, in the order chat and the store chat; and stays on topic', () => {
+test('the assistant talks as سارة and never says it is a bot on its own, yet never claims to be human when sincerely asked; and stays on topic', () => {
   for (const p of [SYSTEM_PROMPT, `${SYSTEM_PROMPT}\n\n${INTAKE_PROMPT}`]) {
-    assert.match(p, /If asked, say plainly that you are an AI virtual assistant \(مساعدة آلية\)/);
+    assert.match(p, /Never call yourself a bot, an AI, a program or a virtual assistant on your own/);
+    assert.match(p, /sincerely asks whether they are talking to a real person or a bot, never claim to be human/);
+    assert.ok(!p.includes('If asked, say plainly'), 'no longer announced');
     assert.match(p, /Stay on the order and the store's products/);
   }
-  assert.match(TOPIC_PROMPT, /exactly one word: ON or OFF/);
+  assert.match(TOPIC_PROMPT, /exactly one word: ON, OFF or TROLL/);
+  assert.match(TOPIC_PROMPT, /TROLL: the customer is clearly fooling around or abusive/);
   assert.match(TOPIC_PROMPT, /asking whether the assistant is a bot, greetings, thanks/, 'greetings, thanks and asking about the bot are on topic');
   assert.match(TOPIC_PROMPT, /complaints about the order/);
-  assert.match(TOPIC_PROMPT, /When unsure, answer ON\./);
+  assert.match(TOPIC_PROMPT, /When unsure between ON and anything else, answer ON/);
 });
 
 test('governorates: one tap per region in a labelled group, a text box with no list, address-only untouched', () => {

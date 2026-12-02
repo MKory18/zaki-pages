@@ -1100,7 +1100,7 @@ test('chat: an order cancelled by the team is noticed; an old chat is closed; li
   assert.match(late.body.error, /انتهت مدة/);
 });
 
-test('chat: ten off-topic messages in a row close it; one on-topic message starts the count again; the order is untouched; a publisher lifts it', async () => {
+test('chat: three off-topic messages in a row close it; one on-topic message starts the count again; the order is untouched; a publisher lifts it', async () => {
   const ch = await newChat();
   const row = async () => j(await admin(`/chats/${ch.id}`));
   const offTopic = async (n: number) => {
@@ -1111,8 +1111,8 @@ test('chat: ten off-topic messages in a row close it; one on-topic message start
       assert.ok(evs(r, 'bubble').some((b) => b.text.includes('مشان طلبك')), 'below the limit the assistant still answers');
     }
   };
-  await offTopic(9);
-  assert.equal((await row()).offtopic, 9);
+  await offTopic(2);
+  assert.equal((await row()).offtopic, 2);
   // Quality gate: one message about the order resets the run to zero.
   topicScript.push('ON');
   await say(ch, 'قديش أجرة التوصيل؟', { text: 'التوصيل لعمّان 2.5 دينار.' });
@@ -1123,12 +1123,12 @@ test('chat: ten off-topic messages in a row close it; one on-topic message start
   assert.match(label.messages[1].content, /قديش أجرة التوصيل؟/);
   assert.match(label.messages[1].content, /أنا هون مشان طلبك/, 'it sees what the assistant asked last, so a short answer counts as on topic');
   // A label the model could not give leaves the count as it is.
-  await offTopic(3);
+  await offTopic(1);
   topicScript.push('…');
   await say(ch, 'ههه', { text: 'منكمّل بالطلب؟' });
-  assert.equal((await row()).offtopic, 3);
-  await offTopic(6);
-  assert.equal((await row()).offtopic, 9);
+  assert.equal((await row()).offtopic, 1);
+  await offTopic(1);
+  assert.equal((await row()).offtopic, 2);
 
   const tg = (body: object) => admin('/telegram', { method: 'PUT', body: JSON.stringify(body) });
   await tg({ token: TG_TOKEN });
@@ -1137,7 +1137,7 @@ test('chat: ten off-topic messages in a row close it; one on-topic message start
     const calls = claudeCalls.length;
     topicScript.push('OFF');
     const tenth = await say(ch, 'احكيلي نكتة', { text: 'هالرد ما لازم يوصل' });
-    assert.equal(claudeCalls.length, calls, 'the tenth stops the assistant: the model is not asked to reply');
+    assert.equal(claudeCalls.length, calls, 'the third stops the assistant: the model is not asked to reply');
     assert.deepEqual(evs(tenth, 'bubble').map((b) => b.text), ['شكرًا إلك 🙏 هالمحادثة انسكّرت هون، وفريقنا بيتواصل معك إذا في شي بخصوص طلبك.'], 'one neutral closing line');
     assert.equal(evs(tenth, 'done')[0].state, 'CLOSED');
     await waitFor(async () => graphCalls.some((g) => g.url.endsWith('/sendMessage') && String(g.body.text).includes('خارج الموضوع') && String(g.body.text).includes(ch.orderNumber)));
@@ -1169,6 +1169,26 @@ test('chat: ten off-topic messages in a row close it; one on-topic message start
   assert.equal(back.status, 200);
   assert.ok(evs(back, 'bubble').some((b) => b.text === 'أكيد، منراجع الطلب سوا.'), 'the assistant answers again');
   assert.ok(claudeCalls.at(-1).messages.some((m: any) => m.role === 'user' && String(m.content).includes('رجّع فتح هالمحادثة')), 'and hears that the team reopened it');
+  assert.equal(topicScript.length, 0);
+});
+
+test('chat: a customer fooling around or abusive is closed at once, with the same neutral line; the team hears why', async () => {
+  const ch = await newChat();
+  const tg = (body: object) => admin('/telegram', { method: 'PUT', body: JSON.stringify(body) });
+  await tg({ token: TG_TOKEN });
+  await tg({ chatId: '-1009876543210', chatTitle: 'طلبات المتجر', threadId: 7, threadName: 'طلبات جديدة', enabled: true });
+  try {
+    const calls = claudeCalls.length;
+    topicScript.push('TROLL');
+    const r = await say(ch, 'انتي غبية ولا شو', { text: 'هالرد ما لازم يوصل' });
+    assert.equal(claudeCalls.length, calls, 'the model is not asked to reply');
+    assert.deepEqual(evs(r, 'bubble').map((b) => b.text), ['شكرًا إلك 🙏 هالمحادثة انسكّرت هون، وفريقنا بيتواصل معك إذا في شي بخصوص طلبك.']);
+    assert.equal(evs(r, 'done')[0].state, 'CLOSED');
+    await waitFor(async () => graphCalls.some((g) => g.url.endsWith('/sendMessage') && String(g.body.text).includes('عم يتهبّل') && String(g.body.text).includes(ch.orderNumber)));
+  } finally { await admin('/telegram', { method: 'DELETE' }); }
+  assert.equal((await say(ch, 'مرحبا؟')).status, 410);
+  const o = await mockOrder(ch.orderNumber);
+  assert.equal(o.status ?? 'NEW', 'NEW', 'the order is untouched');
   assert.equal(topicScript.length, 0);
 });
 
@@ -1242,12 +1262,12 @@ test('assistant: a test chat runs on real prices, writes no order and reaches no
 
 test('assistant: a test chat is blocked by off-topic messages the same way, and lifted the same way', async () => {
   const t = await j(await admin('/assistant/test', { method: 'POST', body: JSON.stringify({ productId: 'prod-honey' }) }));
-  for (let i = 0; i < 9; i++) { topicScript.push('OFF'); assert.equal((await adminSay(t.id, `مين ربح المباراة ${i}؟`, { text: 'أنا هون مشان طلبك.' })).status, 200); }
+  for (let i = 0; i < 2; i++) { topicScript.push('OFF'); assert.equal((await adminSay(t.id, `مين ربح المباراة ${i}؟`, { text: 'أنا هون مشان طلبك.' })).status, 200); }
   const calls = claudeCalls.length;
   topicScript.push('OFF');
-  const tenth = await adminSay(t.id, 'احكيلي نكتة', { text: 'ما لازم يوصل' });
+  const third = await adminSay(t.id, 'احكيلي نكتة', { text: 'ما لازم يوصل' });
   assert.equal(claudeCalls.length, calls);
-  assert.equal(tenth.events.find((e) => e.ev === 'done')!.data.state, 'CLOSED');
+  assert.equal(third.events.find((e) => e.ev === 'done')!.data.state, 'CLOSED');
   const v = await j(await admin(`/assistant/test/${t.id}`));
   assert.equal(v.blocked, true); assert.equal(v.state, 'CLOSED');
   const refused = await admin(`/assistant/test/${t.id}/messages`, { method: 'POST', body: JSON.stringify({ text: 'مرحبا' }) });
