@@ -49,8 +49,8 @@ export function CountrySwitcher({ country, countries, owner, onChange }: { count
 
 /**
  * The store switcher beside the country, like the OMS's stores: a country may have several independent stores, each with
- * its own token, pages, pixels and custom conversions, assistant, orders, carts and numbers. Shown once a country has
- * more than one store (the owner adds them in «الإعدادات ← الربط بنظام الطلبات»); the choice is kept on the account.
+ * its own token, pages, pixels and custom conversions, assistant, orders, carts and numbers. Always shown, as in the OMS:
+ * pick the country, then the store (the owner adds them in «الإعدادات ← الربط بنظام الطلبات»); the choice is kept on the account.
  */
 export function StoreSwitcher({ store, stores, owner, onChange }: { store: string; stores: StoreRef[]; owner: boolean; onChange: (me: any) => void }) {
   const { open, setOpen, box } = useMenu();
@@ -62,7 +62,7 @@ export function StoreSwitcher({ store, stores, owner, onChange }: { store: strin
     setBusy(true);
     try { onChange(await api('/me/store', 'PUT', { store: id })); } catch (e) { alert((e as Error).message); } finally { setBusy(false); }
   };
-  if (stores.length < 2) return null;
+  if (!stores.length) return null;
   return <div className="tb-user tb-country" ref={box}>
     <button type="button" className="tb-cc" aria-haspopup="menu" aria-expanded={open} aria-label={`المتجر: ${current?.name ?? ''}. بدّل المتجر`} title="بدّل المتجر" disabled={busy} onClick={() => setOpen((o) => !o)}>
       <Store size={17} /><span>{current?.name ?? 'المتجر'}</span><ChevronDown size={14} />
