@@ -3,7 +3,7 @@ import { getConnInfo } from '@hono/node-server/conninfo';
 import { readFileSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { audit, get, all, bumpDims, bumpStats, bumpSource, rateLimit, run, uid, type Dims, type Row } from './db.ts';
+import { audit, get, all, bumpDims, bumpStats, bumpSource, rateLimit, run, today, uid, type Dims, type Row } from './db.ts';
 import { countryOf, parseUa } from './visitor.ts';
 import { notifyOrder } from './telegram.ts';
 import { config, primaryHost } from './config.ts';
@@ -528,9 +528,17 @@ publicApp.post('/webhooks/oms/order-status', async (c) => {
   const number = typeof d.order_number === 'string' ? d.order_number.slice(0, 64) : '';
   if (run('INSERT OR IGNORE INTO status_inbox(idem,order_number,status,status_at,received_at) VALUES(?,?,?,?,?)', key, number || null, status, statusAt, Date.now()).changes === 0) return c.json({ ok: true, duplicate: true });
   // The order Pages sent: its number, on the page the OMS names (a page id that does not match is not ours to act on).
-  const o = number ? get('SELECT id, page_id FROM orders WHERE order_number=?', number) : undefined;
+  const o = number ? get('SELECT id, page_id, variant, created_at, oms_state FROM orders WHERE order_number=?', number) : undefined;
   if (!o || (typeof d.page_id === 'string' && d.page_id && d.page_id !== o.page_id)) return c.json({ ok: true, matched: false });
   run('UPDATE status_inbox SET matched=1 WHERE idem=?', key);
+  // The order's state on Pages, and the dashboard's «تأكيد وتسليم» counts (the owner, 02/12: «رجوع الحالات من الـOMS للصفحات مش
+  // ظاهر»): this hook is the one the OMS sends now, so it records the state as the older webhook did — counted once per state.
+  const STATES: Record<string, 'confirmed' | 'delivered' | 'cancelled' | 'returned' | 'shipped'> = { confirmed: 'confirmed', delivered: 'delivered', cancelled: 'cancelled', returned: 'returned', shipped: 'shipped' };
+  const state = STATES[status];
+  if (state && o.oms_state !== state) {
+    run('UPDATE orders SET oms_state=? WHERE id=?', state, o.id);
+    if (state !== 'shipped') bumpStats(o.page_id, o.variant, state, 0, today(o.created_at));
+  }
   const moment = omsStatusMoment(env);
   // The OMS sends no amounts: the order's own total goes with the event. More than 7 days after the order → «متأخّر».
   const queued = moment ? enqueueCustom(o.id, moment, null, null, statusAt) : 0;

@@ -2304,9 +2304,17 @@ test('custom conversions: form sent / confirmed / delivered each go once to Meta
   const first = await j(await sendStatus(cb));
   assert.deepEqual([first.matched, first.moment, first.queued], [true, 'confirmed', 1]);
   assert.equal((await j(await sendStatus(cb))).duplicate, true);
+  // The order's state comes back to Pages, and the dashboard counts it once (it used to stay «new», 0/0 confirmed).
+  const stateOf = async () => (await j(await admin('/orders'))).orders.find((x: any) => x.order_number === o.orderNumber)?.oms_state;
+  const confirmedCount = async () => { const { DatabaseSync } = await import('node:sqlite'); const d = new DatabaseSync(join(dir, 'zaki-pages.db')); d.exec('PRAGMA busy_timeout=5000'); const n = (d.prepare('SELECT COALESCE(SUM(confirmed),0) n FROM stats_daily WHERE page_id=?').get(ccPage.id) as { n: number }).n; d.close(); return Number(n); };
+  assert.equal(await stateOf(), 'confirmed');
+  const counted = await confirmedCount();
+  assert.ok(counted >= 1);
   // The app-events webhook reporting the same confirmation adds nothing either.
   const legacy = JSON.stringify({ event: 'order.confirmed', at: new Date().toISOString(), data: { orderNumber: o.orderNumber } });
   await fetch(`${BASE}/webhooks/oms`, { method: 'POST', headers: signed(legacy), body: legacy });
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(await confirmedCount(), counted, 'the same confirmation is not counted twice');
   await waitFor(async () => metaCalls('OrderConfirmed', o.orderNumber).length > 0);
   // Delivered (= paid on delivery) fires its own, once.
   const db2 = statusBody(o.orderNumber, 'delivered');
