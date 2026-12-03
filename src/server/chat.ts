@@ -425,6 +425,12 @@ function changed(ctx: Ctx, order: ChatOrder) {
 }
 
 // Test chats never reach the team or the audit log.
+/**
+ * «طلبات المساعد تصل جديدة» (settings): the customer's yes in the chat stays a yes in the chat. The order reaches the
+ * order system as a plain new order and the confirmation team confirms it by phone; the chat never confirms it.
+ */
+const confirmsAsNew = (s: Row): boolean => { try { return !!JSON.parse(get('SELECT settings FROM workspaces WHERE id=?', s.workspace_id)?.settings ?? '{}').botConfirmsAsNew; } catch { return false; } };
+const AS_NEW_NOTE = "Noted the customer's yes. By this store's choice the order stays a new order in the order system and the team calls to confirm it. Tell the customer warmly that the team will call shortly to confirm; do not say it is confirmed.";
 const teamNote = (s: Row, line: string) => { if (!s.sandbox) notifyText(s.workspace_id, rowStore(s), `${line}\nرقم الطلب: ${esc(s.order_number)}`); };
 
 async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut> {
@@ -534,9 +540,14 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
         .some((m) => mentionsAmount(m.shown, q.cod));
       if (!spoke) return { error: 'Not yet: the customer has not seen the amount payable. Send the full summary with the amount from calculate_order_total and ask for a clear yes.' };
       if (!said(ctx.userText, v.customer_words!) || !explicitYes(ctx.userText)) return { error: "Not placed: the customer's latest message is not a clear yes to the summary. Ask them plainly." };
+      const asNew = confirmsAsNew(s);
       if (s.sandbox) {
         // A test chat never writes an order: it shows what would happen.
         run(`UPDATE chat_sessions SET mode='confirm' WHERE id=?`, s.id);
+        if (asNew) {
+          setState(s.id, 'WAITING_FOR_CUSTOMER', `, outcome='agreed'`);
+          return { data: { ok: true, orderNumber: 'TEST-ORDER', confirmed: false, note: `Test chat: nothing was sent to the order system. ${AS_NEW_NOTE}` } };
+        }
         setState(s.id, 'CONFIRMED', `, outcome='confirmed', confirmed_at=${Date.now()}`);
         return { data: { ok: true, orderNumber: 'TEST-ORDER', confirmed: true, note: 'Test chat: nothing was sent to the order system.' } };
       }
@@ -561,6 +572,14 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
       const fresh = current(s.id);
       ctx.emit('placed', { orderNumber: r.receipt.orderNumber, total: r.receipt.total, currency: r.receipt.currency, eventId: r.receipt.eventId });
       const addon = r.receipt.addonToken ?? '';
+      if (asNew) {
+        // Placed and left new: the team confirms it by phone.
+        try { saveOrder(s.id, await doorFor(fresh, addon).order()); } catch { /* the order exists; its details follow */ }
+        setState(s.id, 'WAITING_FOR_CUSTOMER', `, outcome='agreed'`);
+        log('chat.placed_as_new');
+        teamNote(fresh, '🆕 طلب جديد من محادثة صفحة المنتج — الزبون وافق بالمحادثة، وبانتظار تأكيدكم');
+        return { data: { ok: true, orderNumber: r.receipt.orderNumber, confirmed: false, note: AS_NEW_NOTE } };
+      }
       let confirmed: ChatOrder | null = null;
       try {
         const c = await doorFor(fresh, addon).action('confirm', {}, `chat-confirm:${s.id}`);
@@ -589,6 +608,15 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
       if (!said(ctx.userText, v.customer_words!) || !explicitYes(ctx.userText)) {
         log('chat.confirm_refused', { reason: 'not explicit' });
         return { error: 'Not confirmed: the customer\'s latest message is not a clear, unconditional yes to confirming. Ask them plainly whether to confirm the order.' };
+      }
+      if (confirmsAsNew(s)) {
+        // The yes is kept here and told to the team once; the order stays new in the order system.
+        if (now.outcome !== 'agreed') {
+          setState(s.id, 'WAITING_FOR_CUSTOMER', `, outcome='agreed'`);
+          log('chat.agreed_as_new');
+          teamNote(s, '👍 زبون وافق على طلبه بمحادثة سارة — الطلب باقي جديد، أكّدوه بالهاتف');
+        }
+        return { data: { ok: true, confirmed: false, note: AS_NEW_NOTE } };
       }
       setState(s.id, 'CONFIRMATION_PENDING'); ctx.emit('state', { state: 'CONFIRMATION_PENDING' });
       let r: { order: ChatOrder; already?: boolean };
