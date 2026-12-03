@@ -5,6 +5,7 @@ import type { OmsGeo, OmsOffer, OmsProduct } from '../../shared/oms-types.ts';
 import { PHONE_RULES } from '../../shared/phone-rules.ts';
 import { fontByKey } from '../../shared/fonts.ts';
 import { piecesHtml, variantsOf } from '../../shared/variants.ts';
+import { formHints } from '../../shared/form-hints.ts';
 
 export interface BlockCtx {
   mode: 'public' | 'preview';
@@ -21,6 +22,8 @@ export interface BlockCtx {
   now: number;
   /** The page has a classic hero; without one the clothes rail carries the page's h1. */
   hasHero?: boolean;
+  /** The sticky card's picture (render/page.ts `stickyImage`). */
+  stickyImage?: string;
 }
 
 const HEX = /^#[0-9a-fA-F]{3,8}$/;
@@ -225,9 +228,14 @@ const urgency: R<'urgency'> = (s, c) => {
   return wrap(s, '', `<div class="ur">${s.text ? `<p>${rich(s.text)}</p>` : ''}${cd}${stock}</div>`);
 };
 
-function field(id: string, label: string, control: string): string {
-  return `<div class="fld" data-f="${id}"><label for="f-${id}">${label}</label>${control}<div class="err" id="e-${id}"></div></div>`;
+function field(id: string, label: string, control: string, hint = ''): string {
+  const h = hint ? `<small class="zk-hint" id="h-${id}">${e(hint)}</small>` : '';
+  const ctl = hint ? control.replace(/^(<(?:input|textarea)\b[^>]*)>/, `$1 aria-describedby="h-${id}">`) : control;
+  return `<div class="fld" data-f="${id}"><label for="f-${id}">${label}</label>${ctl}${h}<div class="err" id="e-${id}"></div></div>`;
 }
+/** A box's example: the hints' when they are on (even '' — removed in the editor), else the box's own. */
+const exampleOf = (own: string, hint: string | undefined) => (hint !== undefined ? hint : own);
+const phAttr = (v: string) => (v ? ` placeholder="${e(v)}"` : '');
 
 /**
  * The governorate: one tap per region (radios, so arrow keys and screen readers work natively) when the OMS
@@ -273,14 +281,16 @@ const form: R<'form'> = (s, c) => {
   const vr = s.variantPicker === 'hidden' ? null : variantsOf(c.product);
   if (vr) picker += `<div class="un" id="lp-units" data-f="units">${piecesHtml(vr, sel, [], (x) => money(c, x))}<div class="err" id="e-units"></div></div>`;
   const city = cityField(c.geo?.regions ?? []);
+  // «إرشادات الخانات»: a line under each box and an example inside it, the country's unless the page has its own.
+  const h = formHints(s, c.product?.country);
   // «خانة العنوان بس»: one box for the whole address, no city list; the team sets the region when confirming.
   const addressOnly = s.cityField === 'address';
   const where = addressOnly
-    ? field('address', 'العنوان', `<textarea id="f-address" name="address" autocomplete="street-address" maxlength="200" rows="2" placeholder="المدينة، المنطقة، الشارع، أقرب معلم"></textarea>`)
-    : `${city}${field('address', 'العنوان', `<input id="f-address" name="address" autocomplete="street-address" maxlength="200">`)}`;
+    ? field('address', 'العنوان', `<textarea id="f-address" name="address" autocomplete="street-address" maxlength="200" rows="2"${phAttr(exampleOf('المدينة، المنطقة، الشارع، أقرب معلم', h?.exAddress))}></textarea>`, h?.hintAddress)
+    : `${city}${field('address', 'العنوان', `<input id="f-address" name="address" autocomplete="street-address" maxlength="200"${phAttr(exampleOf('', h?.exAddress))}>`, h?.hintAddress)}`;
   const opt = (mode: string) => (mode === 'optional' ? ' <small>(اختياري)</small>' : '');
-  const name = field('full_name', 'الاسم الكامل', `<input id="f-full_name" name="full_name" autocomplete="name" maxlength="80" data-first>`);
-  const phone = field('phone', 'رقم الهاتف', `<input id="f-phone" name="phone" type="tel" inputmode="tel" dir="ltr" autocomplete="tel" maxlength="25" placeholder="${r?.example ?? '07xxxxxxxx'}">`);
+  const name = field('full_name', 'الاسم الكامل', `<input id="f-full_name" name="full_name" autocomplete="name" maxlength="80" data-first${phAttr(exampleOf('', h?.exName))}>`, h?.hintName);
+  const phone = field('phone', 'رقم الهاتف', `<input id="f-phone" name="phone" type="tel" inputmode="tel" dir="ltr" autocomplete="tel" maxlength="25"${phAttr(exampleOf(r?.example ?? '07xxxxxxxx', h?.exPhone))}>`, h?.hintPhone);
   const alt = s.altPhone !== 'hidden' ? field('alt_phone', `رقم هاتف بديل${opt(s.altPhone)}`, `<input id="f-alt_phone" name="alt_phone" type="tel" inputmode="tel" dir="ltr" maxlength="25" autocomplete="off">`) : '';
   const notes = s.notes !== 'hidden' ? (s.notes === 'optional'
     ? `<button type="button" class="more" data-more>+ إضافة ملاحظة (اختياري)</button><div hidden data-notes>${field('notes', 'ملاحظات', `<textarea id="f-notes" name="notes" maxlength="500"></textarea>`)}</div>`
@@ -321,7 +331,7 @@ const sticky: R<'sticky'> = (s, c) => {
   const wa = digits.length >= 8 ? `<a class="wab" href="https://wa.me/${digits}" target="_blank" rel="noopener" aria-label="واتساب">${ICON.wa}</a>` : '';
   const ms = { slow: 1.7, normal: 1, fast: 0.55 }[s.motionSpeed];
   if (s.style === 'mini') {
-    const pic = c.product?.images?.[0];
+    const pic = c.stickyImage ?? c.product?.images?.[0];
     const was = sel ? strike(sel) : null;
     const price = s.showPrice && shown > 0 ? `<small><span id="lp-sp">${e(money(c, shown))}</span>${was ? ` <s>${e(money(c, was))}</s>` : ''}</small>` : '';
     return `<div class="st" id="lp-sticky" data-k="mini" data-m="${s.motion}" style="--ms:${ms}"><a class="stm" href="#lp-form" data-go>${pic ? img(pic, 'sti') : ''}<span class="stx"><b>${e(c.product?.name ?? '')}</b>${price}</span><span class="btn">${e(s.text)}</span></a>${wa}</div>`;

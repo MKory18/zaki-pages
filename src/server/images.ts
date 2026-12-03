@@ -180,6 +180,15 @@ export function localizeImages(html: string): string {
       const r = ready(s);
       return r ? `"${r.variants?.length ? mainVariant(r.variants).webp : r.url480}"` : whole;
     }) + close);
+  // The product's pictures for search engines: our own copy as a full address, never the OMS's (it may be down).
+  out = out.replace(/(<script type="application\/ld\+json">)([\s\S]*?)(<\/script>)/, (_, open: string, json: string, close: string) =>
+    open + json.replace(/"(https?:\/\/[^"\s]+|\/m\/[\w-]+\.(?:png|jpe?g|gif|webp))"/g, (whole: string, src: string) => {
+      const s = unescape(src);
+      if (!compressible(s) || !/\.(png|jpe?g|gif|webp)(\?|$)|\/media\//i.test(s)) return whole;
+      const r = ready(s);
+      const url = r ? (r.variants?.length ? r.variants.at(-1)!.webp : r.url) : s;
+      return `"${url.startsWith('/') ? config.publicBase + url : src}"`;
+    }) + close);
   // The share preview: crawlers want a full address, and a light picture they fetch before giving up.
   out = out.replace(/<meta property="og:image" content="([^"]+)">/, (whole, src: string) => {
     const s = unescape(src);
