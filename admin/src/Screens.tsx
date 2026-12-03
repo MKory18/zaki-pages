@@ -111,6 +111,8 @@ export function Settings({ owner = false }: { owner?: boolean }) {
       <div className="field"><Toggle on={!!s.consentRequired} onChange={(v) => set('consentRequired', v)} label="طلب موافقة الزائر قبل تشغيل البكسل" /></div>
       <h4>الطلبات المكررة والتجريبية</h4>
       <div className="grid2"><Field label="نافذة الطلب المكرر بالساعات" hint="نفس الرقم على نفس المنتج خلال هذه المدة يُحجز ولا يصل لفريق التأكيد. 0 يوقف الفحص"><input type="number" dir="ltr" min={0} max={720} value={s.duplicateHours ?? 24} onChange={(e) => set('duplicateHours', Number(e.target.value))} /></Field><Field label="أرقام الطلبات التجريبية" hint="رقم بكل سطر. طلبات هذه الأرقام لا تصل لنظام الطلبات ولا تُحسب بالبكسل"><textarea dir="ltr" rows={3} value={(s.testPhones ?? []).join('\n')} onChange={(e) => set('testPhones', e.target.value.split('\n'))} /></Field></div>
+      <h4>طلبات المساعد الذكي</h4>
+      <div className="field"><Toggle on={!!s.botConfirmsAsNew} onChange={(v) => set('botConfirmsAsNew', v)} label="الطلبات التي يؤكدها المساعد تصل لنظام الطلبات كطلبات جديدة عادية" /><p className="hint">موافقة الزبون بالمحادثة لا تؤكد الطلب: يصل لفريق التأكيد كطلب جديد ويؤكدونه بالهاتف، ويخبر المساعدُ الزبونَ أن الفريق سيتصل به.</p></div>
       <button type="button" className="btn primary" onClick={async () => { setErr(''); try { setS(await api('/settings', 'PUT', s)); setMsg('تم الحفظ'); setTimeout(() => setMsg(''), 2000); } catch (e) { setErr((e as Error).message); } }}>حفظ</button> {msg && <span className="muted">{msg}</span>}{err && <p className="err-text">{err}</p>}
     </section>
     {owner && <OmsTokenCard />}

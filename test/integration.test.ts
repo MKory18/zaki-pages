@@ -1019,6 +1019,25 @@ test('chat: a clear yes confirms once in the OMS, after the customer heard the l
   assert.equal((await j(await chatGet(ch, ch.token))).state, 'CONFIRMED', 'a reload shows the confirmed order');
 });
 
+test('chat: with «الطلبات التي يؤكدها المساعد تصل كطلبات جديدة» on, the customer\'s yes leaves the order new in the OMS', async () => {
+  const before = await j(await admin('/settings'));
+  assert.equal(!!before.botConfirmsAsNew, false, 'off unless the owner turns it on');
+  const saved = await j(await admin('/settings', { method: 'PUT', body: JSON.stringify({ ...before, botConfirmsAsNew: true }) }));
+  assert.equal(saved.botConfirmsAsNew, true);
+  try {
+    const ch = await newChat();
+    await say(ch, 'يلا', ...review);
+    const yes = await say(ch, 'إي أكدولي الطلب', { tools: [{ name: 'request_order_confirmation', input: { customer_words: 'إي أكدولي الطلب' } }] }, { text: 'تمام ❤️ الفريق رح يتصل فيك ليأكد الطلب.' });
+    assert.equal(evs(yes, 'confirmed').length, 0, 'the chat does not say confirmed');
+    assert.match(JSON.stringify(claudeCalls.at(-1).messages.at(-1)), /stays a new order/);
+    const o = await mockOrder(ch.orderNumber);
+    assert.notEqual(o.status, 'CONFIRMED');
+    assert.equal((o.log ?? []).filter((l: string) => l.endsWith('تأكيد')).length, 0, 'no confirm call reached the OMS');
+    await say(ch, 'أكدوه', { tools: [{ name: 'request_order_confirmation', input: { customer_words: 'أكدوه' } }] }, { text: 'الفريق رح يتصل فيك.' });
+    assert.notEqual((await mockOrder(ch.orderNumber)).status, 'CONFIRMED', 'asking again changes nothing');
+  } finally { await admin('/settings', { method: 'PUT', body: JSON.stringify(before) }); }
+});
+
 test('chat: sizes and colours change per piece through the OMS door; a new offer needs a choice for each piece', async () => {
   const c = await j(await admin('/pages', { method: 'POST', body: JSON.stringify({ name: 'قميص مع سارة', slug: 'shirt-chat', productId: 'prod-shirt', structure: 'offer-first', design: 'cod-clean' }) }));
   const d = await j(await admin(`/pages/${c.id}`));
@@ -1557,6 +1576,26 @@ test('store page: from an ad, «اطلب الآن» opens the assistant, which t
   const pg = store.pages.find((p: any) => p.id === made.id);
   assert.equal(pg.chats, 1); assert.equal(pg.orders, 1); assert.equal(pg.confirmed, 1);
   assert.equal(store.orders.find((x: any) => x.orderNumber === placed.orderNumber).state, 'CONFIRMED');
+});
+
+test('store page: with «الطلبات التي يؤكدها المساعد تصل كطلبات جديدة» on, the assistant places the order and leaves it new', async () => {
+  const before = await j(await admin('/settings'));
+  await admin('/settings', { method: 'PUT', body: JSON.stringify({ ...before, botConfirmsAsNew: true }) });
+  try {
+    const made = await j(await admin('/store', { method: 'POST', body: JSON.stringify({ productId: 'prod-honey' }) }));
+    const r = await fetch(`${BASE}/lp-api/store-chat/${made.slug}`, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': 'Mozilla/5.0 (iPhone) Mobile', ...ipHdr() }, body: JSON.stringify({ offerId: 'of-h2' }) });
+    const ch = { ...(await j(r)), orderNumber: '' };
+    const phone = `079${String(Math.floor(1e6 + Math.random() * 8e6))}`;
+    await say(ch, `سامي علي، ${phone}، عمّان شارع المدينة 5`, { tools: [{ name: 'calculate_order_total', input: { offer_id: 'of-h2', city: 'عمّان' } }] }, { text: `ملخص طلبك: عبوتان، بتدفع 22 دينار عند الاستلام والتوصيل مجاني، لسامي علي ${phone} بعمّان شارع المدينة 5. هيك منثبّتلك الطلب؟` });
+    const yes = await say(ch, 'إي ثبتوه', { tools: [{ name: 'place_order', input: { full_name: 'سامي علي', phone, city: 'عمّان', address: 'شارع المدينة 5', offer_id: 'of-h2', customer_words: 'إي ثبتوه' } }] }, { text: 'تم ❤️ الفريق رح يتصل فيك ليأكد.' });
+    const placed = evs(yes, 'placed')[0];
+    assert.ok(placed?.orderNumber, 'the order is placed as before');
+    assert.equal(evs(yes, 'confirmed').length, 0, 'but not confirmed');
+    assert.match(JSON.stringify(claudeCalls.at(-1).messages.at(-1)), /stays a new order/);
+    const o = await mockOrder(placed.orderNumber);
+    assert.notEqual(o.status, 'CONFIRMED');
+    assert.equal((o.log ?? []).filter((l: string) => l.endsWith('تأكيد')).length, 0);
+  } finally { await admin('/settings', { method: 'PUT', body: JSON.stringify(before) }); }
 });
 
 // ── «عندك سؤال؟»: the assistant on a landing page before any order, in the OMS inbox from its first line ──

@@ -659,6 +659,8 @@ adminApp.put('/settings', need('owner'), async (c) => {
     consentRequired: !!b.consentRequired,
     testPhones: (Array.isArray(b.testPhones) ? b.testPhones : []).map((x) => String(x).replace(/\D/g, '').slice(-9)).filter((x) => x.length === 9).slice(0, 50),
     duplicateHours: Math.min(720, Math.max(0, Math.round(Number(b.duplicateHours ?? 24)) || 0)),
+    // The assistant's orders reach the order system as plain new orders; the team confirms them (chat.ts).
+    botConfirmsAsNew: !!b.botConfirmsAsNew,
   };
   run('UPDATE workspaces SET settings=? WHERE id=?', JSON.stringify(s), u.workspace_id);
   purgePage();
