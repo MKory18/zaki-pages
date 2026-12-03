@@ -264,3 +264,28 @@ export function rateLimit(key: string, limit: number, windowMs: number): { ok: b
     RETURNING count, reset_at`, key, now + windowMs, now, now)!;
   return { ok: row.count <= limit, retryAfter: Math.max(1, Math.ceil((row.reset_at - now) / 1000)) };
 }
+
+/**
+ * «إرشادات الخانات» became a form setting. The script that wrote them by hand into a page's own code (kamaa-water and
+ * albetchu-scars) would now draw every line twice, so that one script is taken out — only it: the page's other snippets
+ * (governorate buttons, Arabic digits, the button above the keyboard) stay as they are. The code before and after are both
+ * kept as versions in «الكود المخصص», so the owner can bring the old one back.
+ */
+export const HAND_HINTS = /<script>\(function\(\)\{function run\(\)\{var f=document\.querySelector\('form'\);if\(!f\|\|f\.dataset\.zk\)return;f\.dataset\.zk=1;\s*function hint\(n,ph,tx\)\{[\s\S]*?<\/script>\n?/g;
+export function dropHandHints(): number {
+  let n = 0;
+  for (const p of all(`SELECT id, workspace_id, custom_code FROM pages WHERE custom_code LIKE '%function hint(n,ph,tx)%'`)) {
+    const foot = String(p.custom_code).replace(HAND_HINTS, '');
+    if (foot === p.custom_code) continue;
+    const at = Date.now();
+    tx(() => {
+      run('INSERT INTO code_versions(id,workspace_id,scope,head,foot,by_email,created_at) VALUES(?,?,?,?,?,?,?)', uid(), p.workspace_id, p.id, '', p.custom_code, 'system', at - 1);
+      run('UPDATE pages SET custom_code=? WHERE id=?', foot, p.id);
+      run('INSERT INTO code_versions(id,workspace_id,scope,head,foot,by_email,created_at) VALUES(?,?,?,?,?,?,?)', uid(), p.workspace_id, p.id, '', foot, 'system', at);
+      audit(p.workspace_id, 'system', 'code.hints_to_setting', p.id, { before: p.custom_code.length, after: foot.length });
+    });
+    n++;
+  }
+  return n;
+}
+dropHandHints();

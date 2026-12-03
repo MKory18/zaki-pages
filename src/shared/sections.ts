@@ -113,6 +113,14 @@ const sectionVariants = [
      * records «ما انختار المقاس واللون»).
      */
     variantPicker: z.enum(['customer', 'hidden']).default('customer'),
+    /**
+     * «إرشادات الخانات» (shared/form-hints.ts): a line under the name, phone and address boxes and an example inside each.
+     * A text left unset is the product country's default; '' hides that one; `hints: false` hides them all.
+     */
+    hints: z.boolean().default(true),
+    hintName: z.string().max(80).optional(), exName: z.string().max(80).optional(),
+    hintPhone: z.string().max(80).optional(), exPhone: z.string().max(80).optional(),
+    hintAddress: z.string().max(80).optional(), exAddress: z.string().max(80).optional(),
     whatsappAfter: z.boolean().default(true),
     whatsappLabel: text(40, 'أكّد طلبك على واتساب'),
     whatsappMessage: text(300, 'مرحبًا، بدي أأكد طلبي رقم {رقم_الطلب}'),
@@ -147,6 +155,8 @@ const sectionVariants = [
   z.object({ ...base, type: z.literal('sticky'), text: text(40, 'اطلب الآن'),
     // mini: a small card with the product, its price and the button; bar: one wide button.
     style: z.enum(['mini', 'bar']).default('mini'),
+    /** The picture beside «اطلب» on the mini card; empty = the product's picture, else the gallery's first. */
+    image: imageUrl,
     showPrice: z.boolean().default(true),
     motion: z.enum(['none', 'bounce', 'sway']).default('none'),
     motionSpeed: z.enum(['slow', 'normal', 'fast']).default('normal') }),

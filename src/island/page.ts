@@ -16,7 +16,8 @@ interface Cfg {
   px: Px[];
   wa: { on: boolean; l: string; m: string; n: string };
   ms: { on: boolean; l: string; m: string; p: string };
-  up: { t: string; x: string; i: string; y: string; n: string };
+  /** r: the line under the bigger offer, in the country's words (absent on a page cached before it existed). */
+  up: { t: string; x: string; i: string; y: string; n: string; r?: string };
   ty: { t: string; m: string };
   cc: boolean;
   st?: boolean;
@@ -316,6 +317,12 @@ if (sticky && form && 'IntersectionObserver' in window) {
   io.observe(form);
   if (heroBuy) { sticky.setAttribute('data-away', ''); io.observe(heroBuy); }
 }
+// Its picture, when it does not load, is taken away: never a broken-image icon beside «اطلب».
+const stImg = $<HTMLImageElement>('#lp-sticky .sti');
+if (stImg) {
+  const drop = () => (stImg.closest('picture') ?? stImg).remove();
+  if (stImg.complete && stImg.currentSrc && !stImg.naturalWidth) drop(); else stImg.addEventListener('error', drop, { once: true });
+}
 
 // ── order form ──
 // AddToCart: the visitor chose something. InitiateCheckout: the visitor started typing.
@@ -521,7 +528,7 @@ function upsell(j: any, then: () => void) {
   // §5: the order has a size and colour per piece, so the new offer needs one for each of its pieces; the order's own come first.
   const up = vr && unitIds() ? resizePieces(vr, pieces.map((p) => p.slice()), countOf(o)) : null;
   const upErr = (k: string, m: string) => { const e = document.getElementById(`e-up${k}`); if (e) e.textContent = m; const w = $(`[data-f="up${k}"]`, root); if (w) m ? w.setAttribute('data-bad', '') : w.removeAttribute('data-bad'); };
-  root.innerHTML = `<div class="upc">${c.up.i ? '<img alt="" decoding="async">' : ''}<h3>${escapeText(c.up.t)}</h3>${c.up.x ? `<p>${escapeText(c.up.x)}</p>` : ''}<div class="upo"><div><b>${escapeText(o.name)}</b><small>بدل طلبك الحالي، مو فوقه</small></div><span>${escapeText(money(o.price, j.currency))}</span></div>${up ? `<div class="un">${piecesHtml(vr!, o, up, (x) => money(x, j.currency), 'up')}</div>` : ''}<div class="gerr" role="alert" hidden></div><button type="button" class="btn wide" data-y>${escapeText(c.up.y)}</button><button type="button" class="more" data-n>${escapeText(c.up.n)}</button></div>`;
+  root.innerHTML = `<div class="upc">${c.up.i ? '<img alt="" decoding="async">' : ''}<h3>${escapeText(c.up.t)}</h3>${c.up.x ? `<p>${escapeText(c.up.x)}</p>` : ''}<div class="upo"><div><b>${escapeText(o.name)}</b><small>${escapeText(c.up.r ?? 'بدل طلبك الحالي، مو فوقه')}</small></div><span>${escapeText(money(o.price, j.currency))}</span></div>${up ? `<div class="un">${piecesHtml(vr!, o, up, (x) => money(x, j.currency), 'up')}</div>` : ''}<div class="gerr" role="alert" hidden></div><button type="button" class="btn wide" data-y>${escapeText(c.up.y)}</button><button type="button" class="more" data-n>${escapeText(c.up.n)}</button></div>`;
   const pic = $<HTMLImageElement>('img', root); if (pic) pic.src = c.up.i;
   const yes = $<HTMLButtonElement>('[data-y]', root)!, err = $('.gerr', root)!;
   const close = () => { root.remove(); document.documentElement.style.overflow = ''; removeEventListener('keydown', onKey); form!.scrollIntoView({ block: 'center' }); then(); };

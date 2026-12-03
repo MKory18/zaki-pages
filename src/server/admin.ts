@@ -125,7 +125,12 @@ function omsFail(c: Context, e: unknown) {
 }
 
 adminApp.get('/products', async (c) => {
-  try { return c.json({ products: await omsFor(hereStore(c)).listProducts() }); } catch (e) { return omsFail(c, e); }
+  try {
+    const products = await omsFor(hereStore(c)).listProducts();
+    // Each product's picture is copied into /m/ now, so a page (its sticky card, its search-engine picture) never hot-links the OMS.
+    for (const p of products) { const src = p.images?.[0]; if (src && compressible(src)) ready(src); }
+    return c.json({ products });
+  } catch (e) { return omsFail(c, e); }
 });
 
 adminApp.get('/status', async (c) => {

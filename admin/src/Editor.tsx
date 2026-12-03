@@ -8,6 +8,7 @@ import { FIELDS, HINT } from './meta.ts';
 import { Field, FieldControl, ImageInput, Toggle } from './Fields.tsx';
 import { LOCKED_SECTIONS, SECTION_LABEL, SECTION_TYPES, SINGLETON, newSection, type PageContent, type Section, type SectionType } from '../../src/shared/sections.ts';
 import { DESIGNS } from '../../src/shared/designs.ts';
+import { hintDefault, isHintKey } from '../../src/shared/form-hints.ts';
 import { themeSchema } from '../../src/shared/sections.ts';
 import { ThemePanel, WeightChip } from './ThemePanel.tsx';
 import { SECTION_ICON, StylePanel } from './StylePanel.tsx';
@@ -280,7 +281,12 @@ export function Editor({ id, canPublish }: { id: string; canPublish: boolean }) 
             <div className="pane">
               {(insp === 'content' || current.type === 'thankyou' || current.type === 'sticky') ? <>
                 {current.type === 'offers' && <p className="note">الأسعار والكميات تأتي من نظام الطلبات، وتتغير هناك فقط.</p>}
-                {FIELDS[current.type].map((f) => <FieldControl key={f.k} f={f} value={(current as any)[f.k]} images={images} onChange={(v) => patchSection(current.id, (s) => ({ ...s, [f.k]: v }) as Section)} />)}
+                {FIELDS[current.type].filter((f) => !(current.type === 'form' && isHintKey(f.k) && current.hints === false)).map((f) => {
+                  // «إرشادات الخانات»: a text nobody edited yet shows the product country's default, the one the page shows.
+                  const own = (current as any)[f.k];
+                  const value = own === undefined && current.type === 'form' && isHintKey(f.k) ? hintDefault(f.k, product?.country) : own;
+                  return <FieldControl key={f.k} f={f} value={value} images={images} onChange={(v) => patchSection(current.id, (s) => ({ ...s, [f.k]: v }) as Section)} />;
+                })}
               </> : <StylePanel look={current.look} hasButton={['hero', 'form', 'offers', 'urgency', 'quiz', 'rail'].includes(current.type)} onChange={(look) => patchSection(current.id, (s) => ({ ...s, look }))} />}
             </div>
           </div> : <div className="empty-side"><span className="es-ic"><PencilLine size={22} /></span><b>اختر قسم لتعدّله</b><p>من القائمة، أو اكبس عليه بالمعاينة.</p><p className="hint">النصوص فيك تكتبها مباشرة فوق المعاينة.</p></div>}

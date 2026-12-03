@@ -1,4 +1,4 @@
-import { ensureSellingCore, type PageContent, type SectionOf } from '../../shared/sections.ts';
+import { ensureSellingCore, type PageContent, type Section, type SectionOf } from '../../shared/sections.ts';
 import { escapeHtml as e } from '../../shared/rich-text.ts';
 import { CURRENCY_AR } from '../../shared/money.ts';
 import { stripEmoji } from '../../shared/pixel-events.ts';
@@ -41,6 +41,16 @@ export interface RenderInput {
   preChat?: boolean;
 }
 
+/**
+ * The sticky card's picture, also the product's picture for search engines: the one chosen in the editor, else the
+ * product's (copied into /m/ like every picture of the page), else the page gallery's first.
+ */
+export function stickyImage(sections: Section[], product: OmsProduct | null): string {
+  const st = sections.find((s) => s.type === 'sticky') as SectionOf<'sticky'> | undefined;
+  const gallery = sections.find((s) => s.type === 'gallery' && s.enabled) as SectionOf<'gallery'> | undefined;
+  return st?.image || product?.images?.[0] || gallery?.images?.[0] || '';
+}
+
 function ctxFor(i: RenderInput): BlockCtx {
   const secs = i.content.sections.filter((s) => s.enabled);
   const objections = secs.find((s) => s.type === 'objections') as SectionOf<'objections'> | undefined;
@@ -48,6 +58,7 @@ function ctxFor(i: RenderInput): BlockCtx {
     mode: i.mode, product: i.product, geo: i.geo, whatsapp: i.brand.whatsapp, brand: i.brand, catalog: i.catalog,
     pageHasOffers: secs.some((s) => s.type === 'offers'), guarantee: objections?.guarantee ?? '', now: Date.now(),
     store: i.page.kind === 'store', hasHero: secs.some((s) => s.type === 'hero'),
+    stickyImage: stickyImage(i.content.sections, i.product),
   };
 }
 
@@ -88,7 +99,9 @@ export function renderPage(i: RenderInput): string {
     wa: { on: !!form?.whatsappAfter, l: form?.whatsappLabel ?? '', m: stripEmoji(form?.whatsappMessage ?? ''), n: i.brand.whatsapp },
     ms: { on: !!form?.messengerAfter, l: form?.messengerLabel ?? '', m: stripEmoji(form?.messengerMessage ?? ''), p: i.brand.messenger ?? '' },
     ty: { t: thanksOn?.title ?? 'تم تسجيل طلبك بنجاح', m: thanksOn?.message ?? 'سنتواصل معك قريبًا لتأكيد الطلب.' },
-    up: { t: thanks?.upsellTitle ?? 'لحظة! عرض خاص قبل ما نجهّز طلبك', x: thanks?.upsellText ?? '', i: thanks?.upsellImage || p?.images?.[0] || '', y: thanks?.upsellYes ?? 'أيوه، بدي العرض', n: thanks?.upsellNo ?? 'لا شكرًا' },
+    up: { t: thanks?.upsellTitle ?? 'لحظة! عرض خاص قبل ما نجهّز طلبك', x: thanks?.upsellText ?? '', i: thanks?.upsellImage || p?.images?.[0] || '', y: thanks?.upsellYes ?? 'أيوه، بدي العرض', n: thanks?.upsellNo ?? 'لا شكرًا',
+      // The line under the bigger offer, in the country's own words.
+      r: p?.country === 'JO' ? 'بدل طلبك، مش فوقه' : 'بدل طلبك الحالي، مو فوقه' },
     cc: !!i.brand.consentRequired,
     ad: i.attrDays ?? 7,
     st: i.page.kind === 'store',
@@ -105,8 +118,11 @@ export function renderPage(i: RenderInput): string {
   const t = i.content.theme;
   const finish = ` data-btn="${t.buttonStyle}" data-shadow="${t.shadow}" data-pattern="${t.pattern}"${t.animate ? ' data-anim' : ''}${t.pulse ? ' data-pulse' : ''}`;
   const firstImg = seo.image || p?.images?.[0] || '';
+  // The sticky card's picture first (finishPublic swaps each for its /m/ copy, as a full address).
+  const pic = stickyImage(i.content.sections, p);
+  const ldImages = pic ? [pic, ...(p?.images ?? []).filter((x) => x !== pic)] : p?.images ?? [];
   const ld = p ? jsonForScript({
-    '@context': 'https://schema.org', '@type': 'Product', name: p.name, description: p.description || undefined, image: p.images?.length ? p.images : undefined,
+    '@context': 'https://schema.org', '@type': 'Product', name: p.name, description: p.description || undefined, image: ldImages.length ? ldImages : undefined,
     offers: { '@type': 'Offer', price: p.offers.find((o) => o.isDefault)?.price ?? p.basePrice, priceCurrency: p.currency, availability: 'https://schema.org/InStock' },
   }) : '';
   return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
