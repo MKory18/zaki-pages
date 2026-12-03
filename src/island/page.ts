@@ -30,6 +30,8 @@ interface Cfg {
   vq?: Record<string, [number, number]>;
   /** «فتح الكيبورد عند الضغط على اطلب»: 1 on, 0 off; absent on a store page. Sent with the visit and the order. */
   af?: 0 | 1;
+  /** The form while typing: m = how it moves when a box is tapped, h = 1 the bar and the chat bubble step aside. Absent = as before. */
+  kb?: { m: 'up' | 'button' | 'none' | 'center'; h: 0 | 1 };
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = document) => r.querySelector<T>(s);
@@ -376,28 +378,119 @@ function saveLead() {
 }
 const LEAD_FIELDS = new Set(['full_name', 'phone', 'city']);
 
-// ── keyboard-aware scrolling: a focused box ends up in the middle of what the keyboard leaves visible ──
-// Waits for the keyboard (the visual viewport shrinking) where the browser reports it, else 300ms, then scrolls once.
+// ── the form while the customer types (the form's «حركة النموذج» and «إخفاء الشريط والفقاعة», c.kb) ──
+// Waits for the keyboard (the visual viewport shrinking) where the browser reports it, else 300ms, then moves once.
 // A newer focus cancels the wait of the one before; nothing loops, and every listener and timer is removed.
+//   center — the box in the middle of what the keyboard leaves: every page saved before the choice (and a page cached
+//            before c.kb existed), on a desk too, exactly as it always was;
+//   up     — the box (with its label) at the top of what is left, and «تأكيد الطلب» docked above the keyboard while
+//            the real one is out of sight;
+//   button — down until «تأكيد الطلب» sits above the keyboard, never so far that the box leaves the screen; docked if
+//            it still cannot be seen;
+//   none   — nothing: the phone does what it does.
+// The new choices act only on a touch screen: a desk never jumps.
 const TYPED = /^(text|tel|email|number|search|url)$/;
+const kb = c.kb ?? { m: 'center' as const, h: 0 as const };
+// A phone says one or the other (Android emulators and some stylus phones report a fine pointer or a hover); a desk
+// with a mouse says neither.
+const touch = matchMedia('(hover:none), (pointer:coarse)').matches;
+const vv = window.visualViewport;
+const seenTop = () => (vv ? vv.offsetTop : 0);
+const seenBottom = () => (vv ? vv.offsetTop + vv.height : innerHeight);
+const realSub = () => $<HTMLButtonElement>('#lp-sub');
 let kbCancel: (() => void) | null = null;
-function scrollAboveKeyboard(el: HTMLElement) {
+function afterKeyboard(el: HTMLElement, act: () => void) {
   kbCancel?.();
-  const vv = window.visualViewport;
-  let timer = 0;
-  const done = () => { kbCancel = null; clearTimeout(timer); vv?.removeEventListener('resize', fire); };
-  const fire = () => { done(); if (document.activeElement === el) el.scrollIntoView({ behavior: smooth(), block: 'center' }); };
-  vv?.addEventListener('resize', fire);
-  timer = window.setTimeout(fire, 300);
-  kbCancel = done;
+  if (kb.m === 'center') {
+    // As it always was: once, on the first resize or after 300ms.
+    let timer = 0;
+    const done = () => { kbCancel = null; clearTimeout(timer); vv?.removeEventListener('resize', fire); };
+    const fire = () => { done(); if (document.activeElement === el) act(); };
+    vv?.addEventListener('resize', fire);
+    timer = window.setTimeout(fire, 300);
+    kbCancel = done;
+    return;
+  }
+  // A keyboard opens in steps (and the number pad is shorter than the letters), and once it is open the browser
+  // scrolls the box back to the middle on its own: act once things settle, and again after every later step or
+  // scroll for two seconds. The customer's own finger on the screen ends it at once.
+  let settle = 0;
+  const go = () => { if (document.activeElement === el) act(); };
+  const again = () => { clearTimeout(first); clearTimeout(settle); settle = window.setTimeout(go, 120); };
+  const stop = () => kbCancel?.();
+  const first = window.setTimeout(go, 450);
+  const end = window.setTimeout(stop, 2000);
+  vv?.addEventListener('resize', again);
+  addEventListener('scroll', again, { passive: true });
+  addEventListener('touchstart', stop, { passive: true });
+  kbCancel = () => {
+    kbCancel = null; clearTimeout(settle); clearTimeout(first); clearTimeout(end);
+    vv?.removeEventListener('resize', again); removeEventListener('scroll', again); removeEventListener('touchstart', stop);
+  };
 }
 function typedBox(t: EventTarget | null): HTMLElement | null {
   if (t instanceof HTMLTextAreaElement) return t;
   return t instanceof HTMLInputElement && TYPED.test(t.type) && t.name !== 'website' ? t : null;
 }
+const inSight = (r: DOMRect) => r.top >= seenTop() + 2 && r.bottom <= seenBottom() - 2;
+function move(el: HTMLElement) {
+  if (kb.m === 'center') return el.scrollIntoView({ behavior: smooth(), block: 'center' });
+  const box = el.closest<HTMLElement>('.fld') ?? el;
+  const fromTop = box.getBoundingClientRect().top - seenTop() - 10;
+  // At once: a smooth glide is cut short by the browser's own scroll while the keyboard is still opening.
+  if (kb.m === 'up') { if (Math.abs(fromTop) > 2) window.scrollBy({ top: fromTop, behavior: 'instant' }); }
+  else if (kb.m === 'button') {
+    const sub = realSub();
+    if (!sub || (inSight(sub.getBoundingClientRect()) && inSight(box.getBoundingClientRect()))) return;
+    const down = sub.getBoundingClientRect().bottom - seenBottom() + 12;
+    const by = Math.min(down, fromTop);
+    if (by > 2) window.scrollBy({ top: by, behavior: 'instant' });
+  }
+}
+
+// «تأكيد الطلب» above the keyboard: a twin of the form's own button, shown only while a box is being typed in and the
+// real one is out of sight. Pressing it keeps the box's focus until the press is done, then submits the real form.
+let dock: HTMLButtonElement | null = null;
+let typing = false;
+function placeDock() {
+  if (!dock) return;
+  const sub = realSub();
+  const show = typing && !!sub && !sub.disabled && !inSight(sub.getBoundingClientRect());
+  dock.hidden = !show;
+  if (!show) return;
+  dock.textContent = sub!.textContent;
+  dock.style.transform = `translateY(${Math.round(seenBottom() - dock.offsetHeight - 8)}px)`;
+}
+let placing = 0;
+const placeSoon = () => { if (!placing) placing = requestAnimationFrame(() => { placing = 0; placeDock(); }); };
+if (form && touch && (kb.m === 'up' || kb.m === 'button')) {
+  dock = document.createElement('button');
+  dock.type = 'button'; dock.className = 'btn wide kbsub'; dock.hidden = true; dock.tabIndex = -1;
+  dock.addEventListener('pointerdown', (ev) => ev.preventDefault());
+  dock.addEventListener('mousedown', (ev) => ev.preventDefault());
+  dock.addEventListener('click', () => { const sub = realSub(); (document.activeElement as HTMLElement | null)?.blur(); sub?.click(); });
+  document.body.appendChild(dock);
+  vv?.addEventListener('resize', placeSoon);
+  vv?.addEventListener('scroll', placeSoon);
+  addEventListener('scroll', placeSoon, { passive: true });
+}
+/** A box took the cursor, or the last one let it go: the bar and the bubble step aside (if chosen), the dock follows. */
+function setTyping(on: boolean) {
+  typing = on;
+  if (kb.h === 1 && touch) on ? document.documentElement.setAttribute('data-typing', '') : document.documentElement.removeAttribute('data-typing');
+  placeSoon();
+}
 
 if (form) {
-  form.addEventListener('focusin', (ev) => { atc(); const box = typedBox(ev.target); if (box) scrollAboveKeyboard(box); });
+  form.addEventListener('focusin', (ev) => {
+    atc();
+    const box = typedBox(ev.target);
+    if (!box) return;
+    setTyping(true);
+    if (kb.m === 'center' || (touch && kb.m !== 'none')) afterKeyboard(box, () => { move(box); placeSoon(); });
+  });
+  // Moving from one box to the next is not leaving: the bar and the bubble come back once no box has the cursor.
+  form.addEventListener('focusout', () => setTimeout(() => { if (!typedBox(document.activeElement) || !form.contains(document.activeElement)) setTyping(false); }, 120));
   form.addEventListener('change', (ev) => {
     const t = ev.target as HTMLInputElement;
     if (pickUnit(t, pieces)) {

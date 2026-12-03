@@ -25,9 +25,12 @@ const productOf = (country: string, images = ['https://crm.example/api/public/me
   storeName: 'متجر', status: 'ACTIVE', storeActive: true, availableStock: 5,
   offers: [{ id: 'a', name: 'عبوة', quantity: 1, freeQuantity: 0, price: 10, listPrice: null, compareAtPrice: null, isDefault: true, deliveryIncluded: false, endsAt: null, sortOrder: 0 }],
 });
+// These pages were saved before «وين التلميح» existed (3/12): no `hintPlace`, the old motion — what every page on the
+// server is. A page made now starts on the owner's new choices (test/form-keyboard.test.ts).
+const saved = (s: Section): Section => (s.type === 'form' ? { ...s, hintPlace: undefined, motion: 'center', typingHide: false } : s);
 const contentFor = (p: OmsProduct, edit: (s: Section) => Section = (s) => s) => {
   const c = buildContent('offer-first', DESIGNS[0].id, p);
-  return { ...c, sections: c.sections.map(edit) };
+  return { ...c, sections: c.sections.map(saved).map(edit) };
 };
 const input = (p: OmsProduct, content: RenderInput['content'], mode: RenderInput['mode'] = 'public'): RenderInput => ({
   mode, page: { id: 'pg', slug: 'x', name: 'n' }, variant: 'a', content, product: p, geo: { country: p.country, regions: [] },

@@ -5,7 +5,7 @@ import type { OmsGeo, OmsOffer, OmsProduct } from '../../shared/oms-types.ts';
 import { PHONE_RULES } from '../../shared/phone-rules.ts';
 import { fontByKey } from '../../shared/fonts.ts';
 import { piecesHtml, variantsOf } from '../../shared/variants.ts';
-import { formHints } from '../../shared/form-hints.ts';
+import { formBoxes } from '../../shared/form-hints.ts';
 
 export interface BlockCtx {
   mode: 'public' | 'preview';
@@ -233,7 +233,7 @@ function field(id: string, label: string, control: string, hint = ''): string {
   const ctl = hint ? control.replace(/^(<(?:input|textarea)\b[^>]*)>/, `$1 aria-describedby="h-${id}">`) : control;
   return `<div class="fld" data-f="${id}"><label for="f-${id}">${label}</label>${ctl}${h}<div class="err" id="e-${id}"></div></div>`;
 }
-/** A box's example: the hints' when they are on (even '' — removed in the editor), else the box's own. */
+/** A box's placeholder: the hints' when there are any (even '' — removed in the editor), else the box's own. */
 const exampleOf = (own: string, hint: string | undefined) => (hint !== undefined ? hint : own);
 const phAttr = (v: string) => (v ? ` placeholder="${e(v)}"` : '');
 
@@ -281,24 +281,27 @@ const form: R<'form'> = (s, c) => {
   const vr = s.variantPicker === 'hidden' ? null : variantsOf(c.product);
   if (vr) picker += `<div class="un" id="lp-units" data-f="units">${piecesHtml(vr, sel, [], (x) => money(c, x))}<div class="err" id="e-units"></div></div>`;
   const city = cityField(c.geo?.regions ?? []);
-  // «إرشادات الخانات»: a line under each box and an example inside it, the country's unless the page has its own.
-  const h = formHints(s, c.product?.country);
+  // «إرشادات الخانات»: the hint inside the box with the example, under it, or hidden; the country's texts unless the
+  // page has its own. A page saved before the choice existed reads as it did (shared/form-hints.ts `formBoxes`).
+  const h = formBoxes(s, c.product?.country);
   // «خانة العنوان بس»: one box for the whole address, no city list; the team sets the region when confirming.
   const addressOnly = s.cityField === 'address';
   const where = addressOnly
-    ? field('address', 'العنوان', `<textarea id="f-address" name="address" autocomplete="street-address" maxlength="200" rows="2"${phAttr(exampleOf('المدينة، المنطقة، الشارع، أقرب معلم', h?.exAddress))}></textarea>`, h?.hintAddress)
-    : `${city}${field('address', 'العنوان', `<input id="f-address" name="address" autocomplete="street-address" maxlength="200"${phAttr(exampleOf('', h?.exAddress))}>`, h?.hintAddress)}`;
+    ? field('address', 'العنوان', `<textarea id="f-address" name="address" autocomplete="street-address" maxlength="200" rows="2"${phAttr(exampleOf('المدينة، المنطقة، الشارع، أقرب معلم', h.address.ph))}></textarea>`, h.address.below)
+    : `${city}${field('address', 'العنوان', `<input id="f-address" name="address" autocomplete="street-address" maxlength="200"${phAttr(exampleOf('', h.address.ph))}>`, h.address.below)}`;
   const opt = (mode: string) => (mode === 'optional' ? ' <small>(اختياري)</small>' : '');
-  const name = field('full_name', 'الاسم الكامل', `<input id="f-full_name" name="full_name" autocomplete="name" maxlength="80" data-first${phAttr(exampleOf('', h?.exName))}>`, h?.hintName);
-  const phone = field('phone', 'رقم الهاتف', `<input id="f-phone" name="phone" type="tel" inputmode="tel" dir="ltr" autocomplete="tel" maxlength="25"${phAttr(exampleOf(r?.example ?? '07xxxxxxxx', h?.exPhone))}>`, h?.hintPhone);
+  const name = field('full_name', 'الاسم الكامل', `<input id="f-full_name" name="full_name" autocomplete="name" maxlength="80" data-first${phAttr(exampleOf('', h.name.ph))}>`, h.name.below);
+  const phone = field('phone', 'رقم الهاتف', `<input id="f-phone" name="phone" type="tel" inputmode="tel" dir="ltr" autocomplete="tel" maxlength="25"${phAttr(exampleOf(r?.example ?? '07xxxxxxxx', h.phone.ph))}>`, h.phone.below);
+  // The hint inside the box: an Arabic sentence, read right to left even in the number box until a digit is typed.
+  const inside = h.inside ? ' data-hin' : '';
   const alt = s.altPhone !== 'hidden' ? field('alt_phone', `رقم هاتف بديل${opt(s.altPhone)}`, `<input id="f-alt_phone" name="alt_phone" type="tel" inputmode="tel" dir="ltr" maxlength="25" autocomplete="off">`) : '';
   const notes = s.notes !== 'hidden' ? (s.notes === 'optional'
     ? `<button type="button" class="more" data-more>+ إضافة ملاحظة (اختياري)</button><div hidden data-notes>${field('notes', 'ملاحظات', `<textarea id="f-notes" name="notes" maxlength="500"></textarea>`)}</div>`
     : field('notes', 'ملاحظات', `<textarea id="f-notes" name="notes" maxlength="500"></textarea>`)) : '';
   const initial = sel?.price ?? c.product?.basePrice ?? 0;
   const inner = isPreview(c)
-    ? `<div class="card">${picker}${name}${phone}${addressOnly ? where : city}<button class="btn wide" type="button"${ed(c, 'submitLabel')}>${e(s.submitLabel)}</button></div>`
-    : `<form id="lp-form" class="card ${s.formStyle}" novalidate data-alt="${s.altPhone}"${addressOnly ? ' data-addr-only' : ''} data-notes-mode="${s.notes}" data-submit="${e(s.submitLabel)}">
+    ? `<div class="card"${inside}>${picker}${name}${phone}${addressOnly ? where : city}<button class="btn wide" type="button"${ed(c, 'submitLabel')}>${e(s.submitLabel)}</button></div>`
+    : `<form id="lp-form" class="card ${s.formStyle}" novalidate data-alt="${s.altPhone}"${addressOnly ? ' data-addr-only' : ''}${inside} data-notes-mode="${s.notes}" data-submit="${e(s.submitLabel)}">
 ${picker}<div class="row2">${name}${phone}</div>${alt}${where}${notes}
 <div class="hp" aria-hidden="true"><input name="website" tabindex="-1" autocomplete="off"></div>
 <div class="sum" id="lp-sum"><div class="tot"><span>المجموع</span><span id="lp-total">${e(money(c, initial))}</span></div><div class="n" id="lp-del">${sel?.deliveryIncluded ? 'السعر شامل التوصيل' : 'تظهر أجرة التوصيل بعد اختيار المدينة'}</div></div>

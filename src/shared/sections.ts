@@ -3,6 +3,7 @@
 import { z } from 'zod';
 import { sanitizeRich, richVisibleLength, MAX_RICH_LENGTH } from './rich-text.ts';
 import { FONT_KEYS } from './rich-text.ts';
+import { FORM_MOTIONS } from './form-hints.ts';
 
 export const CONTENT_VERSION = 1;
 
@@ -121,6 +122,19 @@ const sectionVariants = [
     hintName: z.string().max(80).optional(), exName: z.string().max(80).optional(),
     hintPhone: z.string().max(80).optional(), exPhone: z.string().max(80).optional(),
     hintAddress: z.string().max(80).optional(), exAddress: z.string().max(80).optional(),
+    /**
+     * THE FORM WHILE THE CUSTOMER TYPES (the owner, 3/12: «النموذج بينزل لتحت فبيختفي زر تأكيد الطلب»). Every default
+     * below is what a page saved before showed and did, so no page changes by itself; a NEW page gets the owner's
+     * choices from `SEEDS.form`.
+     *   · `hintPlace` — the hint inside the box with the example, under it, or hidden. Unset = the old `hints` switch.
+     *   · `examples` — the example inside the box, or none.
+     *   · `motion` — how the form moves when a box is tapped on a phone (shared/form-hints.ts `FormMotion`).
+     *   · `typingHide` — the «اطلب الآن» bar and the chat bubble step aside while a box is being typed in.
+     */
+    hintPlace: z.enum(['inside', 'below', 'hidden']).optional(),
+    examples: z.boolean().default(true),
+    motion: z.enum(FORM_MOTIONS).default('center'),
+    typingHide: z.boolean().default(false),
     whatsappAfter: z.boolean().default(true),
     whatsappLabel: text(40, 'أكّد طلبك على واتساب'),
     whatsappMessage: text(300, 'مرحبًا، بدي أأكد طلبي رقم {رقم_الطلب}'),
@@ -314,6 +328,9 @@ function rid(): string {
 
 const SEEDS: Partial<Record<SectionType, Record<string, unknown>>> = {
   announcement: { text: 'توصيل لجميع المحافظات' },
+  // A new page's form while the customer types (the owner, 3/12): the example shown, the hint inside the box, the form
+  // goes up with «تأكيد الطلب» kept above the keyboard, and the bar and the chat bubble step aside.
+  form: { examples: true, hintPlace: 'inside', motion: 'up', typingHide: true },
   benefits: { items: [{ title: 'جودة مضمونة', text: '' }, { title: 'توصيل سريع', text: '' }, { title: 'دفع عند الاستلام', text: '' }] },
   reviews: { items: [] },
   faq: { items: [{ q: 'كيف أدفع؟', a: 'تدفع نقدًا عند استلام طلبك.' }] },

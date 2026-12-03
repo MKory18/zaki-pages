@@ -108,6 +108,9 @@ export function renderPage(i: RenderInput): string {
     ...(i.preChat && i.page.kind !== 'store' ? { pc: true } : {}),
     // «فتح الكيبورد عند الضغط على اطلب»: 1/0 on a landing page (the visit and the order are counted under it); absent on a store page.
     ...(i.page.kind !== 'store' ? { af: form?.autoFocus === true ? 1 : 0 } : {}),
+    // The form while the customer types: how it moves, and whether the bar and the chat bubble step aside. Absent on a
+    // store page (no form) and on a page cached before it existed — the island then does what it always did.
+    ...(i.page.kind !== 'store' && form ? { kb: { m: form.motion, h: form.typingHide ? 1 : 0 } } : {}),
   } : null;
   // Sizes and colours: the island redraws one picker per piece. Left out entirely for a product without them, and for a
   // form that hides them (the team asks on the call).
