@@ -37,8 +37,12 @@ const MAX_ROUNDS = 6;
 const BLANK = 'عذرًا، ما وصلني الرد منيح. فيك تعيد رسالتك؟ وإذا بتحب بحوّلك لحدا من الفريق.';
 const SYSTEM_NOTE = '(رسالة من النظام)';
 
-/** This many off-topic customer messages in a row close the conversation; one on-topic message starts the count again. */
-export const OFFTOPIC_LIMIT = 10;
+/**
+ * This many off-topic customer messages in a row close the conversation; one on-topic message starts the count again.
+ * A customer who is fooling around or abusive (TROLL) closes it at once (the owner, 30/11: «لازم تسوي كتم للعميل اذا طلع برا
+ * الموضوع او لاحظت انو ممكن يكون يتهبل»).
+ */
+export const OFFTOPIC_LIMIT = 3;
 /** The last thing a blocked conversation says, once. Neutral: the order stays exactly as it was. */
 export const BLOCKED_LINE = 'شكرًا إلك 🙏 هالمحادثة انسكّرت هون، وفريقنا بيتواصل معك إذا في شي بخصوص طلبك.';
 /** What the customer's screen is told: a blocked conversation is simply closed. */
@@ -269,7 +273,8 @@ export async function runTurn(s: Row, text: string, cid: string, emit: Emit): Pr
     const addon = addonOf(s);
     const [topic] = await Promise.all([topicOf(s, lastSaid, text), current(s.id).mode !== 'intake' ? noticeOutsideChange(s, addon, emit) : null]);
     const ctx: Ctx = { s, addon, userText: text, userMsgId, emit, close: false };
-    if (countTopic(s.id, topic) >= OFFTOPIC_LIMIT) { block(ctx); return; }
+    if (topic === 'troll') { block(ctx, 'troll'); return; }
+    if (countTopic(s.id, topic) >= OFFTOPIC_LIMIT) { block(ctx, 'off'); return; }
     await converse(ctx);
     if (ctx.close && OPEN.has(current(s.id).state)) setState(s.id, 'CLOSED');
   } finally {
@@ -280,8 +285,8 @@ export async function runTurn(s: Row, text: string, cid: string, emit: Emit): Pr
 }
 
 // ── staying on topic: the model labels each customer message in its own small request ──
-/** 'on', 'off', or null when the model could not tell (then the count stays where it is). */
-async function topicOf(s: Row, lastSaid: string, text: string): Promise<'on' | 'off' | null> {
+/** 'on', 'off', 'troll', or null when the model could not tell (then the count stays where it is). */
+async function topicOf(s: Row, lastSaid: string, text: string): Promise<'on' | 'off' | 'troll' | null> {
   let product = '';
   try { product = (JSON.parse(s.order_json) as ChatOrder).items[0]?.name ?? ''; } catch { /* no product name */ }
   try {
@@ -289,26 +294,27 @@ async function topicOf(s: Row, lastSaid: string, text: string): Promise<'on' | '
       { role: 'system', content: TOPIC_PROMPT },
       { role: 'user', content: `Product: ${product}\nThe assistant's last message: «${lastSaid.slice(0, 500)}»\nThe customer's message: «${text}»` },
     ], [], () => {}, { maxTokens: 400, temperature: 0, timeoutMs: 20_000 });
-    const m = /\b(ON|OFF)\b/i.exec(r.content);
-    return m ? (m[1].toUpperCase() === 'OFF' ? 'off' : 'on') : null;
+    const m = /\b(ON|OFF|TROLL)\b/i.exec(r.content);
+    return m ? (m[1].toLowerCase() as 'on' | 'off' | 'troll') : null;
   } catch { return null; }
 }
 
 /** Off-topic adds one; on-topic starts again from zero. Returns the run of off-topic messages so far. */
-function countTopic(id: string, topic: 'on' | 'off' | null): number {
+function countTopic(id: string, topic: 'on' | 'off' | 'troll' | null): number {
   if (topic === 'off') run('UPDATE chat_sessions SET offtopic=offtopic+1 WHERE id=?', id);
   else if (topic === 'on') run('UPDATE chat_sessions SET offtopic=0 WHERE id=?', id);
   return Number(current(id).offtopic);
 }
 
 /** The assistant stops: one neutral line, the chat closes, the team hears it. The order is not touched. */
-function block(ctx: Ctx) {
+function block(ctx: Ctx, why: 'off' | 'troll') {
   const { s } = ctx, now = Date.now();
   run('UPDATE chat_sessions SET blocked_at=?, updated_at=? WHERE id=?', now, now, s.id);
   addMsg(s.id, { role: 'assistant', content: BLOCKED_LINE }, BLOCKED_LINE);
   ctx.emit('bubble', { text: BLOCKED_LINE, quick: [] });
   if (!s.sandbox) audit(s.workspace_id, 'المساعد الذكي', 'chat.blocked', s.order_number);
-  teamNote(s, `🚫 محادثة سارة انسكّرت لحالها: ${OFFTOPIC_LIMIT} رسائل ورا بعض خارج الموضوع.\nالطلب ما تغيّر. فيكن تفكّوا الحظر من «المساعد الذكي» ← «المحادثات».`);
+  const reason = why === 'troll' ? 'الزبون عم يتهبّل أو يغلط' : `${OFFTOPIC_LIMIT} رسائل ورا بعض خارج الموضوع`;
+  teamNote(s, `🚫 محادثة سارة انسكّرت لحالها: ${reason}.\nالطلب ما تغيّر. فيكن تفكّوا الحظر من «المساعد الذكي» ← «المحادثات».`);
 }
 
 /** An admin lets the conversation go on: the count starts from zero and the assistant hears it from the system. */
