@@ -336,7 +336,8 @@ export function handleOmsEvent(event: string, data: Record<string, any>): void {
   if (event === 'order.shipped') { run(`UPDATE orders SET oms_state='shipped' WHERE id=?`, o.id); return; }
   if (!field) return;
   run('UPDATE orders SET oms_state=? WHERE id=?', field, o.id);
-  bumpStats(o.page_id, o.variant, field, 0, today(o.created_at));
+  // Counted once per state: the order-status hook (public.ts) may have recorded this one already.
+  if (o.oms_state !== field) bumpStats(o.page_id, o.variant, field, 0, today(o.created_at));
   if (field === 'confirmed' || field === 'delivered') {
     enqueueConversions(o.id, field, typeof data.total === 'number' ? data.total : o.total, data.currency ?? o.currency);
   }
