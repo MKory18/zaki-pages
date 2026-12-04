@@ -3,7 +3,7 @@
 import { streamSSE } from 'hono/streaming';
 import { get, rateLimit } from './db.ts';
 import { hasAiKey } from './ai-key.ts';
-import { omsFor } from './oms.ts';
+import { omsFor, showsHidden } from './oms.ts';
 import { storeOfPage } from './stores.ts';
 import { config } from './config.ts';
 import { omsAttribution } from '../shared/attribution.ts';
@@ -81,7 +81,7 @@ publicApp.post('/lp-api/store-chat/:slug', async (c) => {
     try { on = preChatEnabled(servedContent(page, b.variant), page); } catch { /* an unreadable page: off */ }
     if (!on) return c.json({ error: 'الصفحة غير موجودة' }, 404);
   }
-  const product = await omsFor(storeOfPage(page)).product(page.product_id).catch(() => null);
+  const product = await omsFor(storeOfPage(page)).product(page.product_id, showsHidden(page)).catch(() => null);
   if (!product || product.status !== 'ACTIVE' || !product.storeActive) return c.json({ error: 'هذا المنتج غير متاح للطلب حاليًا' }, 409);
   // The ad this visit came from, shaped for the OMS; kept with the session for the order, never shown to the model.
   const attribution = omsAttribution(b.attr, `${config.publicBase}/lp/${page.slug}`) as Record<string, string>;

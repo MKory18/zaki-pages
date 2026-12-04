@@ -13,6 +13,11 @@ export interface OmsOffer {
   deliveryIncluded: boolean;
   endsAt: string | null;
   sortOrder: number;
+  /**
+   * A hidden offer («2 + 1 مجاناً» kept for the OMS chat bot): listed only when asked with `include_hidden=1`, which
+   * also marks every offer `hidden: true|false`. Absent from an older OMS and from a read without the flag.
+   */
+  hidden?: boolean;
 }
 
 /** A store of the OMS as a landing key sees it (`GET /stores`): what «أضف بلد / أضف متجر» lists. */

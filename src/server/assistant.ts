@@ -2,7 +2,7 @@
 // the real OMS for customers, and a sandbox that copies the OMS's answers for the owner's test chats.
 import { z } from 'zod';
 import { get, run } from './db.ts';
-import { omsFor } from './oms.ts';
+import { omsFor, pageShowsHidden } from './oms.ts';
 import { pageStore, rowStore } from './stores.ts';
 import { SYSTEM_PROMPT } from './chat-prompt.ts';
 import type { ChatAction, ChatOrder } from '../shared/oms-types.ts';
@@ -103,9 +103,10 @@ export class SandboxRefused extends Error {
 }
 
 /** A practice order on a real product: real offers, real regions, real prices from the OMS quote, and no order written anywhere. */
-export async function sandboxOrder(country: string, productId: string, offerId: string, city: string, address: string, keep?: Pick<ChatOrder, 'orderNumber' | 'createdAt' | 'confirmationStatus'>, units: string[] = []): Promise<ChatOrder> {
+export async function sandboxOrder(country: string, productId: string, offerId: string, city: string, address: string, keep?: Pick<ChatOrder, 'orderNumber' | 'createdAt' | 'confirmationStatus'>, units: string[] = [], hidden = false): Promise<ChatOrder> {
   const oms = omsFor(country);
-  const p = await oms.product(productId);
+  // `hidden`: the test chat's page shows its hidden offers (its own «إظهار العرض المخفي»); a product's test chat never does.
+  const p = await oms.product(productId, hidden);
   if (!p) throw new SandboxRefused(404, 'المنتج غير موجود');
   const offer = p.offers.find((o) => o.id === offerId) ?? p.offers.find((o) => o.isDefault) ?? p.offers[0];
   // Sizes and colours are checked and priced by the real quote (§3), as the real door would.
@@ -126,7 +127,7 @@ export async function sandboxOrder(country: string, productId: string, offerId: 
 }
 
 /** The same answers and refusals the OMS chat door gives, kept on the test session only. */
-function sandboxDoor(read: () => ChatOrder, country: string): Door {
+function sandboxDoor(read: () => ChatOrder, country: string, hidden = false): Door {
   const oms = omsFor(country);
   return {
     order: async () => read(),
@@ -154,16 +155,16 @@ function sandboxDoor(read: () => ChatOrder, country: string): Door {
       if (!o.editable) throw new SandboxRefused(409, 'ما عاد ينفع تعديل هالطلب');
       const keep = { orderNumber: o.orderNumber, createdAt: o.createdAt, confirmationStatus: status };
       if (action === 'address') {
-        const p = await oms.product(item.productId);
+        const p = await oms.product(item.productId, hidden);
         const regions = p ? (await oms.geo(p.country))?.regions ?? [] : [];
         if (!regions.some((r) => r.name === b.city)) throw new SandboxRefused(400, 'يرجى اختيار المدينة من القائمة.', { city: 'يرجى اختيار المدينة من القائمة.' });
-        return { order: await sandboxOrder(country, item.productId, item.offerId, String(b.city), String(b.address ?? ''), keep, held) };
+        return { order: await sandboxOrder(country, item.productId, item.offerId, String(b.city), String(b.address ?? ''), keep, held, hidden) };
       }
       if (!o.offers.some((x) => x.id === b.offerId)) throw new SandboxRefused(404, 'العرض غير متاح');
       // §8: an order with a choice per piece needs one for every piece of the new offer.
       const asked = Array.isArray(b.units) ? (b.units as { variantId?: unknown }[]).map((u) => String(u?.variantId ?? '')) : null;
       if (vr && held.length && !asked) throw new SandboxRefused(400, chooseMessage(vr), { units: chooseMessage(vr) });
-      return { order: await sandboxOrder(country, item.productId, String(b.offerId), o.customer.city, o.customer.address, keep, vr ? asked ?? [] : []) };
+      return { order: await sandboxOrder(country, item.productId, String(b.offerId), o.customer.city, o.customer.address, keep, vr ? asked ?? [] : [], hidden) };
     },
   };
 }
@@ -171,7 +172,7 @@ function sandboxDoor(read: () => ChatOrder, country: string): Door {
 export function doorFor(s: Record<string, any>, addon: string): Door {
   // The conversation's store: its page's, and the token that goes with it.
   const cc = rowStore(s);
-  if (s.sandbox) return sandboxDoor(() => JSON.parse(get('SELECT order_json FROM chat_sessions WHERE id=?', s.id)!.order_json), cc);
+  if (s.sandbox) return sandboxDoor(() => JSON.parse(get('SELECT order_json FROM chat_sessions WHERE id=?', s.id)!.order_json), cc, pageShowsHidden(s.page_id));
   const oms = omsFor(cc);
   return {
     order: () => oms.chatOrder(s.order_number, addon),

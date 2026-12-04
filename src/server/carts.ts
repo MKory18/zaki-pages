@@ -4,7 +4,7 @@
 import { all, run, type Row } from './db.ts';
 import { decrypt } from './secrets.ts';
 import { config } from './config.ts';
-import { omsFor, OmsDown, OmsRejected } from './oms.ts';
+import { omsFor, OmsDown, OmsRejected, showsHidden } from './oms.ts';
 import { rowStore } from './stores.ts';
 import { omsAttribution, type OmsAttribution } from '../shared/attribution.ts';
 
@@ -34,13 +34,13 @@ export function retryCartsNow(): number {
 export async function drainCarts(limit = 25): Promise<number> {
   const now = Date.now();
   let sent = 0;
-  const due = all(`SELECT l.*, p.name page_name, p.slug, p.product_id FROM leads l JOIN pages p ON p.id=l.page_id
+  const due = all(`SELECT l.*, p.name page_name, p.slug, p.product_id, p.show_hidden_offers FROM leads l JOIN pages p ON p.id=l.page_id
     WHERE l.status='new' AND l.recovered_at IS NULL AND l.updated_at<? AND (l.oms_synced_at IS NULL OR l.oms_synced_at<l.updated_at) AND l.oms_next_at<=?
     ORDER BY l.updated_at LIMIT ?`, now - quietMs(), now, limit);
   for (const l of due) {
     // The cart's store (its page's): its token; and its country, the one it is stamped with in the OMS.
     const oms = omsFor(rowStore(l)), cc = oms.country;
-    const product = l.product_id ? await oms.product(l.product_id).catch(() => null) : null;
+    const product = l.product_id ? await oms.product(l.product_id, showsHidden(l)).catch(() => null) : null;
     let name = '', phone = '';
     try { name = decrypt(l.name_enc); phone = decrypt(l.phone_enc); } catch { continue; }
     // The same optional object an order carries (contract «pages.abandoned-cart-with-attribution»), cleaned again on the way out.
