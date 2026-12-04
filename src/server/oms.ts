@@ -119,6 +119,16 @@ export function productBelongs(p: { country?: string | null }, cc: string): bool
 }
 
 /**
+ * «إظهار العرض المخفي» (pages.show_hidden_offers): this page reads its product with the OMS's hidden offers
+ * (`include_hidden=1`, contract §1). Off on every page unless the owner turned it on, and off for anything that is not a page.
+ */
+export const showsHidden = (page: { show_hidden_offers?: unknown } | null | undefined): boolean => Number(page?.show_hidden_offers ?? 0) === 1;
+/** The same switch, for a row that only knows its page's id (a chat, a cart). */
+export const pageShowsHidden = (pageId: string | null | undefined): boolean => !!pageId && showsHidden(get('SELECT show_hidden_offers FROM pages WHERE id=?', pageId));
+/** A product as a page without the switch sees it: never an offer the OMS marks hidden, whatever it sent. */
+const dropHidden = (p: OmsProduct): OmsProduct => (p.offers?.some((o) => o.hidden === true) ? { ...p, offers: p.offers.filter((o) => o.hidden !== true) } : p);
+
+/**
  * The OMS, as one store sees it: every call carries that store's token (and `pin`, the key a retry must reuse). The
  * store's country keeps its products to that country; a key bound to the store (on the OMS) keeps them to the store.
  */
@@ -131,8 +141,15 @@ export function omsFor(store: string, pin?: string | null) {
     country: cc,
     store: sid,
     /** This store's products. An every-country key lists all countries: only this store's country's are kept. */
-    listProducts: () => call<{ products: OmsProduct[] }>(key, 'GET', '/products', undefined, {}, 20_000).then((r) => r.products.filter((p) => productBelongs(p, cc))),
-    product: (id: string) => cached(`p:${sid}:${id}`, TTL, () => call<OmsProduct>(key, 'GET', `/products/${encodeURIComponent(id)}`), legacy ? `p:${id}` : undefined),
+    listProducts: () => call<{ products: OmsProduct[] }>(key, 'GET', '/products', undefined, {}, 20_000).then((r) => r.products.filter((p) => productBelongs(p, cc)).map(dropHidden)),
+    /**
+     * One product. `hidden`: the page's «إظهار العرض المخفي» (`showsHidden(page)`): asked with `include_hidden=1` and
+     * kept under its own cache key (`ph:`), so a page without the switch never reads a snapshot that holds hidden offers.
+     * Without it `include_hidden` is never sent, and an offer marked hidden is dropped all the same.
+     */
+    product: (id: string, hidden = false) => (hidden
+      ? cached(`ph:${sid}:${id}`, TTL, () => call<OmsProduct>(key, 'GET', `/products/${encodeURIComponent(id)}?include_hidden=1`))
+      : cached(`p:${sid}:${id}`, TTL, () => call<OmsProduct>(key, 'GET', `/products/${encodeURIComponent(id)}`), legacy ? `p:${id}` : undefined).then((p) => (p ? dropHidden(p) : p))),
     geo: (country: string) => cached(`g:${sid}:${country}`, 3600_000, () => call<OmsGeo>(key, 'GET', `/geo/${encodeURIComponent(country)}`), legacy ? `g:${country}` : undefined),
     /** §3. `units`: one variant id per piece (paid first, then free); left out, the quote is the offer's base price. */
     quote: ({ units, ...q }: { productId: string; offerId: string; city: string; units?: string[] }) =>
@@ -166,7 +183,7 @@ export const chatUpdatesWith = (token: string, after: string) =>
 /** A product's snapshot changed in the OMS: forgotten under every country. */
 export function invalidate(productId?: string) {
   for (const k of mem.keys()) {
-    if (!k.startsWith('p:')) continue;
+    if (!k.startsWith('p:') && !k.startsWith('ph:')) continue;
     if (!productId || k.endsWith(`:${productId}`)) mem.delete(k);
   }
 }

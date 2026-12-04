@@ -2,7 +2,7 @@
 // and places it through the same pipeline as the landing form: same checks, OMS pricing, pixels, Telegram.
 import { audit, bumpDims, get, run, uid, type Row } from './db.ts';
 import { fbcOf } from './capi-outcome.ts';
-import { omsFor } from './oms.ts';
+import { omsFor, showsHidden } from './oms.ts';
 import { storeOfPage } from './stores.ts';
 import { placeOrder, type PlaceResult } from './services.ts';
 import { cartBecameOrder } from './carts.ts';
@@ -41,7 +41,7 @@ export interface IntakeFields { full_name: string; phone: string; city: string; 
 export async function placeChatOrder(s: Row, f: IntakeFields): Promise<PlaceResult | { kind: 'refused'; error: string }> {
   const page = get('SELECT * FROM pages WHERE id=?', s.page_id);
   if (!page?.product_id) return { kind: 'refused', error: 'This page is not linked to a product.' };
-  const product = await omsFor(storeOfPage(page)).product(page.product_id);
+  const product = await omsFor(storeOfPage(page)).product(page.product_id, showsHidden(page));
   if (!product || product.status !== 'ACTIVE' || !product.storeActive) return { kind: 'refused', error: 'The product cannot be ordered right now. Offer transfer_to_human.' };
   if (!product.offers.some((o) => o.id === f.offer_id)) return { kind: 'refused', error: 'Unknown offer id: use one of the offers from get_product_information.' };
   if (!isValidPhone(f.phone, product.country)) return { kind: 'refused', error: `The phone number is not valid: ${phoneError(product.country)} Ask the customer to write it again.` };

@@ -6,7 +6,7 @@ import { all, audit, get, rateLimit, run, tx, uid, type Row } from './db.ts';
 import { config } from './config.ts';
 import { domainToken, encrypt, hashPassword, secretHint, decrypt, sha256, signPreview, verifyPassword } from './secrets.ts';
 import type { OmsStore } from '../shared/oms-types.ts';
-import { invalidate, omsFor, OmsDown, OmsRejected, pingOms, productBelongs, tokenCountries, tokenStores, type Oms } from './oms.ts';
+import { invalidate, omsFor, OmsDown, OmsRejected, pingOms, productBelongs, showsHidden, tokenCountries, tokenStores, type Oms } from './oms.ts';
 import { clearOmsToken, omsToken, omsTokenProblem, omsTokenView, saveOmsToken } from './oms-token.ts';
 import { activeCountry, addCountry, countries, countryName, isCountry, orDefault, removeCountry, removeCountryProblem } from './countries.ts';
 import { activeStore, addStore, allStores, isStore, linkOmsStore, removeStore, removeStoreProblem, renameStore, storeById, storeCountry, storeNameProblem, storeOfPage, storesOf } from './stores.ts';
@@ -148,7 +148,7 @@ function summary(p: Row) {
   const draft = JSON.parse(p.draft);
   const design = draft.theme?.design ?? '';
   return {
-    id: p.id, slug: p.slug, name: p.name, kind: p.kind ?? 'landing', country: p.country ?? '', store: storeOfPage(p), productId: p.product_id, status: p.status, publishAt: p.publish_at, publishedAt: p.published_at, updatedAt: p.updated_at,
+    id: p.id, slug: p.slug, name: p.name, kind: p.kind ?? 'landing', country: p.country ?? '', store: storeOfPage(p), productId: p.product_id, showHiddenOffers: showsHidden(p), status: p.status, publishAt: p.publish_at, publishedAt: p.published_at, updatedAt: p.updated_at,
     hasUnpublished: p.status === 'published' && p.live !== p.draft, design, designName: designById(design)?.name ?? '', accent: draft.theme?.accent ?? '#0f766e',
     thumb: thumbOf(p.live || p.draft), views7: s.v, orders7: s.o, revenue7: s.r,
   };
@@ -222,7 +222,7 @@ adminApp.put('/pages/:id/draft', need('editor'), async (c) => {
   if (b.baseRev !== p.rev) return c.json({ error: 'الصفحة تعدّلت من نافذة أخرى', code: 'CONFLICT', rev: p.rev }, 409);
   const parsed = contentSchema.safeParse(b.content);
   if (!parsed.success) return c.json({ error: contentRefusal(parsed.error, b.content) }, 400);
-  const product = p.product_id ? await omsFor(storeOfPage(p)).product(p.product_id) : null;
+  const product = p.product_id ? await omsFor(storeOfPage(p)).product(p.product_id, showsHidden(p)) : null;
   const refused = countdownRefused(parsed.data, product);
   if (refused) return c.json({ error: refused }, 400);
   const u = c.get('user');
@@ -235,7 +235,7 @@ adminApp.put('/pages/:id/draft', need('editor'), async (c) => {
 
 const renderCtx = async (p: Row, content: PageContent) => {
   const oms = omsFor(storeOfPage(p));
-  const product = p.product_id ? await oms.product(p.product_id) : null;
+  const product = p.product_id ? await oms.product(p.product_id, showsHidden(p)) : null;
   const geo = product ? await oms.geo(product.country) : null;
   return { mode: 'preview' as const, page: p as any, variant: 'a' as const, content, product, geo, brand: brandOf(p.workspace_id), catalog: catalogFor(p.workspace_id, p.id), pixels: [], canonical: '', islandSrc: '' };
 };
@@ -283,7 +283,7 @@ adminApp.post('/pages/:id/publish', need('publisher'), async (c) => {
   const p = pageOf(c);
   if (!p) return c.json({ error: 'الصفحة غير موجودة' }, 404);
   if (!p.product_id) return c.json({ error: 'اربط الصفحة بمنتج قبل النشر حتى تستقبل طلبات' }, 400);
-  const product = await omsFor(storeOfPage(p)).product(p.product_id);
+  const product = await omsFor(storeOfPage(p)).product(p.product_id, showsHidden(p));
   if (!product) return c.json({ error: 'تعذر قراءة المنتج من نظام الطلبات' }, 400);
   const refused = countdownRefused(parseStored(p.draft), product);
   if (refused) return c.json({ error: refused }, 400);
@@ -418,7 +418,8 @@ adminApp.delete('/pages/:id', need('owner'), (c) => {
 adminApp.patch('/pages/:id/settings', need('editor'), async (c) => {
   const p = pageOf(c);
   if (!p) return c.json({ error: 'الصفحة غير موجودة' }, 404);
-  const b = await c.req.json().catch(() => ({})) as { name?: string; slug?: string; productId?: string | null };
+  const b = await c.req.json().catch(() => ({})) as { name?: string; slug?: string; productId?: string | null; showHiddenOffers?: unknown };
+  if (b.showHiddenOffers !== undefined && typeof b.showHiddenOffers !== 'boolean') return c.json({ error: 'بيانات غير صالحة' }, 400);
   const u = c.get('user');
   if (b.slug !== undefined && b.slug !== p.slug) {
     const slug = b.slug.trim().toLowerCase();
@@ -438,6 +439,11 @@ adminApp.patch('/pages/:id/settings', need('editor'), async (c) => {
     if (b.productId && !product) return c.json({ error: 'المنتج غير موجود في نظام الطلبات' }, 400);
     if (product && !productBelongs(product, storeCountry(storeOfPage(p)))) return c.json({ error: wrongCountry(product.country, storeCountry(storeOfPage(p))) }, 400);
     run('UPDATE pages SET product_id=? WHERE id=?', b.productId, p.id);
+  }
+  // «إظهار العرض المخفي»: this page alone reads the OMS's hidden offers; the page's cached HTML is dropped below.
+  if (typeof b.showHiddenOffers === 'boolean' && b.showHiddenOffers !== showsHidden(p)) {
+    run('UPDATE pages SET show_hidden_offers=? WHERE id=?', b.showHiddenOffers ? 1 : 0, p.id);
+    audit(p.workspace_id, u.email, 'page.hidden_offers', p.id, { on: b.showHiddenOffers });
   }
   purgePage(p.id);
   return c.json(summary(get('SELECT * FROM pages WHERE id=?', p.id)!));

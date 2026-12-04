@@ -17,7 +17,11 @@ const hmac = (s: string, d: string) => createHmac('sha256', s).update(d).digest(
 const roundMinor = (x: number, m: number) => { const f = 10 ** m; return Math.sign(x) * Math.round((Math.abs(x) + Number.EPSILON) * f) / f; };
 const future = new Date(Date.now() + 3 * 864e5).toISOString();
 
-interface Offer { id: string; name: string; quantity: number; freeQuantity: number; sellingPrice: number; discount: number; isDefault: boolean; deliveryIncluded: boolean; endsAt: string | null; sortOrder: number; postOrder?: boolean }
+/**
+ * `hidden`: a hidden offer (the «2 + 1 مجاناً» the OMS chat bot keeps for a customer leaving over price). Listed only
+ * with `?include_hidden=1`; quote and order still take it when its id is sent explicitly; never an upsell.
+ */
+interface Offer { id: string; name: string; quantity: number; freeQuantity: number; sellingPrice: number; discount: number; isDefault: boolean; deliveryIncluded: boolean; endsAt: string | null; sortOrder: number; postOrder?: boolean; hidden?: boolean }
 /** §1 variants as the OMS stores them: each combination's own stock (null: not counted), and whether it is still sold. */
 interface Combo { id: string; values: string[]; priceDelta: number; active: boolean; stock: number | null }
 interface Variants { options: { id: string; name: string; values: { id: string; label: string; swatch: string | null }[] }[]; combos: Combo[] }
@@ -46,6 +50,7 @@ export const products: Product[] = [
       O('of-h1', 'عبوة واحدة', 1, 0, 15, { sortOrder: 0 }),
       O('of-h2', 'عبوتان', 2, 0, 25, { discount: 3, isDefault: true, deliveryIncluded: true, sortOrder: 1, endsAt: future }),
       O('of-h3', 'ثلاث عبوات + واحدة هدية', 3, 1, 45, { deliveryIncluded: true, sortOrder: 2 }),
+      O('of-h-rescue', '2 + 1 مجاناً', 2, 1, 22, { deliveryIncluded: true, sortOrder: 3, hidden: true }),
     ] },
   { id: 'prod-lamp', sku: 'LAMP-1', name: 'مصباح القراءة القابل للشحن', description: 'مصباح مكتبي يُشحن بكابل USB مع ثلاث درجات إضاءة.', images: [`${SELF}/img/lamp.svg`], basePrice: 185000, currency: 'SYP', minorUnit: 0, country: 'SY', status: 'ACTIVE', storeActive: true, availableStock: null,
     offers: [O('of-l1', 'قطعة واحدة', 1, 0, 185000, { isDefault: true }), O('of-l2', 'قطعتان', 2, 0, 340000, { sortOrder: 1, deliveryIncluded: true })], variants: null },
@@ -100,7 +105,7 @@ let keyRevoked = false;
 const systemTokens = new Map<string, string | null>();
 const tokenStores = new Map<string, string>();
 /** Every call and the key it carried (its last 6 characters, or 'env'): which country's token went where. */
-const callLog: { key: string; method: string; path: string }[] = [];
+const callLog: { key: string; method: string; path: string; query: string }[] = [];
 const keyTail = (presented: string) => (presented === KEY ? 'env' : presented.slice(-6));
 const presentedOf = (c: { req: { header: (n: string) => string | undefined } }) => /^Bearer\s+(\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1] ?? '';
 /** The country the calling key is bound to; null = every country (the environment's key, or an unbound system token). */
@@ -115,9 +120,10 @@ const storeIdOf = (p: Product) => p.storeId ?? (p.country === 'JO' ? 'st-jo' : '
 /** Which token each accepted call carried: 'env' or the system token's last 6 characters (a test reads it). */
 const authLog: string[] = [];
 
-const view = (o: Offer, m: number) => {
+/** `flagged`: asked with include_hidden=1, so every offer says whether it is hidden. */
+const view = (o: Offer, m: number, flagged = false) => {
   const price = roundMinor(o.sellingPrice - o.discount, m);
-  return { id: o.id, name: o.name, quantity: o.quantity, freeQuantity: o.freeQuantity, price, listPrice: o.discount > 0 ? o.sellingPrice : null, compareAtPrice: null, isDefault: o.isDefault, deliveryIncluded: o.deliveryIncluded, endsAt: o.endsAt, sortOrder: o.sortOrder };
+  return { id: o.id, name: o.name, quantity: o.quantity, freeQuantity: o.freeQuantity, price, listPrice: o.discount > 0 ? o.sellingPrice : null, compareAtPrice: null, isDefault: o.isDefault, deliveryIncluded: o.deliveryIncluded, endsAt: o.endsAt, sortOrder: o.sortOrder, ...(flagged ? { hidden: !!o.hidden } : {}) };
 };
 // §1: only sold combinations are listed; the stock number only on the single product, and only 1..20.
 const comboLabel = (v: Variants, c: Combo) => c.values.map((id, k) => v.options[k]?.values.find((x) => x.id === id)?.label ?? '').join(' · ');
@@ -126,9 +132,10 @@ const variantsView = (v: Variants | null | undefined, detail: boolean) => (v ? {
   combinations: v.combos.filter((c) => c.active).map((c) => ({ id: c.id, values: c.values, label: comboLabel(v, c), priceDelta: c.priceDelta, available: c.stock === null || c.stock > 0, availableStock: detail && c.stock !== null && c.stock >= 1 && c.stock <= 20 ? c.stock : null })),
 } : null);
 // An older OMS leaves «variants» out: a product seeded without the key keeps it out.
-const productView = (p: Product, detail = false) => {
+// `withHidden`: `?include_hidden=1` lists the hidden offers too, each offer marked `hidden`; without it the answer is as before.
+const productView = (p: Product, detail = false, withHidden = false) => {
   const { variants, ...rest } = p;
-  return { ...rest, storeId: storeIdOf(p), storeName: p.storeName ?? (p.country === 'JO' ? 'متجر الأردن' : 'متجر سوريا'), offers: p.offers.filter((o) => !o.postOrder).map((o) => view(o, p.minorUnit)), ...('variants' in p ? { variants: variantsView(variants, detail) } : {}) };
+  return { ...rest, storeId: storeIdOf(p), storeName: p.storeName ?? (p.country === 'JO' ? 'متجر الأردن' : 'متجر سوريا'), offers: p.offers.filter((o) => !o.postOrder && (withHidden || !o.hidden)).map((o) => view(o, p.minorUnit, withHidden)), ...('variants' in p ? { variants: variantsView(variants, detail) } : {}) };
 };
 
 const netOf = (o: Offer, p: Product) => roundMinor(o.sellingPrice - o.discount, p.minorUnit);
@@ -163,7 +170,7 @@ const unitsFromBody = (u: unknown): string[] | null => (Array.isArray(u) ? u.map
 /** The real door's rule: the smallest catalogue offer holding more units and costing more. */
 function upgradeOf(p: Product, units: number, paid: number): Offer | null {
   const size = (o: Offer) => o.quantity + o.freeQuantity;
-  return p.offers.filter((o) => size(o) > units && netOf(o, p) > paid).sort((a, b) => size(a) - size(b))[0] ?? null;
+  return p.offers.filter((o) => !o.hidden && size(o) > units && netOf(o, p) > paid).sort((a, b) => size(a) - size(b))[0] ?? null;
 }
 
 /** `delta`: the pieces' priceDelta sum, free pieces included; part of the goods like the offer price. */
@@ -197,7 +204,7 @@ app.use('/api/v1/landing/*', async (c, next) => {
   if (keyRevoked || !(presented === KEY || systemTokens.has(presented))) return c.json(envelope('TOKEN_INVALID'), 401);
   // The staff-updates reader polls every few seconds (and an older key may keep reading the threads it opened): kept apart.
   if (!c.req.path.endsWith('/chat/updates')) { authLog.push(keyTail(presented)); if (authLog.length > 500) authLog.shift(); }
-  callLog.push({ key: keyTail(presented), method: c.req.method, path: c.req.path.replace('/api/v1/landing', '') });
+  callLog.push({ key: keyTail(presented), method: c.req.method, path: c.req.path.replace('/api/v1/landing', ''), query: new URL(c.req.url).search });
   if (callLog.length > 2000) callLog.shift();
   await next();
 });
@@ -210,8 +217,9 @@ const MOCK_STORES = [
   { id: 'st-sy', name: 'متجر سوريا', active: true, country: 'SY', countryName: 'سوريا', currency: 'SYP', minorUnit: 0 },
 ];
 api.get('/stores', (c) => { const s = storeOf(c); return c.json({ stores: MOCK_STORES.filter((x) => sees(c, x.country) && (!s || s === x.id)) }); });
-api.get('/products', (c) => c.json({ products: products.filter((p) => seesProduct(c, p)).map((p) => productView(p)) }));
-api.get('/products/:id', (c) => { const p = products.find((x) => x.id === c.req.param('id')); return p && seesProduct(c, p) ? c.json(productView(p, true)) : c.json(envelope('NOT_FOUND'), 404); });
+const withHidden = (c: { req: { query: (k: string) => string | undefined } }) => c.req.query('include_hidden') === '1';
+api.get('/products', (c) => c.json({ products: products.filter((p) => seesProduct(c, p)).map((p) => productView(p, false, withHidden(c))) }));
+api.get('/products/:id', (c) => { const p = products.find((x) => x.id === c.req.param('id')); return p && seesProduct(c, p) ? c.json(productView(p, true, withHidden(c))) : c.json(envelope('NOT_FOUND'), 404); });
 api.get('/geo/:country', (c) => !sees(c, c.req.param('country')) ? c.json(envelope('NOT_FOUND'), 404) : c.json({ country: c.req.param('country'), regions: (REGIONS[c.req.param('country')] ?? []).map(({ id, name }) => ({ id, name })) }));
 api.get('/quote', (c) => {
   const p = products.find((x) => x.id === c.req.query('productId'));
@@ -308,7 +316,7 @@ function chatView(o: Stored) {
     storeName: productView(p).storeName, currency: p.currency, minorUnit: p.minorUnit, paymentMethod: 'COD',
     customer: { name: o.payload.full_name, phone: o.payload.phone, city: o.payload.city, address: o.payload.address, notes: o.payload.notes ?? '' },
     items: [{ productId: p.id, name: p.name, offerId: offer?.id ?? '', offerName: offer?.name ?? '', quantity: offer?.quantity ?? 1, freeQuantity: offer?.freeQuantity ?? 0, price: q.net, units }],
-    offers: p.offers.filter((x) => !x.postOrder).map((x) => ({ id: x.id, name: x.name, quantity: x.quantity, freeQuantity: x.freeQuantity, price: netOf(x, p) })),
+    offers: p.offers.filter((x) => !x.postOrder && !x.hidden).map((x) => ({ id: x.id, name: x.name, quantity: x.quantity, freeQuantity: x.freeQuantity, price: netOf(x, p) })),
     variants: variantsView(v, true),
     total: q.net, cod: q.cod, deliveryFee: q.deliveryFee, deliveryIncluded: q.deliveryIncluded, feeKnown: q.feeKnown, feeExact: q.feeExact,
   };

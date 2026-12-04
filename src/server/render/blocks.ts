@@ -102,6 +102,8 @@ function bestValueId(offers: OmsOffer[]): string | null {
   return best?.id ?? null;
 }
 const pieces = (o: OmsOffer) => `${o.quantity} قطعة${o.freeQuantity ? ` + ${o.freeQuantity} هدية` : ''}`;
+/** The badge on an offer: «عرض خاص» on a hidden offer (listed only where the page's «إظهار العرض المخفي» is on), else «الأوفر» on the best value. */
+const tagOf = (o: OmsOffer, best: string | null) => (o.hidden === true ? '<span class="tag">عرض خاص</span>' : o.id === best ? '<span class="tag">الأوفر</span>' : '');
 
 type R<T extends Section['type']> = (s: SectionOf<T>, c: BlockCtx) => string;
 const lookStyleOf = (s: Section) => lookStyle(s.look);
@@ -166,7 +168,7 @@ const offersBlock: R<'offers'> = (s, c) => {
   const best = bestValueId(offers);
   return wrap(s, '', `${h2(c, s.title)}<div class="ofg">${offers.map((o) => {
     const w = strike(o);
-    return `<button type="button" class="ofc" data-offer="${e(o.id)}" aria-pressed="${o.id === sel?.id}">${o.id === best ? '<span class="tag">الأوفر</span>' : ''}<b>${e(o.name)}</b><span class="pr">${e(money(c, o.price))}${w ? `<s>${e(money(c, w))}</s>` : ''}</span><small>${e(pieces(o))}${o.deliveryIncluded ? ' · توصيل مجاني' : ''}</small></button>`;
+    return `<button type="button" class="ofc" data-offer="${e(o.id)}" aria-pressed="${o.id === sel?.id}">${tagOf(o, best)}<b>${e(o.name)}</b><span class="pr">${e(money(c, o.price))}${w ? `<s>${e(money(c, w))}</s>` : ''}</span><small>${e(pieces(o))}${o.deliveryIncluded ? ' · توصيل مجاني' : ''}</small></button>`;
   }).join('')}</div>`);
 };
 
@@ -267,12 +269,12 @@ const form: R<'form'> = (s, c) => {
   if (offers.length) {
     if (s.offerStyle === 'select') {
       // A real dropdown, made to look pressable: the native arrow is hidden and the wrapper draws one chevron in the accent colour.
-      const label = (o: OmsOffer) => `${o.name}${o.freeQuantity ? ' 🎁' : ''} — ${money(c, o.price)}${o.id === best ? ' (الأوفر)' : ''}`;
+      const label = (o: OmsOffer) => `${o.name}${o.freeQuantity ? ' 🎁' : ''} — ${money(c, o.price)}${o.hidden === true ? ' (عرض خاص)' : o.id === best ? ' (الأوفر)' : ''}`;
       picker = `<div class="fa" id="lp-form-anchor"><p class="fa-h">اختر الكمية</p></div>${field('offer', '👇 اضغط هنا لاختيار العرض', `<div class="osel"><select id="f-offer" name="offer">${offers.map((o) => `<option value="${e(o.id)}"${o.id === sel?.id ? ' selected' : ''}>${e(label(o))}</option>`).join('')}</select></div>`).replace('class="fld"', 'class="fld ofs"')}`;
     } else {
       picker = `<fieldset class="opk" id="lp-form-anchor"><legend>اختر الكمية</legend>${offers.map((o) => {
         const w = strike(o);
-        return `<label class="oc">${o.id === best ? '<span class="tag">الأوفر</span>' : ''}<input type="radio" name="offer" value="${e(o.id)}"${o.id === sel?.id ? ' checked' : ''}><span><b>${e(o.name)}</b><small>${e(pieces(o))}${o.deliveryIncluded ? ' · توصيل مجاني' : ''}</small></span><span class="pr">${e(money(c, o.price))}${w ? `<s>${e(money(c, w))}</s>` : ''}</span></label>`;
+        return `<label class="oc">${tagOf(o, best)}<input type="radio" name="offer" value="${e(o.id)}"${o.id === sel?.id ? ' checked' : ''}><span><b>${e(o.name)}</b><small>${e(pieces(o))}${o.deliveryIncluded ? ' · توصيل مجاني' : ''}</small></span><span class="pr">${e(money(c, o.price))}${w ? `<s>${e(money(c, w))}</s>` : ''}</span></label>`;
       }).join('')}</fieldset>`;
     }
   }

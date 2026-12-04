@@ -7,7 +7,7 @@ import { config } from './config.ts';
 import { hasAiKey } from './ai-key.ts';
 import { all, audit, get, run, uid, type Row } from './db.ts';
 import { hmac, safeEqual, sha256 } from './secrets.ts';
-import { omsFor, OmsRejected } from './oms.ts';
+import { omsFor, OmsRejected, pageShowsHidden, showsHidden } from './oms.ts';
 import { rowStore, storeCountry, storeOfPage, storeOrDefault } from './stores.ts';
 import { esc, notifyText } from './telegram.ts';
 import { INTAKE_PROMPT, INTAKE_TOOLS, LANDING_INTAKE_NOTE, TOOLS, TOPIC_PROMPT } from './chat-prompt.ts';
@@ -190,18 +190,19 @@ export async function continueChat(s: Row, page: Row, orderIdem: string, review:
 /** A practice conversation for the owner: a real product and real prices, and no order anywhere.
  *  Given a landing page, it runs as that page: its product, and its own assistant from the draft being edited. */
 export async function openSandbox(workspaceId: string, productId: string, pageId = '', store = ''): Promise<{ id: string }> {
-  const page = pageId ? get('SELECT id, name, product_id, kind, workspace_id, country, store_id FROM pages WHERE id=? AND workspace_id=?', pageId, workspaceId) : undefined;
+  const page = pageId ? get('SELECT id, name, product_id, kind, workspace_id, country, store_id, show_hidden_offers FROM pages WHERE id=? AND workspace_id=?', pageId, workspaceId) : undefined;
   if (pageId && !page) throw new SandboxRefused(404, 'الصفحة غير موجودة');
   if (page && !page.product_id) throw new SandboxRefused(409, 'هالصفحة مش مربوطة بمنتج');
   // A page's test chat is that page's store; a product's, the store the owner is working in.
   const sid = page ? storeOfPage(page) : storeOrDefault(store), oms = omsFor(sid);
-  const p = await oms.product(page?.product_id ?? productId);
+  // The page's own offers: its hidden ones only where its «إظهار العرض المخفي» is on.
+  const p = await oms.product(page?.product_id ?? productId, showsHidden(page));
   // A store page's test chat takes a practice order, as a visitor from an ad would.
   if (page?.kind === 'store' && p) return { id: (await openIntake(page, p, '', { ip: 'local', ua: '', attribution: {} }, true)).id };
   if (!p) throw new SandboxRefused(404, 'المنتج غير موجود بنظام الطلبات');
   const regions = (await oms.geo(p.country))?.regions ?? [];
   if (!regions.length) throw new SandboxRefused(409, 'ما في مناطق لبلد هالمنتج بنظام الطلبات');
-  const order = await sandboxOrder(sid, p.id, '', regions[0].name, 'عنوان تجريبي، شارع رئيسي 1');
+  const order = await sandboxOrder(sid, p.id, '', regions[0].name, 'عنوان تجريبي، شارع رئيسي 1', undefined, [], showsHidden(page));
   const id = uid(), now = Date.now();
   run(`DELETE FROM chat_sessions WHERE sandbox=1 AND created_at<?`, now - CHAT_TTL);
   run(`INSERT INTO chat_sessions(id,workspace_id,page_id,order_id,order_number,state,order_json,created_at,updated_at,expires_at,sandbox,country,store_id) VALUES(?,?,?,'',?,'INITIALIZING',?,?,?,?,1,?,?)`,
@@ -443,7 +444,16 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
   const { s, addon } = ctx;
   const door = doorFor(s, addon);
   const oms = omsFor(rowStore(s));
+  // The conversation's page decides which offers exist here: its hidden ones only where «إظهار العرض المخفي» is on.
+  const hidden = pageShowsHidden(s.page_id);
   const order = (): ChatOrder => JSON.parse(current(s.id).order_json);
+  /** An offer id the model may use: one the page sells (or, when the product cannot be read now, one the order lists and the OMS does not mark hidden). */
+  const sellable = async (offerId: string, productId: string, listed: ChatOrder['offers']): Promise<boolean> => {
+    const p = productId ? await oms.product(productId, hidden).catch(() => null) : null;
+    if (p) return p.offers.some((x) => x.id === offerId);
+    return listed.some((x) => x.id === offerId && (hidden || (x as { hidden?: boolean }).hidden !== true));
+  };
+  const NOT_SOLD = 'Unknown offer id: use one of the offers from get_product_information (or the order\'s "offers").';
   const log = (action: string, detail?: unknown) => { if (!s.sandbox) audit(s.workspace_id, 'المساعد الذكي', action, s.order_number, detail); };
 
   switch (name) {
@@ -452,13 +462,13 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
       try { o = await door.order(); } catch (e) { return omsFail(e); }
       saveOrder(s.id, o);
       run('UPDATE chat_sessions SET details_at=? WHERE id=?', Date.now(), s.id);
-      const product = o.items[0] ? await oms.product(o.items[0].productId).catch(() => null) : null;
+      const product = o.items[0] ? await oms.product(o.items[0].productId, hidden).catch(() => null) : null;
       const geo = product ? await oms.geo(product.country).catch(() => null) : null;
       return { data: { order: o, cities: geo?.regions.map((r) => r.name) ?? [] } };
     }
     case 'get_product_information': {
       const id = order().items[0]?.productId;
-      const p = id ? await oms.product(id).catch(() => null) : null;
+      const p = id ? await oms.product(id, hidden).catch(() => null) : null;
       const owner = (id ? productInfoOf(s.workspace_id, id) : null) ?? pageInfoOf(s.page_id, !!s.sandbox);
       if (!p && !owner) return { error: 'Product information is not available right now. Offer transfer_to_human for product questions.' };
       return { data: {
@@ -498,6 +508,8 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
       // Sizes and colours: one variant id per piece of the offer, which may be the current one to change only the choices (§8).
       const o = order(), vr = variantsOf(o);
       const target = o.offers.find((x) => x.id === v.offer_id);
+      // The order's own offer stays choosable (to set its pieces); another one must be an offer this page sells.
+      if (v.offer_id !== o.items[0]?.offerId && !(await sellable(v.offer_id!, o.items[0]?.productId ?? '', o.offers))) return { error: NOT_SOLD };
       if (units && !vr) return { error: 'This product has no sizes or colours: call again without units.' };
       if (vr && units && target && units.length !== piecesOf(target)) return { error: `This offer has ${piecesOf(target)} piece(s): pass exactly ${piecesOf(target)} variant ids in units, paid pieces first then free ones.` };
       if (vr && !units && o.items[0]?.units?.length) return { error: `This order has a size/colour per piece, so the new offer needs one for each of its ${target ? piecesOf(target) : ''} pieces: ask the customer, then call again with units.` };
@@ -515,6 +527,7 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
       if (intake && (!v.offer_id || !v.city)) return { error: 'Give both offer_id and city to price the order.' };
       // Sizes and colours are priced too (§3): the pieces given, or the order's own when only the city changes.
       const sameOffer = !v.offer_id || v.offer_id === item.offerId;
+      if (!sameOffer && !(await sellable(v.offer_id!, item.productId, o.offers))) return { error: NOT_SOLD };
       const pieces = units ?? (!intake && sameOffer && item.units?.length ? item.units.map((u) => u.variantId) : undefined);
       try {
         const q = await oms.quote({ productId: item.productId, offerId: v.offer_id || item.offerId, city: v.city || o.customer.city, ...(pieces ? { units: pieces } : {}) });
@@ -527,7 +540,7 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
       } catch (e) { return omsFail(e); }
     }
     case 'list_cities': {
-      const p = await oms.product(order().items[0]?.productId ?? '').catch(() => null);
+      const p = await oms.product(order().items[0]?.productId ?? '', hidden).catch(() => null);
       const geo = p ? await oms.geo(p.country).catch(() => null) : null;
       return geo ? { data: { cities: geo.regions.map((r) => r.name) } } : { error: 'The list of cities is not available right now.' };
     }

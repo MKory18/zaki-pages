@@ -8,7 +8,7 @@ import { countryOf, parseUa } from './visitor.ts';
 import { notifyOrder } from './telegram.ts';
 import { config, primaryHost } from './config.ts';
 import { checkPreview, encrypt, hmac, safeEqual, sha256 } from './secrets.ts';
-import { omsFor, OmsDown, OmsRejected, type Oms } from './oms.ts';
+import { omsFor, OmsDown, OmsRejected, showsHidden, type Oms } from './oms.ts';
 import { storeOfPage } from './stores.ts';
 import { allStores } from './stores.ts';
 import { handleOmsEvent, pageCache, parseStored, pixelsForPage, placeOrder } from './services.ts';
@@ -128,7 +128,7 @@ function chooseVariant(c: Context, page: Row): { variant: 'a' | 'b'; content: Pa
 
 /** The live page's HTML before pictures and fonts are swapped: one builder for visitors, publishing and the weight meter. */
 export async function buildPublicHtml(page: Row, content: PageContent, canonical = `${config.publicBase}/lp/${page.slug}`, known: { product?: Awaited<ReturnType<Oms['product']>>; customCode?: { head: string; foot: string } } = {}): Promise<string> {
-  const product = known.product !== undefined ? known.product : page.product_id ? await omsFor(storeOfPage(page)).product(page.product_id).catch(() => null) : null;
+  const product = known.product !== undefined ? known.product : page.product_id ? await pageProduct(page) : null;
   const geo = product ? await omsFor(storeOfPage(page)).geo(product.country).catch(() => null) : null;
   return renderPage({ mode: 'public', page: page as any, variant: 'a', content, product, geo, brand: brandOf(page.workspace_id), catalog: catalogFor(page.workspace_id, page.id), pixels: pixelsForPage(page.workspace_id, page.id, product?.country), canonical, islandSrc: `/a/${manifest.lp}`, customCode: known.customCode ?? customCodeFor(page), attrDays: config.attributionCookieDays, preChat: preChatEnabled(content, page) });
 }
@@ -137,7 +137,7 @@ async function servePage(c: Context, page: Row, canonical: string) {
   const previewToken = c.req.query('p');
   const isPreview = !!previewToken && checkPreview(page.id, previewToken);
   if (page.status !== 'published' && !isPreview) return c.html(notAvailable('هذه الصفحة غير متاحة حاليًا'), 404);
-  const product = page.product_id ? await omsFor(storeOfPage(page)).product(page.product_id) : null;
+  const product = page.product_id ? await omsFor(storeOfPage(page)).product(page.product_id, showsHidden(page)) : null;
   if (page.product_id && !product && !isPreview) return c.html(notAvailable('هذا العرض غير متاح مؤقتًا، جرّب بعد قليل'), 503);
   if (product && (product.status !== 'ACTIVE' || !product.storeActive) && !isPreview) return c.html(notAvailable('هذا العرض لم يعد متاحًا'), 410);
 
@@ -195,6 +195,28 @@ const IDEM = /^[A-Za-z0-9-]{16,64}$/;
 /** Variant ids from the page: strings only, a sane number of them. Null when the shape is wrong. */
 function unitIds(v: unknown): string[] | null {
   return Array.isArray(v) && v.length <= 60 && v.every((x) => typeof x === 'string' && x.length > 0 && x.length <= 64 && !x.includes(',')) ? v as string[] : null;
+}
+
+/**
+ * The page's product with the offers THIS page sells: the OMS's hidden offers only where the page's «إظهار العرض
+ * المخفي» is on (oms.ts `showsHidden`). Every route of a page reads it here, so they all check against one list.
+ */
+export function pageProduct(page: Row) {
+  return omsFor(storeOfPage(page)).product(page.product_id, showsHidden(page)).catch(() => null);
+}
+/** An offer id this page does not sell (a hidden offer on a page without the switch, or a made-up one): refused here, never sent on. */
+const OFFER_REFUSED = { error: 'يرجى التأكد من صحة بيانات الطلب.', fieldErrors: { offerId: 'يرجى اختيار أحد العروض.' } };
+const sellsOffer = (product: { offers: { id: string }[] }, offerId: string) => !offerId || product.offers.some((o) => o.id === offerId);
+/** The offer the OMS put to this order once placed (its receipt's postOrderOffer); one it marks hidden only where the page shows them. */
+function proposedOffer(page: Row, receipt: unknown): { id: string } | null {
+  const po = (receipt as { postOrderOffer?: { id?: unknown; hidden?: unknown } | null } | null)?.postOrderOffer;
+  return po && typeof po.id === 'string' && (po.hidden !== true || showsHidden(page)) ? { id: po.id } : null;
+}
+/** §5: the upsell takes the offer the OMS proposed for this order, or one this page sells: never a hidden one on a page without the switch. */
+function upsellAllowed(page: Row, order: Row, offerId: string, product: Awaited<ReturnType<Oms['product']>>): boolean {
+  let receipt: unknown = null;
+  try { receipt = JSON.parse(order.receipt ?? 'null'); } catch { /* none kept */ }
+  return proposedOffer(page, receipt)?.id === offerId || !!product?.offers.some((o) => o.id === offerId);
 }
 
 /** The content of the version a visitor was served: the live page, or B while an experiment runs. */
@@ -261,6 +283,10 @@ publicApp.post('/lp-api/quote/:slug', async (c) => {
   if (!b || typeof b.city !== 'string' || typeof b.offerId !== 'string') return c.json({ error: 'بيانات غير صالحة' }, 400);
   // Sizes and colours: one variant id per piece, priced by the OMS (§3).
   if (b.units !== undefined && !unitIds(b.units)) return c.json({ error: 'بيانات غير صالحة' }, 400);
+  // Only an offer this page sells is priced: the OMS would price a hidden one it is sent explicitly.
+  const product = await pageProduct(page);
+  if (!product) return c.json({ error: 'تعذر حساب المجموع الآن' }, 503);
+  if (!sellsOffer(product, b.offerId)) return c.json(OFFER_REFUSED, 400);
   try {
     c.header('Cache-Control', 'no-store');
     return c.json(await omsFor(storeOfPage(page)).quote({ productId: page.product_id, offerId: b.offerId, city: b.city.slice(0, 60), ...(b.units !== undefined ? { units: unitIds(b.units)! } : {}) }));
@@ -294,9 +320,11 @@ publicApp.post('/lp-api/order/:slug', async (c) => {
   // A bot fills the form in under a second; a person cannot.
   if (typeof v.ms === 'number' && v.ms < 1200) return c.json({ error: 'تعذر إرسال الطلب، حاول مرة أخرى' }, 400);
 
-  const product = await omsFor(storeOfPage(page)).product(page.product_id);
+  const product = await omsFor(storeOfPage(page)).product(page.product_id, showsHidden(page));
   if (!product) return c.json({ error: 'هذا المنتج غير متاح للطلب حاليًا' }, 409);
   if (product.status !== 'ACTIVE' || !product.storeActive) return c.json({ error: 'هذا العرض لم يعد متاحًا' }, 409);
+  // An offer this page does not sell never reaches the OMS, which takes a hidden offer it is sent explicitly.
+  if (!sellsOffer(product, v.offerId)) return c.json(OFFER_REFUSED, 400);
   if (!isValidPhone(v.phone, product.country)) return c.json({ error: 'يرجى التأكد من صحة بيانات الطلب.', fieldErrors: { phone: phoneError(product.country) } }, 400);
   if (addressOnly(page, v.variant)) {
     // No city list on this page: a city the address names goes along; otherwise the OMS takes it without one.
@@ -361,7 +389,9 @@ publicApp.post('/lp-api/order/:slug', async (c) => {
     const before = v.chat ? sessionFor(v.chat.id, v.chat.token) : null;
     const chat = (before ? await continueChat(before, page, `lp:${page.id}:${idem}`, review).catch(() => null) : null)
       ?? (review ? await openChat(page, `lp:${page.id}:${idem}`).catch(() => null) : null);
-    return c.json(chat ? { ...result.receipt, chat } : result.receipt);
+    // A proposed offer the OMS marks hidden is not put to a visitor of a page without the switch.
+    const receipt = result.receipt.postOrderOffer && !proposedOffer(page, result.receipt) ? { ...result.receipt, postOrderOffer: null } : result.receipt;
+    return c.json(chat ? { ...receipt, chat } : receipt);
   }
   if (result.kind === 'held') return c.json(result.receipt);
   if (result.kind === 'queued') return c.json({ success: true, queued: true, ref: result.ref }, 202);
@@ -382,6 +412,8 @@ publicApp.post('/lp-api/upsell/:slug/:number', async (c) => {
   // §5: an order with a choice per piece needs one for every piece of the new offer; the OMS checks them.
   const units = b.units === undefined ? null : unitIds(b.units);
   if (b.units !== undefined && !units) return c.json({ error: 'بيانات غير صالحة' }, 400);
+  // The offer the OMS put to this order after it was placed, or one this page sells: never a hidden offer on a page without the switch.
+  if (!upsellAllowed(page!, order, b.offerId, await pageProduct(page!))) return c.json({ error: 'العرض غير متاح', reason: 'OFFER_GONE' }, 404);
   try {
     const r = await omsFor(storeOfPage(page)).addToOrder(number, { token: b.token, offerId: b.offerId, ...(units?.length ? { units: units.map((variantId) => ({ variantId })) } : {}) });
     run('UPDATE orders SET total=? WHERE id=?', r.total, order.id);
@@ -404,7 +436,7 @@ publicApp.post('/lp-api/lead/:slug', async (c) => {
   const page = publishedBySlug(c.req.param('slug'));
   const parsed = leadBody.safeParse(await c.req.json().catch(() => null));
   if (!page?.product_id || !parsed.success) return c.body(null, 204);
-  const product = await omsFor(storeOfPage(page)).product(page.product_id).catch(() => null);
+  const product = await pageProduct(page);
   const b = parsed.data;
   if (!product || !isValidPhone(b.phone, product.country)) return c.body(null, 204);
   const now = Date.now(), phone = phoneForMatching(b.phone, product.country);
@@ -455,7 +487,7 @@ const fxBody = z.object({ e: z.enum(FUNNEL_EVENTS), id: z.string().regex(FX_ID),
 
 /** What the event carries, from the OMS's own figures where it can be: the browser only says which offer or governorate. */
 async function funnelData(page: Row, e: FunnelEvent, d: FunnelData): Promise<FunnelData | null> {
-  const product = await omsFor(storeOfPage(page)).product(page.product_id).catch(() => null);
+  const product = await pageProduct(page);
   if (!product) return null;
   if (e === 'OfferSelected') {
     const o = product.offers.find((x) => x.id === d.offer_id);
@@ -481,7 +513,7 @@ publicApp.post('/lp-api/fx/:slug', async (c) => {
   const data = await funnelData(page, e, cleanFunnelData(parsed.data.d));
   if (!data) return c.body(null, 204);
   const a = omsAttribution(parsed.data.attr);
-  const country = (await omsFor(storeOfPage(page)).product(page.product_id).catch(() => null))?.country;
+  const country = (await pageProduct(page))?.country;
   void sendFunnel(page, e, id, data, { ip, ua, fbp: a.fbp, fbc: fbcOf(a), country }).catch(() => {});
   return c.body(null, 204);
 });

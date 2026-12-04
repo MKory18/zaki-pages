@@ -223,6 +223,9 @@ db.exec(`CREATE INDEX IF NOT EXISTS pages_store ON pages(workspace_id, store_id)
 // The OMS store a store here stands for (chosen from the OMS's own list when it was added). NULL: a country's main store,
 // whose key sees the whole country, or a store added by name before the list existed.
 addColumn('stores', 'oms_store_id', 'TEXT');
+// «إظهار العرض المخفي»: 1 = this page reads its product with the OMS's hidden offers (oms.ts `showsHidden`). 0 on every
+// page saved before and every new page: hidden offers stay off a page until the owner turns this on for it.
+addColumn('pages', 'show_hidden_offers', 'INTEGER NOT NULL DEFAULT 0');
 
 export function tx<T>(fn: () => T): T {
   db.exec('BEGIN IMMEDIATE');
