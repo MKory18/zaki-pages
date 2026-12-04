@@ -1,0 +1,129 @@
+{
+  "contract": "command-snapshot",
+  "version": "v1",
+  "status": "IMPLEMENTED on branch feat/command-door-v1 (src/server/command-snapshot.ts, src/server/system-tokens.ts, src/server/admin-system-tokens.ts, the route in src/server/api-v1.ts; tests in test/command-snapshot.test.ts). Waits for the reviewer's «شيك».",
+  "system": {
+    "name": "Zaki Pages",
+    "id": "pages",
+    "role": "One door for «Zaki Command» (مركز القيادة, repo iahmed30004000-wq/zaki-command): aggregates only, read-only. Command never sees customer data."
+  },
+  "direction": "PULL: Command calls Pages. Pages never calls Command.",
+  "endpoint": {
+    "method": "GET",
+    "path": "/api/v1/command/snapshot",
+    "base_url": "https://pages.zakiai.io",
+    "query": {
+      "from": { "type": "string", "format": "YYYY-MM-DD (UTC day)", "required": true },
+      "to": { "type": "string", "format": "YYYY-MM-DD (UTC day)", "required": true, "meaning": "inclusive" }
+    },
+    "limits": "from <= to; at most 366 days per call. Both days must exist on the calendar (2026-02-30 is refused). Days and pages with no activity are omitted.",
+    "host_rule": "Answers on the deployment's own host only (PUBLIC_BASE_URL). A customer's custom page domain answers 404."
+  },
+
+  "auth": {
+    "model": "System token, the OMS model (contracts/pages-mediabuyer.v1.json): the owner mints it on Pages' «الإعدادات ← توكنات الأنظمة», copies it once, pastes it once into Command. No OAuth flow, no environment variable.",
+    "header": "Authorization: Bearer zpk_<43 base64url chars>. ?access_token= in the URL is refused (400).",
+    "scope": "command.read",
+    "scope_rule": "A system token opens command.read and nothing else: orders.read, analytics.read and leads.read answer 403 SCOPE_MISSING. An OAuth token (zpa_…) can never open this door, whatever scopes it has: 403 SCOPE_MISSING.",
+    "stored_as": "SHA-256 only (plus the last 4 characters, to tell tokens apart on the screen). The plain token exists only in the answer to the mint call.",
+    "expiry": "chosen when minted: 1 to 365 days, default 90. After it: 401 TOKEN_INVALID.",
+    "valid_while": "unexpired, not cancelled, and the owner who minted it is still an owner of the workspace.",
+    "revoke": "«إلغاء» on the same screen: the very next call answers 401 TOKEN_INVALID.",
+    "limit": "20 live tokens per workspace",
+    "workspace": "A token is bound to the workspace of the owner who minted it; the door reads that workspace only.",
+    "audit": "audit_log actions system_token.create and system_token.revoke (name, scopes, days). Never a token.",
+    "admin_api": ["GET /admin-api/system-tokens", "POST /admin-api/system-tokens {name, days?, scopes?}  (the only answer that carries the token)", "POST /admin-api/system-tokens/:id/revoke"],
+    "admin_ui": "Settings → «توكنات الأنظمة» (owner only)"
+  },
+
+  "rate_limit": "30 snapshots per minute per token (429 RATE_LIMITED, Retry-After header, details.retry_after), on top of the API-wide 300 calls per minute per token.",
+
+  "rows": {
+    "grain": "one row per UTC day × page. A page has one country and one product. A/B variants and stores are summed.",
+    "fields": {
+      "date": "The UTC day, ISO-8601 date. The same day the analytics screen counts in.",
+      "country": "ISO 3166-1 alpha-2 code of the page's country (pages.country).",
+      "product": "The OMS product id the page sells (pages.product_id). null for a page with no product. It is an id, not a name: Pages keeps no authoritative product name.",
+      "page": "Pages' own page id (uuid). It is the id the OMS stores as the order's landing page (landingPageId), so Command can join on it. The slug and name are not carried: the slug can change.",
+      "visits": "stats_daily.views summed. The analytics screen's «الزيارات»: every open of the page counted by its own script, bots excluded.",
+      "orders": "stats_daily.orders summed. The analytics screen's «طلبوا»: orders the OMS accepted (held, failed and queued orders are not counted).",
+      "abandoned_carts": "Carts first seen that UTC day: the analytics screen's `leads`, cut per day. A cart whose visitor ordered before it reached the OMS is deleted by Pages and is not counted anywhere.",
+      "recovered": "Of those carts, how many the visitor ordered after all (leads.recovered_at set), as /api/v1/leads/count counts «recovered». Counted on the day the cart was first seen, so recovered <= abandoned_carts always holds."
+    },
+    "amounts": "None. The snapshot carries counts only. If a later version adds money it is a decimal string plus a currency, never a JSON number."
+  },
+
+  "equals_the_screen": "visits, orders and abandoned_carts summed over a range equal the totals of the analytics screen (GET /admin-api/analytics: totals.views, totals.orders, leads) for the same days. Pinned by test/command-snapshot.test.ts.",
+
+  "never": [
+    "customer name (full_name)",
+    "phone or alternative phone, in any form (raw, normalised, hashed)",
+    "address, city, notes",
+    "IP address, user agent, device fingerprint, visitor id",
+    "the encrypted order payload, the hashed matching data sent to ad platforms, the OMS receipt",
+    "any order row or abandoned-cart row: leads are only counted",
+    "a token in a URL, a log or the audit log"
+  ],
+
+  "gaps": [
+    "No field of the shape lacks a source in Pages, so none is null for that reason. The only null is `product` on a page that has no product.",
+    "`product` is the OMS product id, not a name (no authoritative name is stored here).",
+    "Money (revenue, order value) exists in Pages but is not part of this shape, so it is not returned.",
+    "Carts that became orders before reaching the OMS are deleted by Pages, so they appear in neither abandoned_carts nor recovered."
+  ],
+
+  "error_envelope": "Same as the rest of /api/v1: { error: { code, message, details }, request_id }. Codes: TOKEN_MISSING 401, TOKEN_INVALID 401, SCOPE_MISSING 403, RATE_LIMITED 429, VALIDATION_FAILED 400 (details.field names from / to), INTERNAL 500.",
+
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "required": ["system", "version", "generated_at", "range", "data"],
+    "additionalProperties": false,
+    "properties": {
+      "system": { "const": "pages" },
+      "version": { "const": "v1" },
+      "generated_at": { "type": "string", "format": "date-time" },
+      "range": {
+        "type": "object", "required": ["from", "to"], "additionalProperties": false,
+        "properties": { "from": { "type": "string", "format": "date" }, "to": { "type": "string", "format": "date" } }
+      },
+      "data": {
+        "type": "object", "required": ["pages_daily"], "additionalProperties": false,
+        "properties": {
+          "pages_daily": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["date", "country", "product", "page", "visits", "orders", "abandoned_carts", "recovered"],
+              "additionalProperties": false,
+              "properties": {
+                "date": { "type": "string", "format": "date" },
+                "country": { "type": "string", "pattern": "^[A-Z]{2}$" },
+                "product": { "type": ["string", "null"] },
+                "page": { "type": "string", "minLength": 1 },
+                "visits": { "type": "integer", "minimum": 0 },
+                "orders": { "type": "integer", "minimum": 0 },
+                "abandoned_carts": { "type": "integer", "minimum": 0 },
+                "recovered": { "type": "integer", "minimum": 0 }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+
+  "example": {
+    "system": "pages",
+    "version": "v1",
+    "generated_at": "2026-12-04T21:30:12.481Z",
+    "range": { "from": "2026-12-02", "to": "2026-12-03" },
+    "data": {
+      "pages_daily": [
+        { "date": "2026-12-02", "country": "JO", "product": "prod-honey", "page": "9a2e6c1f-4b7d-4e0a-9d3c-5f1a8b2c7e40", "visits": 412, "orders": 19, "abandoned_carts": 33, "recovered": 4 },
+        { "date": "2026-12-03", "country": "JO", "product": "prod-honey", "page": "9a2e6c1f-4b7d-4e0a-9d3c-5f1a8b2c7e40", "visits": 388, "orders": 22, "abandoned_carts": 29, "recovered": 6 },
+        { "date": "2026-12-03", "country": "SY", "product": null, "page": "0c4d91aa-7e52-4f3b-8a16-2d9e5b7f3c01", "visits": 57, "orders": 0, "abandoned_carts": 2, "recovered": 0 }
+      ]
+    }
+  }
+}

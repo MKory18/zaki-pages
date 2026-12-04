@@ -1,13 +1,19 @@
 // /api/v1: read-only numbers for other Zaki systems (contracts/zakipages-api.v1.json).
 // Workspace-bound bearer tokens from oauth.ts; one scope per endpoint; the OMS's error envelope
 // `{ error: { code, message, details }, request_id }`. NEVER a customer: no name, phone, address, notes, IP or browser.
+// Two token families: OAuth access tokens (zpa_…, oauth.ts) for the three scopes above, and the owner-minted system tokens
+// (zpk_…, system-tokens.ts) for `command.read` only: the door of «مركز القيادة», GET /command/snapshot (command-snapshot.ts).
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { randomUUID } from 'node:crypto';
 import { all, get, rateLimit, type Row } from './db.ts';
 import { CONTRACT_KEYS, LEGACY_KEYS } from '../shared/attribution.ts';
-import { onPrimaryHost, verifyAccess, type Bearer, type Scope } from './oauth.ts';
+import { onPrimaryHost, verifyAccess, type Scope } from './oauth.ts';
+import { isSystemToken, verifySystemToken, type SystemScope } from './system-tokens.ts';
+import { MAX_SNAPSHOT_DAYS, SNAPSHOT_PER_MINUTE, snapshot } from './command-snapshot.ts';
 
-type Env = { Variables: { rid: string; auth: Bearer } };
+/** Who is calling, whichever token family it came from: `key` names the connection for rate limits. */
+type Caller = { key: string; workspaceId: string; scopes: string[] };
+type Env = { Variables: { rid: string; auth: Caller } };
 export const apiV1 = new Hono<Env>();
 
 export const V1_CODE = {
@@ -25,6 +31,12 @@ function fail(c: Context<Env>, status: number, code: keyof typeof V1_CODE, messa
 /** The caller's correlation id, bounded and stripped (it is echoed in a header), or a new one. */
 const requestIdOf = (c: Context) => (c.req.header('x-request-id') ?? '').replace(/[^A-Za-z0-9._:-]/g, '').slice(0, 80) || `zp_${randomUUID()}`;
 
+function callerOf(token: string): Caller | null {
+  if (isSystemToken(token)) { const s = verifySystemToken(token); return s && { key: `sys:${s.tokenId}`, workspaceId: s.workspaceId, scopes: s.scopes }; }
+  const o = verifyAccess(token);
+  return o && { key: o.grantId, workspaceId: o.workspaceId, scopes: o.scopes };
+}
+
 apiV1.use('*', async (c, next) => {
   if (!onPrimaryHost(c)) return c.notFound();
   c.set('rid', requestIdOf(c));
@@ -36,15 +48,15 @@ apiV1.use('*', async (c, next) => {
   const h = c.req.header('authorization') ?? '';
   const m = /^Bearer ([A-Za-z0-9_-]+)$/.exec(h);
   if (!m) { c.header('WWW-Authenticate', 'Bearer realm="zaki-pages"'); return fail(c, 401, 'TOKEN_MISSING', 'Authorization: Bearer <access token> is required'); }
-  const auth = verifyAccess(m[1]);
+  const auth = callerOf(m[1]);
   if (!auth) { c.header('WWW-Authenticate', 'Bearer realm="zaki-pages", error="invalid_token"'); return fail(c, 401, 'TOKEN_INVALID', 'the access token is unknown, expired or revoked'); }
-  const rl = rateLimit(`api_v1:${auth.grantId}`, RATE_PER_MINUTE, 60_000);
+  const rl = rateLimit(`api_v1:${auth.key}`, RATE_PER_MINUTE, 60_000);
   if (!rl.ok) { c.header('Retry-After', String(rl.retryAfter)); return fail(c, 429, 'RATE_LIMITED', `at most ${RATE_PER_MINUTE} calls a minute per connection`, { retry_after: rl.retryAfter }); }
   c.set('auth', auth);
   await next();
 });
 
-const need = (scope: Scope): MiddlewareHandler<Env> => async (c, next) => {
+const need = (scope: Scope | SystemScope): MiddlewareHandler<Env> => async (c, next) => {
   if (!c.get('auth').scopes.includes(scope)) {
     c.header('WWW-Authenticate', `Bearer realm="zaki-pages", error="insufficient_scope", scope="${scope}"`);
     return fail(c, 403, 'SCOPE_MISSING', `this endpoint needs the ${scope} scope`, { required: scope });
@@ -200,6 +212,23 @@ apiV1.get('/leads/count', need('leads.read'), (c) => guard(c, () => {
     synced_to_oms: Number(r.synced), pending_sync: Number(r.pending), sync_failing: Number(r.failing), recovered: Number(r.recovered),
     request_id: c.get('rid'),
   });
+}));
+
+// ── GET /api/v1/command/snapshot ────────────────────────────────────────
+// «مركز القيادة»: per UTC day per page, visits / orders / abandoned carts / recovered. Aggregates only (contracts/command-snapshot.v1.json).
+apiV1.get('/command/snapshot', need('command.read'), (c) => guard(c, () => {
+  const rl = rateLimit(`command_snapshot:${c.get('auth').key}`, SNAPSHOT_PER_MINUTE, 60_000);
+  if (!rl.ok) { c.header('Retry-After', String(rl.retryAfter)); return fail(c, 429, 'RATE_LIMITED', `at most ${SNAPSHOT_PER_MINUTE} snapshots a minute per token`, { retry_after: rl.retryAfter }); }
+  const qFrom = c.req.query('from'), qTo = c.req.query('to');
+  for (const [k, v] of [['from', qFrom], ['to', qTo]] as const) {
+    if (!v) throw new Bad(k, `${k} is required, a day: YYYY-MM-DD (UTC)`);
+    const t = DAY.test(v) ? Date.parse(`${v}T00:00:00Z`) : NaN; // NaN for 2026-13-01; a round trip catches 2026-02-30 (rolled to 03-02)
+    if (!Number.isFinite(t) || dayOf(t) !== v) throw new Bad(k, `${k} must be a real day, YYYY-MM-DD (UTC)`);
+  }
+  const span = (Date.parse(`${qTo}T00:00:00Z`) - Date.parse(`${qFrom}T00:00:00Z`)) / 864e5;
+  if (span < 0) throw new Bad('from', 'from must not be after to');
+  if (span + 1 > MAX_SNAPSHOT_DAYS) throw new Bad('from', `at most ${MAX_SNAPSHOT_DAYS} days per call`);
+  return c.json(snapshot(c.get('auth').workspaceId, qFrom!, qTo!));
 }));
 
 // Registered last: anything else under /api/v1 is answered in the envelope, never by the public pages.
