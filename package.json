@@ -14,6 +14,7 @@
     "demo": "node scripts/demo.ts",
     "dev:admin": "vite",
     "typecheck": "tsc --noEmit",
+    "pretest": "npm run build",
     "test": "node --test --test-concurrency=1 test/*.test.ts"
   },
   "dependencies": {
