@@ -64,6 +64,7 @@ https:// {
 | `src/server/render` | رسم الصفحة كـHTML من الخادم |
 | `src/island` | جافاسكربت الزائر الوحيد، ومعاينة المحرر |
 | `src/server/oms.ts` | الوحدة الوحيدة التي تكلم OMS |
+| `src/server/command-snapshot.ts` | باب «مركز القيادة»: `GET /api/v1/command/snapshot`، أرقام يومية مجمّعة وقراءة بس (`contracts/command-snapshot.v1.json`). توكنه من «الإعدادات ← توكنات الأنظمة» (`system-tokens.ts`) |
 | `src/server/services.ts` | النشر، طابور الطلبات، التحويلات، الأحداث، النطاقات |
 | `src/mock-oms` | OMS وهمي يطبّق العقد للتطوير والاختبار |
 | `admin/` | لوحة الإدارة والمحرر |

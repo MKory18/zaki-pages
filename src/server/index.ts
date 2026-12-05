@@ -19,6 +19,7 @@ import './admin-assistant.ts';
 import './admin-products.ts';
 import './admin-store.ts';
 import './admin-apps.ts';
+import './admin-system-tokens.ts';
 import { oauthApp } from './oauth.ts';
 import { apiV1 } from './api-v1.ts';
 import { startJobs } from './services.ts';

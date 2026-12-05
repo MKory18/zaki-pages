@@ -5,6 +5,7 @@ import { PagesView, type PageRow } from './PagesView.tsx';
 import { TelegramCard } from './Telegram.tsx';
 import { AiKeyCard } from './AiKey.tsx';
 import { OmsTokenCard } from './OmsToken.tsx';
+import { SystemTokensCard } from './SystemTokens.tsx';
 import { Field, ImageInput, Toggle } from './Fields.tsx';
 import { STRUCTURES } from '../../src/shared/structures.ts';
 import { DESIGNS } from '../../src/shared/designs.ts';
@@ -116,6 +117,7 @@ export function Settings({ owner = false }: { owner?: boolean }) {
       <button type="button" className="btn primary" onClick={async () => { setErr(''); try { setS(await api('/settings', 'PUT', s)); setMsg('تم الحفظ'); setTimeout(() => setMsg(''), 2000); } catch (e) { setErr((e as Error).message); } }}>حفظ</button> {msg && <span className="muted">{msg}</span>}{err && <p className="err-text">{err}</p>}
     </section>
     {owner && <OmsTokenCard />}
+    {owner && <SystemTokensCard />}
     {owner && <AiKeyCard />}
     {owner && <TelegramCard />}
   </div>;
