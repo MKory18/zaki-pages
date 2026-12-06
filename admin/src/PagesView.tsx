@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ChevronLeft, ChevronRight, Copy, ExternalLink, GalleryHorizontal, LayoutGrid, List, Package, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { ArrowUpDown, ChevronLeft, ChevronRight, Copy, ExternalLink, GalleryHorizontal, LayoutGrid, List, Package, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { api, fmt, navigate, when } from './api.ts';
 import type { OmsProduct } from '../../src/shared/oms-types.ts';
 
@@ -67,7 +67,8 @@ export function PagesView({ pages, reload, onNew }: { pages: PageRow[]; reload: 
     <div className="pv-bar">
       <div className="pv-search"><Search size={16} /><input type="search" placeholder={view === 'flow' ? 'ابحث بالمنتج أو الصفحة' : 'ابحث بالاسم أو الرابط أو التصميم'} value={q} onChange={(e) => setQ(e.target.value)} aria-label="بحث" /></div>
       <div className="chips">{[['', 'الكل'], ['published', 'منشورة'], ['draft', 'مسودة'], ['paused', 'موقوفة']].map(([k, l]) => <button key={k} type="button" className={status === k ? 'on' : ''} onClick={() => setStatus(k)}>{l} <small>{count(k)}</small></button>)}</div>
-      <select value={sort} onChange={(e) => setSort(e.target.value as typeof sort)} aria-label="الترتيب"><option value="updated">آخر تعديل</option><option value="orders">الأكثر طلبات</option><option value="views">الأكثر زيارات</option></select>
+      {/* On a phone this is an icon button: the real <select> lies invisibly over the icon, so the native picker opens on tap. */}
+      <label className="pv-sort"><ArrowUpDown size={18} aria-hidden="true" /><select value={sort} onChange={(e) => setSort(e.target.value as typeof sort)} aria-label="الترتيب"><option value="updated">آخر تعديل</option><option value="orders">الأكثر طلبات</option><option value="views">الأكثر زيارات</option></select></label>
       <div className="seg view-seg" role="radiogroup" aria-label="طريقة العرض">
         {([['flow', GalleryHorizontal, 'المنتجات'], ['grid', LayoutGrid, 'كل الصفحات: شبكة'], ['list', List, 'كل الصفحات: قائمة']] as const).map(([k, Icon, l]) => <button key={k} type="button" role="radio" aria-checked={view === k} title={l} aria-label={l} className={view === k ? 'on' : ''} onClick={() => setView(k)}><Icon size={16} /></button>)}
       </div>
@@ -82,8 +83,9 @@ export function PagesView({ pages, reload, onNew }: { pages: PageRow[]; reload: 
         <tbody>{shown.map((p) => <tr key={p.id}>
           <td><button type="button" className="tbl-link pg-row" onClick={() => navigate(`/edit/${p.id}`)}><span className="pg-mini"><Thumb src={p.thumb} name={p.name} accent={p.accent} /></span><span><b>{p.name}</b><small dir="ltr">/lp/{p.slug}</small></span></button></td>
           <td><span className={`pill ${p.status}`}>{statusOf(p)}</span></td>
-          <td className="num">{fmt(p.views7)}</td><td className="num">{fmt(p.orders7)}</td><td className="num">{rate(p.orders7, p.views7)}</td>
-          <td className="muted">{when(p.updatedAt)}</td><td className="acts"><Acts p={p} actions={actions} bare /></td></tr>)}</tbody></table></div>}
+          {/* data-label: the column's name, printed beside the number when the table turns into cards on a phone */}
+          <td className="num" data-label="زيارات 7 أيام">{fmt(p.views7)}</td><td className="num" data-label="طلبات 7 أيام">{fmt(p.orders7)}</td><td className="num" data-label="تحويل">{rate(p.orders7, p.views7)}</td>
+          <td className="muted" data-label="آخر تعديل">{when(p.updatedAt)}</td><td className="acts"><Acts p={p} actions={actions} bare /></td></tr>)}</tbody></table></div>}
   </>;
 }
 
@@ -103,7 +105,8 @@ function PageCard({ p, actions }: { p: PageRow; actions: Actions }) {
 
 function Acts({ p, actions, bare }: { p: PageRow; actions: Actions; bare?: boolean }) {
   return <div className={bare ? 'row' : 'pg-acts'}>
-    {!bare && <button type="button" className="btn primary small" onClick={() => navigate(`/edit/${p.id}`)}><Pencil size={14} /> تعديل</button>}
+    {/* In the table the name opens the editor; on a phone, where a row is a card, this button is there too. */}
+    <button type="button" className={`btn primary small${bare ? ' pg-edit' : ''}`} onClick={() => navigate(`/edit/${p.id}`)}><Pencil size={14} /> تعديل</button>
     {p.status === 'published' && <a className="icon-btn" href={`/lp/${p.slug}`} target="_blank" rel="noreferrer" aria-label="فتح الصفحة" title="فتح الصفحة"><ExternalLink size={15} /></a>}
     <button type="button" className="icon-btn" aria-label="نسخ الصفحة" title="نسخ الصفحة" onClick={() => actions.dup(p)}><Copy size={15} /></button>
     {p.status !== 'published' && <button type="button" className="icon-btn" aria-label="حذف الصفحة" title="حذف الصفحة" onClick={() => actions.del(p)}><Trash2 size={15} /></button>}

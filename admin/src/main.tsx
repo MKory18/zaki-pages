@@ -1,7 +1,7 @@
 import './zod-config.ts';
 import { StrictMode, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BarChart3, Bell, Bot, Package, ShoppingBag, Moon, Sun, Wand2, Code2, Files, Globe, Image as ImageIcon, LayoutDashboard, LogOut, Palette, PhoneMissed, Plug, Radar, ReceiptText, Settings as Cog, Sparkles, UserRound, Users } from 'lucide-react';
+import { BarChart3, Bell, Bot, Package, ShoppingBag, Moon, Sun, Wand2, Code2, Files, Globe, Image as ImageIcon, LayoutDashboard, LogOut, Menu, Palette, PhoneMissed, Plug, Radar, ReceiptText, Settings as Cog, Sparkles, UserRound, Users, X } from 'lucide-react';
 import { api, fmt, navigate } from './api.ts';
 import { Editor } from './Editor.tsx';
 import { Domains, Pages, Pixels, Settings } from './Screens.tsx';
@@ -66,6 +66,8 @@ function App() {
   const [home, setHome] = useState<HomeData | null>(null);
   const [drawer, setDrawer] = useState(false);
   const [menu, setMenu] = useState(false);
+  // The side menu is a drawer on a phone (styles.css, ≤720px); on a wide screen `nav` has no effect.
+  const [nav, setNav] = useState(false);
   const [look, setLook] = useState<Look>(() => { try { return normalizeLook(JSON.parse(localStorage.getItem('zp_look') ?? 'null')); } catch { return normalizeLook(null); } });
   const loadHome = useCallback(() => api('/home').then(setHome).catch(() => {}), []);
   // The account's look wins over what this browser remembered.
@@ -75,6 +77,8 @@ function App() {
     if (u && /^\/oauth\/authorize\?[^\\]*$/.test(next)) { location.assign(next); return; }
     setUser(u); if (u?.prefs && Object.keys(u.prefs).length) { const l = normalizeLook(u.prefs); applyLook(l); setLook(l); } };
   useEffect(() => { api('/me').then(signedIn).catch(() => setUser(null)); const f = () => setRoute(path()); addEventListener('popstate', f); return () => removeEventListener('popstate', f); }, []);
+  useEffect(() => { setNav(false); }, [route]);
+  useEffect(() => { if (!nav) return; const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setNav(false); }; addEventListener('keydown', esc); return () => removeEventListener('keydown', esc); }, [nav]);
   useEffect(() => { if (!user) return; loadHome(); const t = setInterval(loadHome, 60_000); return () => clearInterval(t); }, [user?.id, user?.country, loadHome]);
   if (user === undefined) return <div className="center-msg"><div className="spinner" /></div>;
   if (!user) return <Login onDone={signedIn} />;
@@ -84,8 +88,9 @@ function App() {
   const isDark = document.documentElement.dataset.mode === 'dark';
   const flip = () => { const next = { ...look, mode: isDark ? 'light' : 'dark', preset: undefined } as Look; applyLook(next); setLook(next); api('/me', 'PUT', { prefs: next }).catch(() => {}); };
   const badge = (b: Badge) => (b && b !== 'soon' && home ? home.counts[b] : 0);
-  return <div className="app">
+  return <div className={`app${nav ? ' nav-open' : ''}`}>
     <header className="topbar">
+      <button type="button" className="tb-btn tb-nav-btn" aria-label="القائمة" aria-expanded={nav} aria-controls="side-nav" onClick={() => setNav(true)}><Menu size={20} /></button>
       <button type="button" className="tb-brand" aria-label="Zaki pages، لوحة التحكم" title="Zaki pages" onClick={() => navigate('/')}><img className="tb-logo" src={logo} alt="" width={40} height={40} /></button>
       {user.countries?.length > 0 && <CountrySwitcher country={user.country} countries={user.countries} owner={user.role === 'owner'} onChange={(m) => { setUser({ ...user, ...m }); setHome(null); }} />}
       {user.stores?.length > 0 && <StoreSwitcher store={user.store} stores={user.stores} owner={user.role === 'owner'} onChange={(m) => { setUser({ ...user, ...m }); setHome(null); }} />}
@@ -104,7 +109,8 @@ function App() {
       </div>
     </header>
     <div className="shell">
-      <nav className="side">
+      <nav className="side" id="side-nav" aria-label="القائمة الرئيسية">
+        <div className="side-head"><img className="tb-logo" src={logo} alt="" width={40} height={40} /><b dir="ltr">Zaki pages</b><button type="button" className="icon-btn" aria-label="أغلق القائمة" onClick={() => setNav(false)}><X size={20} /></button></div>
         {NAV.filter(([, , , , ownerOnly]) => !ownerOnly || user.role === 'owner').map(([to, label, Icon, b]) => {
           const on = route === to;
           const n = badge(b);
@@ -116,6 +122,7 @@ function App() {
       </nav>
       <main className="content" key={`${user.country}:${user.store ?? ""}`}>{route === '/' ? <Home data={home} reload={loadHome} /> : route === '/pages' ? <Pages /> : route === '/products' ? <Products canEdit={user.role === 'owner' || user.role === 'publisher'} /> : route === '/orders' ? <Orders /> : route === '/store' ? <Store canEdit={user.role === 'owner' || user.role === 'publisher'} /> : route === '/assistant' ? <Assistant canEdit={user.role === 'owner' || user.role === 'publisher'} /> : route === '/leads' ? <Leads /> : route === '/media' ? <MediaLibrary /> : route === '/code' ? <CustomCode /> : route === '/analytics' ? <Analytics /> : route === '/pixels' ? <Pixels /> : route === '/domains' ? <Domains /> : route === '/settings' ? <Settings owner={user.role === 'owner'} /> : route === '/generate' ? <ComingSoon /> : route === '/team' && user.role === 'owner' ? <Team me={user} /> : route === '/apps' && user.role === 'owner' ? <Apps /> : route === '/account' ? <Account me={user} look={look} onMe={(m) => setUser({ ...user, ...m })} onLook={setLook} /> : <Home data={home} reload={loadHome} />}</main>
     </div>
+    {nav && <button type="button" className="scrim" aria-label="أغلق القائمة" tabIndex={-1} onClick={() => setNav(false)} />}
     {drawer && <Notifications onClose={() => setDrawer(false)} onRead={loadHome} />}
   </div>;
 }
