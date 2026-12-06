@@ -20,15 +20,19 @@ import { Apps } from './Apps.tsx';
 import { CountrySwitcher, StoreSwitcher } from './Country.tsx';
 import './styles.css';
 import logo from './brand/zaki-pages-logo.webp';
+import { BRAND } from './brand.ts';
 
 bootLook();
 const path = () => location.pathname.replace(/^\/admin/, '') || '/';
+
+/** The name with its one-line description under it, next to the logo (top bar and side menu). */
+function BrandText() { return <span className="brand-text"><b dir="ltr">{BRAND.name}</b><small>{BRAND.tagline}</small></span>; }
 
 function Login({ onDone }: { onDone: (u: any) => void }) {
   const [email, setEmail] = useState(''); const [password, setPassword] = useState('');
   const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
   return <div className="login"><form onSubmit={async (e) => { e.preventDefault(); setBusy(true); setErr(''); try { onDone(await api('/login', 'POST', { email, password })); } catch (x) { setErr((x as Error).message); setBusy(false); } }}>
-    <img className="brand-logo" src={logo} alt="" width={96} height={96} /><h1 className="brand-name" dir="ltr">Zaki Pages</h1><p>صفحات هبوط مربوطة بنظام طلباتك</p>
+    <img className="brand-logo" src={logo} alt="" width={96} height={96} /><h1 className="brand-name" dir="ltr">{BRAND.name}</h1><p>{BRAND.tagline}</p>
     <label>البريد<input dir="ltr" type="email" autoComplete="username" autoFocus value={email} onChange={(e) => setEmail(e.target.value)} required /></label>
     <label>كلمة المرور<input dir="ltr" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required /></label>
     {err && <p className="err-text">{err}</p>}
@@ -91,7 +95,7 @@ function App() {
   return <div className={`app${nav ? ' nav-open' : ''}`}>
     <header className="topbar">
       <button type="button" className="tb-btn tb-nav-btn" aria-label="القائمة" aria-expanded={nav} aria-controls="side-nav" onClick={() => setNav(true)}><Menu size={20} /></button>
-      <button type="button" className="tb-brand" aria-label="Zaki Pages، لوحة التحكم" title="Zaki Pages" onClick={() => navigate('/')}><img className="tb-logo" src={logo} alt="" width={40} height={40} /></button>
+      <button type="button" className="tb-brand" aria-label={`${BRAND.name}، لوحة التحكم`} onClick={() => navigate('/')}><img className="tb-logo" src={logo} alt="" width={40} height={40} /><BrandText /></button>
       {user.countries?.length > 0 && <CountrySwitcher country={user.country} countries={user.countries} owner={user.role === 'owner'} onChange={(m) => { setUser({ ...user, ...m }); setHome(null); }} />}
       {user.stores?.length > 0 && <StoreSwitcher store={user.store} stores={user.stores} owner={user.role === 'owner'} onChange={(m) => { setUser({ ...user, ...m }); setHome(null); }} />}
       <div className="tb-stats">
@@ -110,7 +114,7 @@ function App() {
     </header>
     <div className="shell">
       <nav className="side" id="side-nav" aria-label="القائمة الرئيسية">
-        <div className="side-head"><img className="tb-logo" src={logo} alt="" width={40} height={40} /><b dir="ltr">Zaki Pages</b><button type="button" className="icon-btn" aria-label="أغلق القائمة" onClick={() => setNav(false)}><X size={20} /></button></div>
+        <div className="side-head"><img className="tb-logo" src={logo} alt="" width={40} height={40} /><BrandText /><button type="button" className="icon-btn" aria-label="أغلق القائمة" onClick={() => setNav(false)}><X size={20} /></button></div>
         {NAV.filter(([, , , , ownerOnly]) => !ownerOnly || user.role === 'owner').map(([to, label, Icon, b]) => {
           const on = route === to;
           const n = badge(b);

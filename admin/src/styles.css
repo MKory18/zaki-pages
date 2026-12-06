@@ -541,7 +541,7 @@ html[data-mode=dark] .stage.t-good{background:#0b2e1d;color:#75e0a7}html[data-mo
   .app .side{position:fixed;inset-block:0;inset-inline-start:0;z-index:60;width:var(--drawer-w);border-radius:0;flex-direction:column;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;
     padding:0 10px 14px;background:var(--bg2);box-shadow:-18px 0 40px -18px rgba(0,0,0,.5);transform:translateX(100%);visibility:hidden;transition:transform .22s ease,visibility 0s .22s}
   .app.nav-open .side{transform:none;visibility:visible;transition:transform .22s ease}
-  .side-head{display:flex;align-items:center;gap:10px;position:sticky;inset-block-start:0;z-index:1;padding:10px 4px;background:var(--bg2)}.side-head b{flex:1;font-size:calc(16px*var(--fs))}
+  .side-head{display:flex;align-items:center;gap:10px;position:sticky;inset-block-start:0;z-index:1;padding:10px 4px;background:var(--bg2)}.side-head .brand-text{flex:1}
   .side-head .icon-btn{width:var(--tap);height:var(--tap)}
   .app .side a{min-height:var(--tap);white-space:normal}
   .promo{display:grid;margin-top:12px}
@@ -595,3 +595,20 @@ html[data-mode=dark] .stage.t-good{background:#0b2e1d;color:#75e0a7}html[data-mo
 /* The brand logo is a full-bleed square tile: shown with an app-icon corner. Only how it is displayed, the picture itself is untouched. */
 :root{--logo-r:22%}.brand-logo,.tb-logo{border-radius:var(--logo-r)}
 .tpl-default{margin-inline-start:8px;vertical-align:middle}
+/* The name and its one-line description beside the logo: top bar and side menu. One line each, never wrapped. */
+.brand-text{display:grid;justify-items:start;gap:1px;min-width:0;text-align:start;line-height:1.2;white-space:nowrap}
+.brand-text b{font-family:"Inter",var(--font);font-weight:800;font-size:calc(15px*var(--fs));letter-spacing:-.01em}
+.brand-text small{font-size:calc(11.5px*var(--fs));font-weight:600;color:var(--muted);overflow:hidden;text-overflow:ellipsis}
+.tb-brand{display:flex;gap:10px;padding:2px 4px}.tb-brand .brand-text small{color:var(--hd-muted)}
+.tb-brand .brand-text{color:var(--hd-ink)}
+@media(max-width:720px){
+  .tb-brand{gap:8px;min-width:0;flex:0 1 auto;margin-inline-end:auto}
+  .tb-brand .tb-logo{width:36px;height:36px;flex:none}
+  .tb-brand .brand-text b{font-size:calc(14px*var(--fs))}.tb-brand .brand-text small{font-size:calc(11px*var(--fs))}
+}
+/* A phone's top bar: menu, logo with name and description, and the four buttons all fit one row at 390px (the country and store buttons keep their own row). */
+@media(max-width:430px){
+  .topbar{padding:8px 10px;gap:6px}
+  .topbar .tb-btn,.topbar .tb-top-btn{width:40px;height:40px}.topbar>.tb-actions{gap:4px}
+  .tb-brand{gap:6px;padding:2px 0}.tb-brand .tb-logo{width:34px;height:34px}
+}

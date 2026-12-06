@@ -263,3 +263,21 @@ test('brand logo: one 512×512 full-bleed WebP is the logo everywhere in the adm
     assert.equal(outside, 0, `maskable-${size}: the drawing leaves the safe zone`);
   }
 });
+
+// ── the brand constant ──
+test('brand: the name and the one-line description live in admin/src/brand.ts only, and the installed app uses the same name', () => {
+  const src = readFileSync('admin/src/brand.ts', 'utf8');
+  const name = /name: '([^']+)'/.exec(src)![1], tagline = /tagline: '([^']+)'/.exec(src)![1];
+  assert.equal(name, 'Zaki Pages');
+  assert.equal(tagline, 'مدير صفحات الهبوط');
+  // nothing else in the admin's code spells them out
+  for (const f of readdirSync('admin/src').filter((n) => /\.(tsx?|css)$/.test(n) && n !== 'brand.ts')) {
+    const t = readFileSync(`admin/src/${f}`, 'utf8');
+    assert.ok(!t.includes(name) && !t.includes(tagline), `${f} repeats the brand text instead of importing BRAND`);
+  }
+  assert.match(readFileSync('admin/src/main.tsx', 'utf8'), /import \{ BRAND \} from '\.\/brand\.ts'/);
+  // files that cannot import it carry the name and must agree
+  const m = JSON.parse(readFileSync('admin/public/manifest.webmanifest', 'utf8'));
+  assert.equal(m.name, name); assert.equal(m.short_name, name);
+  assert.ok(readFileSync('admin/index.html', 'utf8').includes(`<title>${name}</title>`));
+});
