@@ -32,6 +32,9 @@ function Wizard({ onClose, productId: preset = '' }: { onClose: () => void; prod
   const [productId, setProductId] = useState(preset);
   const [structure, setStructure] = useState(STRUCTURES[0].id);
   const [design, setDesign] = useState(DESIGNS[0].id);
+  // «القالب الافتراضي» of the owner (Settings): the wizard opens with it chosen, every other template stays in the list.
+  const [dflt, setDflt] = useState<{ structure: string; design: string } | null>(null);
+  useEffect(() => { api('/default-template').then((t) => { setDflt(t); setStructure(t.structure); setDesign(t.design); }).catch(() => {}); }, []);
   const [cat, setCat] = useState('');
   const [name, setName] = useState('');
   const [err, setErr] = useState('');
@@ -64,7 +67,7 @@ function Wizard({ onClose, productId: preset = '' }: { onClose: () => void; prod
           })}</div>}
         </>}
       </>}
-      {step === 1 && <div className="struct-grid">{STRUCTURES.map((s) => <button type="button" key={s.id} className={`struct ${structure === s.id ? 'on' : ''}`} onClick={() => { setStructure(s.id); if (s.design) { setDesign(s.design); setCat(''); } }}><b>{s.name}</b><small>{s.forWhom}</small></button>)}</div>}
+      {step === 1 && <div className="struct-grid">{[...STRUCTURES].sort((a, b) => Number(b.id === dflt?.structure) - Number(a.id === dflt?.structure)).map((s) => <button type="button" key={s.id} className={`struct ${structure === s.id ? 'on' : ''}`} onClick={() => { setStructure(s.id); if (s.design) { setDesign(s.design); setCat(''); } }}><b>{s.name}{dflt?.structure === s.id && <span className="pill published tpl-default">افتراضي</span>}</b><small>{s.forWhom}</small></button>)}</div>}
       {step === 2 && <>
         <Field label="اسم الصفحة"><input value={name} maxLength={80} onChange={(e) => setName(e.target.value)} /></Field>
         <div className="chips"><button type="button" className={!cat ? 'on' : ''} onClick={() => setCat('')}>الكل</button>{cats.map((c) => <button type="button" key={c} className={cat === c ? 'on' : ''} onClick={() => setCat(c)}>{c}</button>)}</div>
@@ -104,6 +107,9 @@ export function Settings({ owner = false }: { owner?: boolean }) {
   useEffect(() => { api('/settings').then(setS); api('/status').then(setStatus); }, []);
   if (!s) return <div className="spinner" />;
   const set = (k: string, v: unknown) => setS({ ...s, [k]: v });
+  const save = async () => { setErr(''); try { setS(await api('/settings', 'PUT', s)); setMsg('تم الحفظ'); setTimeout(() => setMsg(''), 2000); } catch (e) { setErr((e as Error).message); } };
+  const tpl = s.defaultTemplate ?? { structure: STRUCTURES[0].id, design: DESIGNS[0].id };
+  const pickStructure = (id: string) => set('defaultTemplate', { structure: id, design: STRUCTURES.find((x) => x.id === id)?.design ?? tpl.design });
   return <div className="screen narrow">
     <header className="screen-h"><div><h1>الإعدادات</h1></div></header>
     <section className="card"><h3>الربط مع نظام الطلبات</h3>{status && <div className="status"><span className={`dot ${status.oms ? 'ok' : 'bad'}`} />{status.oms ? 'متصل' : 'غير متصل'}<span className="muted">· طلبات بالطابور: {fmt(status.queued)}{status.dead ? ` · فشلت نهائيًا: ${fmt(status.dead)}` : ''}{status.failedConversions ? ` · تحويلات فشلت: ${fmt(status.failedConversions)}` : ''}</span></div>}</section>
@@ -114,8 +120,16 @@ export function Settings({ owner = false }: { owner?: boolean }) {
       <div className="grid2"><Field label="نافذة الطلب المكرر بالساعات" hint="نفس الرقم على نفس المنتج خلال هذه المدة يُحجز ولا يصل لفريق التأكيد. 0 يوقف الفحص"><input type="number" dir="ltr" min={0} max={720} value={s.duplicateHours ?? 24} onChange={(e) => set('duplicateHours', Number(e.target.value))} /></Field><Field label="أرقام الطلبات التجريبية" hint="رقم بكل سطر. طلبات هذه الأرقام لا تصل لنظام الطلبات ولا تُحسب بالبكسل"><textarea dir="ltr" rows={3} value={(s.testPhones ?? []).join('\n')} onChange={(e) => set('testPhones', e.target.value.split('\n'))} /></Field></div>
       <h4>طلبات المساعد الذكي</h4>
       <div className="field"><Toggle on={!!s.botConfirmsAsNew} onChange={(v) => set('botConfirmsAsNew', v)} label="الطلبات التي يؤكدها المساعد تصل لنظام الطلبات كطلبات جديدة عادية" /><p className="hint">موافقة الزبون بالمحادثة لا تؤكد الطلب: يصل لفريق التأكيد كطلب جديد ويؤكدونه بالهاتف، ويخبر المساعدُ الزبونَ أن الفريق سيتصل به.</p></div>
-      <button type="button" className="btn primary" onClick={async () => { setErr(''); try { setS(await api('/settings', 'PUT', s)); setMsg('تم الحفظ'); setTimeout(() => setMsg(''), 2000); } catch (e) { setErr((e as Error).message); } }}>حفظ</button> {msg && <span className="muted">{msg}</span>}{err && <p className="err-text">{err}</p>}
+      <button type="button" className="btn primary" onClick={save}>حفظ</button> {msg && <span className="muted">{msg}</span>}{err && <p className="err-text">{err}</p>}
     </section>
+    {owner && <section className="card"><h3>القالب الافتراضي للصفحات الجديدة</h3>
+      <p className="hint top">كل صفحة جديدة بتبلّش بترتيب أقسام هذا القالب وشكله، والمحتوى والصور والسعر والعملة من المنتج نفسه. الصفحات الموجودة ما بتتغيّر، وكل القوالب التانية بتضل متاحة وقت إنشاء الصفحة.</p>
+      <div className="grid2">
+        <Field label="بنية الصفحة"><select value={tpl.structure} onChange={(e) => pickStructure(e.target.value)}>{STRUCTURES.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
+        <Field label="التصميم"><select value={tpl.design} onChange={(e) => set('defaultTemplate', { ...tpl, design: e.target.value })}>{DESIGNS.map((d) => <option key={d.id} value={d.id}>{d.name} · {d.category}</option>)}</select></Field>
+      </div>
+      <button type="button" className="btn primary" onClick={save}>حفظ</button> {msg && <span className="muted">{msg}</span>}{err && <p className="err-text">{err}</p>}
+    </section>}
     {owner && <OmsTokenCard />}
     {owner && <SystemTokensCard />}
     {owner && <AiKeyCard />}

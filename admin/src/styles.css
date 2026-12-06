@@ -591,3 +591,5 @@ html[data-mode=dark] .stage.t-good{background:#0b2e1d;color:#75e0a7}html[data-mo
   .pg-acts .btn.small,.pg-table .acts .btn.small{padding-inline:16px}
   .pg-acts .btn:first-child{flex:1}
 }
+
+.tpl-default{margin-inline-start:8px;vertical-align:middle}

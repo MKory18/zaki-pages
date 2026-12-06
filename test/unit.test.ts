@@ -110,8 +110,8 @@ test('slug and host rules', () => {
 });
 
 test('every structure × design builds a valid page that can take an order', () => {
-  assert.equal(STRUCTURES.length, 11);
-  assert.equal(new Set(STRUCTURES.map((s) => s.id)).size, 11);
+  assert.equal(STRUCTURES.length, 12);
+  assert.equal(new Set(STRUCTURES.map((s) => s.id)).size, 12);
   for (const st of STRUCTURES) {
     assert.equal(FIRST_SCREEN.includes(st.sequence[0]) || FIRST_SCREEN.includes(st.sequence[1]), true, st.id);
     if (st.design) assert.ok(DESIGNS.some((d) => d.id === st.design), `${st.id} suggests an unknown design`);
