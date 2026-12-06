@@ -25,7 +25,7 @@ import { join } from 'node:path';
 import { renderFragment, renderPage } from './render/page.ts';
 import { brandOf, catalogFor, clientIp, manifest } from './public.ts';
 import { contentRefusal, contentSchema, starterSections, themeSchema, type PageContent } from '../shared/sections.ts';
-import { buildContent, STRUCTURES } from '../shared/structures.ts';
+import { buildContent, INITIAL_DEFAULT_TEMPLATE, STRUCTURES, validTemplate, type TemplateChoice } from '../shared/structures.ts';
 import { DESIGNS, designById } from '../shared/designs.ts';
 import { normalizeHost, slugProblem, suggestSlug } from '../shared/slug.ts';
 import { aiKey, aiKeyProblem, clearAiKey, envAiKeySet, saveAiKey } from './ai-key.ts';
@@ -186,8 +186,10 @@ adminApp.post('/pages', need('editor'), async (c) => {
   const problem = slugProblem(slug);
   if (problem) return c.json({ error: problem }, 400);
   if (get('SELECT 1 x FROM pages WHERE slug=?', slug)) return c.json({ error: 'هذا الرابط مستخدم' }, 409);
-  const content: PageContent = b.structure
-    ? buildContent(b.structure, b.design ?? DESIGNS[0].id, product ?? undefined)
+  // A structure asked for by name is built as asked. With none, the page starts from the owner's default template (Settings).
+  const tpl = b.structure ? { structure: b.structure, design: b.design ?? DESIGNS[0].id } : { ...defaultTemplateOf(c.get('user').workspace_id), ...(b.design ? { design: b.design } : {}) };
+  const content: PageContent = STRUCTURES.some((s) => s.id === tpl.structure)
+    ? buildContent(tpl.structure, tpl.design, product ?? undefined)
     : { v: 1, theme: themeSchema.parse({ ...(designById(b.design ?? '') ?? DESIGNS[0]).theme, design: b.design ?? DESIGNS[0].id }), sections: starterSections(), seo: { title: '', description: '', image: '', noindex: false } };
   const u = c.get('user'), id = uid(), now = Date.now();
   run('INSERT INTO pages(id,workspace_id,slug,name,product_id,draft,created_at,updated_at,country,store_id) VALUES(?,?,?,?,?,?,?,?,?,?)', id, u.workspace_id, slug, b.name, b.productId, JSON.stringify(content), now, now, cc, sid);
@@ -654,10 +656,18 @@ adminApp.delete('/domains/:id', need('owner'), (c) => {
 // (served from admin-analytics.ts)
 
 // ── settings ────────────────────────────────────────────────────────────
-adminApp.get('/settings', (c) => c.json(JSON.parse(get('SELECT settings FROM workspaces WHERE id=?', c.get('user').workspace_id)!.settings)));
+const workspaceSettings = (workspaceId: string): Record<string, any> => JSON.parse(get('SELECT settings FROM workspaces WHERE id=?', workspaceId)?.settings ?? '{}');
+
+/** «القالب الافتراضي»: what a new page starts from when no template is picked. The owner's stored choice, else Vara. */
+export const defaultTemplateOf = (workspaceId: string): TemplateChoice => validTemplate(workspaceSettings(workspaceId).defaultTemplate) ?? { ...INITIAL_DEFAULT_TEMPLATE };
+
+adminApp.get('/default-template', (c) => c.json(defaultTemplateOf(c.get('user').workspace_id)));
+adminApp.get('/settings', (c) => c.json({ ...workspaceSettings(c.get('user').workspace_id), defaultTemplate: defaultTemplateOf(c.get('user').workspace_id) }));
 adminApp.put('/settings', need('owner'), async (c) => {
   const u = c.get('user');
   const b = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+  const template = validTemplate(b.defaultTemplate);
+  if (b.defaultTemplate !== undefined && !template) return c.json({ error: 'القالب الافتراضي غير موجود في مكتبة القوالب' }, 400);
   const s = {
     name: String(b.name ?? '').slice(0, 80), logo: String(b.logo ?? '').slice(0, 2048),
     phone: String(b.phone ?? '').slice(0, 40), whatsapp: String(b.whatsapp ?? '').replace(/[^+\d]/g, '').slice(0, 30),
@@ -667,11 +677,13 @@ adminApp.put('/settings', need('owner'), async (c) => {
     duplicateHours: Math.min(720, Math.max(0, Math.round(Number(b.duplicateHours ?? 24)) || 0)),
     // The assistant's orders reach the order system as plain new orders; the team confirms them (chat.ts).
     botConfirmsAsNew: !!b.botConfirmsAsNew,
+    // The template a new page starts from. A body that does not carry one (an older screen) leaves the stored choice alone; a wrong one is refused.
+    ...(b.defaultTemplate === undefined ? (workspaceSettings(u.workspace_id).defaultTemplate ? { defaultTemplate: workspaceSettings(u.workspace_id).defaultTemplate } : {}) : { defaultTemplate: template }),
   };
   run('UPDATE workspaces SET settings=? WHERE id=?', JSON.stringify(s), u.workspace_id);
   purgePage();
   audit(u.workspace_id, u.email, 'settings.update');
-  return c.json(s);
+  return c.json({ ...s, defaultTemplate: defaultTemplateOf(u.workspace_id) });
 });
 
 // ── the model's API key: write-only. The API says whether one is saved and where the key in use comes from, never the key. ──

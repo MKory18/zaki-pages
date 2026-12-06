@@ -19,6 +19,8 @@ function d(id: string, name: string, category: string, treatment: Theme['treatme
 
 export const DESIGNS: Design[] = [
   d('cod-clean', 'صافي', 'كل المنتجات', 'clean', 'clean', '#16a34a', 'cairo', 'soft', 'productFirst'),
+  // The look of the Vara page (the owner's best page, hareer-vara): its green, Tajawal, soft corners, a pulsing order button.
+  d('vara', 'فارا', 'كل المنتجات', 'clean', 'clean', '#2e7d32', 'tajawal', 'soft', 'productFirst', '', { pulse: true }),
   d('cod-ocean', 'بحري', 'كل المنتجات', 'clean', 'clean', '#0369a1', 'tajawal', 'soft', 'productFirst'),
   d('cod-sunset', 'غروب', 'كل المنتجات', 'clean', 'warm', '#ea580c', 'cairo', 'round', 'offerStrip'),
   d('pure-white', 'أبيض فاخر', 'كل المنتجات', 'clean', 'clean', '#0f172a', 'readex', 'soft', 'splitProof', '', { shadow: 'strong', headingScale: 'l' }),
