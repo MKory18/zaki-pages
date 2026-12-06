@@ -8,6 +8,7 @@ import { get, run, uid } from './db.ts';
 import { hashPassword } from './secrets.ts';
 import { publicApp } from './public.ts';
 import { adminApp } from './admin.ts';
+import { pwaApp } from './pwa.ts';
 import './admin-home.ts';
 import './admin-capi.ts';
 import './admin-conversions.ts';
@@ -56,6 +57,7 @@ app.use('/a/fs/*', serveStatic({ root: `${config.dataDir}/fonts`, rewriteRequest
 app.route('/admin-api', adminApp);
 
 app.use('/admin/assets/*', serveStatic({ root: 'dist/admin', rewriteRequestPath: (p) => p.replace(/^\/admin/, '') }));
+app.route('/', pwaApp); // manifest, icons and service worker: before the catch-all below
 app.get('/admin', (c) => c.redirect('/admin/'));
 app.get('/admin/*', (c) => {
   if (!existsSync('dist/admin/index.html')) return c.text('Admin UI not built. Run: npm run build', 503);

@@ -127,4 +127,7 @@ function App() {
   </div>;
 }
 
+// The installable app: the worker keeps only the admin shell (see src/pwa/sw.js). A failure to register never breaks the admin.
+if ('serviceWorker' in navigator) addEventListener('load', () => { navigator.serviceWorker.register('/admin/sw.js', { scope: '/admin/' }).catch(() => {}); });
+
 createRoot(document.getElementById('app')!).render(<StrictMode><App /></StrictMode>);
