@@ -226,3 +226,31 @@ test('landing pages are untouched: no worker header, no manifest link', async ()
   assert.equal(r.headers.get('service-worker-allowed'), null);
   assert.ok(!/manifest|serviceWorker/.test(await r.text()));
 });
+
+// ── the brand logo ──
+test('brand logo: one 512×512 full-bleed WebP is the logo everywhere in the admin, and the maskable icons keep its drawing inside the safe zone', async () => {
+  const { default: sharp } = await import('sharp');
+  const SRC = 'admin/src/brand/zaki-pages-logo.webp';
+  const meta = await sharp(SRC).metadata();
+  assert.deepEqual([meta.format, meta.width, meta.height], ['webp', 512, 512]);
+  // full-bleed: the four corners are the same tile colour
+  const { data, info } = await sharp(SRC).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const at = (x: number, y: number) => [0, 1, 2].map((c) => data[(y * info.width + x) * 3 + c]).join(',');
+  assert.equal(new Set([at(0, 0), at(511, 0), at(0, 511), at(511, 511)]).size, 1, 'the corners must be one colour');
+  // the old dolphin is gone and nothing imports it
+  assert.ok(!readdirSync('admin/src/brand').includes('logo.webp'));
+  assert.match(readFileSync('admin/src/main.tsx', 'utf8'), /from '\.\/brand\/zaki-pages-logo\.webp'/);
+  assert.ok(!/brand\/logo\.webp/.test(readFileSync('admin/src/main.tsx', 'utf8')));
+  // a maskable icon may be cropped to a circle of 80% of its width: nothing but tile colour outside it
+  for (const size of [192, 512]) {
+    const m = await sharp(`admin/public/icons/maskable-${size}.png`).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    const [r0, g0, b0] = [m.data[0], m.data[1], m.data[2]];
+    let outside = 0;
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+      if (Math.hypot(x + 0.5 - size / 2, y + 0.5 - size / 2) <= size * 0.4) continue;
+      const i = (y * size + x) * 3;
+      if (Math.abs(m.data[i] - r0) + Math.abs(m.data[i + 1] - g0) + Math.abs(m.data[i + 2] - b0) > 120) outside++;
+    }
+    assert.equal(outside, 0, `maskable-${size}: the drawing leaves the safe zone`);
+  }
+});

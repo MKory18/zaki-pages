@@ -19,7 +19,7 @@ import { Store } from './Store.tsx';
 import { Apps } from './Apps.tsx';
 import { CountrySwitcher, StoreSwitcher } from './Country.tsx';
 import './styles.css';
-import logo from './brand/logo.webp';
+import logo from './brand/zaki-pages-logo.webp';
 
 bootLook();
 const path = () => location.pathname.replace(/^\/admin/, '') || '/';

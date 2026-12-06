@@ -591,3 +591,6 @@ html[data-mode=dark] .stage.t-good{background:#0b2e1d;color:#75e0a7}html[data-mo
   .pg-acts .btn.small,.pg-table .acts .btn.small{padding-inline:16px}
   .pg-acts .btn:first-child{flex:1}
 }
+
+/* The brand logo is a full-bleed square tile: shown with an app-icon corner. Only how it is displayed, the picture itself is untouched. */
+:root{--logo-r:22%}.brand-logo,.tb-logo{border-radius:var(--logo-r)}
