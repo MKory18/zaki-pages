@@ -831,7 +831,7 @@ test('telegram: connect a bot, find the topic, and every new order lands in it o
 
 test('coming soon and the new name do not break the admin page', async () => {
   const html = await (await fetch(`${BASE}/admin/generate`)).text();
-  assert.ok(html.includes('<title>Zaki pages</title>'));
+  assert.ok(html.includes('<title>Zaki Pages</title>'));
 });
 
 test('header leaderboard: top pages today and this week, best sellers first, at most four', async () => {
