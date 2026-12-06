@@ -91,7 +91,7 @@ function App() {
   return <div className={`app${nav ? ' nav-open' : ''}`}>
     <header className="topbar">
       <button type="button" className="tb-btn tb-nav-btn" aria-label="القائمة" aria-expanded={nav} aria-controls="side-nav" onClick={() => setNav(true)}><Menu size={20} /></button>
-      <button type="button" className="tb-brand" aria-label="Zaki Pages، لوحة التحكم" title="Zaki pages" onClick={() => navigate('/')}><img className="tb-logo" src={logo} alt="" width={40} height={40} /></button>
+      <button type="button" className="tb-brand" aria-label="Zaki Pages، لوحة التحكم" title="Zaki Pages" onClick={() => navigate('/')}><img className="tb-logo" src={logo} alt="" width={40} height={40} /></button>
       {user.countries?.length > 0 && <CountrySwitcher country={user.country} countries={user.countries} owner={user.role === 'owner'} onChange={(m) => { setUser({ ...user, ...m }); setHome(null); }} />}
       {user.stores?.length > 0 && <StoreSwitcher store={user.store} stores={user.stores} owner={user.role === 'owner'} onChange={(m) => { setUser({ ...user, ...m }); setHome(null); }} />}
       <div className="tb-stats">

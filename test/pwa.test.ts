@@ -245,6 +245,8 @@ test('brand logo: one 512×512 full-bleed WebP is the logo everywhere in the adm
   for (let i = 510; i > 0; i--) border.push(rgb(0, i));
   for (const [r, g, b] of border) assert.ok(Math.min(r, g, b) < 200 && Math.max(r, g, b) - Math.min(r, g, b) > 40, 'the border must be the coloured gradient');
   const ringMax = Math.max(...border.map(([r, g, b]) => Math.min(r, g, b)));
+  // the app is called Zaki Pages everywhere in the admin (title attributes included)
+  for (const f of ['admin/src/main.tsx', 'admin/index.html', 'admin/public/manifest.webmanifest']) assert.ok(!/Zaki pages/.test(readFileSync(f, 'utf8')), `${f}: Zaki pages`);
   // the old dolphin is gone and nothing imports it
   assert.ok(!readdirSync('admin/src/brand').includes('logo.webp'));
   assert.match(readFileSync('admin/src/main.tsx', 'utf8'), /from '\.\/brand\/zaki-pages-logo\.webp'/);
