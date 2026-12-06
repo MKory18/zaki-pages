@@ -158,7 +158,7 @@ test('manifest: served as a web manifest with the fields Android needs', async (
   assert.equal(r.status, 200);
   assert.match(r.headers.get('content-type')!, /^application\/manifest\+json/);
   const m = await r.json() as any;
-  assert.equal(m.name, 'Zaki pages');
+  assert.equal(m.name, 'Zaki Pages');
   assert.ok(m.short_name && m.short_name.length <= 12);
   assert.equal(m.display, 'standalone');
   assert.equal(m.dir, 'rtl');
@@ -225,4 +225,41 @@ test('landing pages are untouched: no worker header, no manifest link', async ()
   assert.equal(r.status, 404);
   assert.equal(r.headers.get('service-worker-allowed'), null);
   assert.ok(!/manifest|serviceWorker/.test(await r.text()));
+});
+
+// ── the brand logo ──
+test('brand logo: one 512×512 full-bleed WebP is the logo everywhere in the admin, and the maskable icons keep its drawing inside the safe zone', async () => {
+  const { default: sharp } = await import('sharp');
+  const SRC = 'admin/src/brand/zaki-pages-logo.webp';
+  const meta = await sharp(SRC).metadata();
+  assert.deepEqual([meta.format, meta.width, meta.height], ['webp', 512, 512]);
+  // full-bleed gradient (mint to turquoise): every pixel on the border is opaque and coloured (not white, not transparent, no frame);
+  // the four corners need not match, and the picture's own light glints along the edge are fine (it is never recoloured)
+  assert.ok(!meta.hasAlpha || (await sharp(SRC).stats()).isOpaque, 'the logo must be opaque');
+  const { data, info } = await sharp(SRC).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const rgb = (x: number, y: number) => [0, 1, 2].map((c) => data[(y * info.width + x) * 3 + c]);
+  const border: number[][] = [];
+  for (let i = 0; i < 512; i++) border.push(rgb(i, 0));
+  for (let i = 1; i < 512; i++) border.push(rgb(511, i));
+  for (let i = 510; i >= 0; i--) border.push(rgb(i, 511));
+  for (let i = 510; i > 0; i--) border.push(rgb(0, i));
+  for (const [r, g, b] of border) assert.ok(Math.min(r, g, b) < 200 && Math.max(r, g, b) - Math.min(r, g, b) > 40, 'the border must be the coloured gradient');
+  const ringMax = Math.max(...border.map(([r, g, b]) => Math.min(r, g, b)));
+  // the app is called Zaki Pages everywhere in the admin (title attributes included)
+  for (const f of ['admin/src/main.tsx', 'admin/index.html', 'admin/public/manifest.webmanifest']) assert.ok(!/Zaki pages/.test(readFileSync(f, 'utf8')), `${f}: Zaki pages`);
+  // the old dolphin is gone and nothing imports it
+  assert.ok(!readdirSync('admin/src/brand').includes('logo.webp'));
+  assert.match(readFileSync('admin/src/main.tsx', 'utf8'), /from '\.\/brand\/zaki-pages-logo\.webp'/);
+  assert.ok(!/brand\/logo\.webp/.test(readFileSync('admin/src/main.tsx', 'utf8')));
+  // a maskable icon may be cropped to a circle of 80% of its width: nothing but the gradient outside it (the white drawing is lighter than any edge pixel)
+  for (const size of [192, 512]) {
+    const m = await sharp(`admin/public/icons/maskable-${size}.png`).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    let outside = 0;
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+      if (Math.hypot(x + 0.5 - size / 2, y + 0.5 - size / 2) <= size * 0.4) continue;
+      const i = (y * size + x) * 3;
+      if (Math.min(m.data[i], m.data[i + 1], m.data[i + 2]) > ringMax + 12) outside++;
+    }
+    assert.equal(outside, 0, `maskable-${size}: the drawing leaves the safe zone`);
+  }
 });

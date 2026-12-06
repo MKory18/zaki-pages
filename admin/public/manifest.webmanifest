@@ -1,7 +1,7 @@
 {
   "id": "/admin/",
-  "name": "Zaki pages",
-  "short_name": "Zaki pages",
+  "name": "Zaki Pages",
+  "short_name": "Zaki Pages",
   "description": "لوحة إدارة صفحات الهبوط",
   "start_url": "/admin/",
   "scope": "/admin/",
