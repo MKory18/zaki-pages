@@ -687,6 +687,9 @@ test('variants: a value is pickable only with an in-stock combination that fits 
   assert.deepEqual(resizePieces(VR, [['s', 'k'], ['m', 'n']], 3), [['s', 'k'], ['m', 'n'], [null, null]], 'earlier pieces keep their choice');
   assert.deepEqual(resizePieces(VR, [['s', 'k'], ['m', 'n']], 1), [['s', 'k']]);
   assert.equal(piecesOf({ quantity: 2, freeQuantity: 1 }), 3);
+  assert.equal(piecesOf({ quantity: 3, freeQuantity: 0 }), 3);
+  assert.equal(piecesOf({ quantity: 3 }), 3, 'freeQuantity may be missing');
+  assert.equal(piecesOf(null), 1);
   assert.equal(piecesOf(null), 1);
   assert.equal(chooseMessage(VR), 'يرجى اختيار المقاس واللون لكل قطعة.');
   assert.equal(chooseMessage({ ...VR, options: [VR.options[0]] }), 'يرجى اختيار المقاس لكل قطعة.');
@@ -696,21 +699,22 @@ test('variants: a value is pickable only with an in-stock combination that fits 
   assert.ok(unitsCountError(VR, [7], 1));
 });
 
-test('variants: one accessible picker per piece, free pieces named, swatches as dots, sold out disabled', () => {
-  const html = piecesHtml(VR, { quantity: 2, freeQuantity: 1 }, [['m', null]], (x) => `${x} د.أ`);
+test('variants: one accessible picker per piece (none called free), swatches as dots, sold out disabled', () => {
+  const html = piecesHtml(VR, 3, [['m', null]], (x) => `${x} د.أ`);
   assert.equal((html.match(/<fieldset class="fld unp"/g) ?? []).length, 3);
   assert.match(html, /<legend>القطعة 1<\/legend>/);
-  assert.match(html, /<legend>القطعة 3 \(مجانًا\)<\/legend>/);
+  assert.match(html, /<legend>القطعة 3<\/legend>/);
+  assert.ok(!html.includes('مجان') && !html.includes('هدية'), 'no piece is a gift: each one asks its own choice');
   assert.match(html, /<input type="radio" name="u0-0" value="m" checked/);
   assert.match(html, /name="u0-1" value="k" disabled aria-label="أسود"/, 'M · أسود sold out: greyed for piece 1');
   assert.match(html, /name="u1-1" value="k" aria-label="أسود"/, 'still open on a piece without a size');
   assert.match(html, /style="--sw:#111111" title="أسود"/);
   assert.match(html, /id="e-units.2"/);
-  assert.match(piecesHtml(VR, null, [], String), /<legend>اختر المقاس واللون<\/legend>/);
-  assert.match(piecesHtml(VR, null, [['xl', 'k']], (x) => `${x} د.أ`), /\+2 د\.أ لهذا الخيار/);
-  assert.match(piecesHtml(VR, null, [['s', 'n']], String), /بقي 2 فقط/);
+  assert.match(piecesHtml(VR, 1, [], String), /<legend>اختر المقاس واللون<\/legend>/);
+  assert.match(piecesHtml(VR, 1, [['xl', 'k']], (x) => `${x} د.أ`), /\+2 د\.أ لهذا الخيار/);
+  assert.match(piecesHtml(VR, 1, [['s', 'n']], String), /بقي 2 فقط/);
   // A swatch that is not a colour is shown as text, never written into a style.
-  const odd = piecesHtml({ ...VR, options: [VR.options[0], { ...VR.options[1], values: [{ id: 'k', label: 'أسود', swatch: 'red;background:url(x)' }] }] }, null, [], String);
+  const odd = piecesHtml({ ...VR, options: [VR.options[0], { ...VR.options[1], values: [{ id: 'k', label: 'أسود', swatch: 'red;background:url(x)' }] }] }, 1, [], String);
   assert.ok(!odd.includes('url(x)'));
 });
 
@@ -721,8 +725,9 @@ test('variants: a product without them renders byte for byte as before; one with
   assert.ok(!plain.includes('lp-units') && !plain.includes('"vr"') && !plain.includes('.unp'));
   const html = renderPage({ ...input(c), product: { ...product, variants: VR } });
   assert.match(html, /<div class="un" id="lp-units" data-f="units">/);
-  assert.match(html, /<legend>القطعة 3 \(مجانًا\)<\/legend>/, 'the default offer has 2 + 1 free pieces');
-  assert.match(html, /"vq":\{"a":\[1,0\],"b":\[2,1\]\}/);
+  assert.match(html, /<legend>القطعة 3<\/legend>/, 'the default offer is 2 + 1 as an older OMS sends it: three pieces, each with its picker');
+  assert.ok(!html.includes('(مجانًا)'));
+  assert.match(html, /"vq":\{"a":1,"b":3\}/);
   assert.match(html, /\.unp\{/);
 });
 
@@ -749,16 +754,16 @@ test('variants: any number of kinds, each named as the OMS names it — four kin
       { id: 'c-1111', values: ['ok1-1', 'ok2-1', 'ok3-1', 'ok4-1'], label: 'b', priceDelta: 3, available: true, availableStock: null },
     ],
   };
-  const html = piecesHtml(V4, { quantity: 2, freeQuantity: 1 }, [], (x) => `${x} $`);
-  assert.equal((html.match(/<fieldset class="fld unp"/g) ?? []).length, 3, 'one row per piece, the free one too');
+  const html = piecesHtml(V4, 3, [], (x) => `${x} $`);
+  assert.equal((html.match(/<fieldset class="fld unp"/g) ?? []).length, 3, 'one row per piece');
   assert.equal((html.match(/role="radiogroup"/g) ?? []).length, 12, 'four choices on each of the three pieces');
   for (const [, name] of kinds) assert.ok(html.includes(`>${name}<`), `«${name}» comes from the OMS`);
-  assert.match(piecesHtml(V4, null, [], String), /<legend>اختر القصّة والخامة والموديل والطول<\/legend>/);
+  assert.match(piecesHtml(V4, 1, [], String), /<legend>اختر القصّة والخامة والموديل والطول<\/legend>/);
   // Only a real combination: once «ض» is picked, «ص» (which only exists with «و») is closed for that piece.
   assert.ok(!canPick(V4, ['ok1-0', null, null, null], 1, 'ok2-1'));
   assert.equal(unitOf(V4, ['ok1-1', 'ok2-1', 'ok3-1', 'ok4-1'])?.id, 'c-1111', 'a complete piece is one combination id');
   assert.equal(unitOf(V4, ['ok1-1', 'ok2-1', 'ok3-1', null]), null, 'an unfinished piece is none');
-  assert.match(piecesHtml(V4, null, [['ok1-1', 'ok2-1', 'ok3-1', 'ok4-1']], (x) => `${x} $`), /\+3 \$ لهذا الخيار/);
+  assert.match(piecesHtml(V4, 1, [['ok1-1', 'ok2-1', 'ok3-1', 'ok4-1']], (x) => `${x} $`), /\+3 \$ لهذا الخيار/);
 });
 
 test('chat inbox (§11): a relay names the page, the product, the order once placed and the customer, with words only', () => {
@@ -844,9 +849,9 @@ test('form: the dropdown looks pressable, one chevron at the start side, the anc
   assert.match(html, /<div class="fa" id="lp-form-anchor"><p class="fa-h">اختر الكمية<\/p><\/div><div class="fld ofs" data-f="offer"><label for="f-offer">👇 اضغط هنا لاختيار العرض<\/label><div class="osel"><select id="f-offer" name="offer">/);
   // 21/11 (T-2026-1120-05): the label says what the press does — choose the offer — not «اضغط هنا للطلب».
   assert.ok(!html.includes('اضغط هنا للطلب'), 'the old label is gone');
-  // Offer, price, the gift and the best value, from the OMS offer as it is.
+  // Offer text, price and the best value, from the OMS offer as it is (no gift mark).
   assert.match(html, /<option value="a">عبوة — 15[^<]*<\/option>/);
-  assert.match(html, /<option value="b" selected>عبوتان 🎁 — 22[^<]*\(الأوفر\)<\/option>/);
+  assert.match(html, /<option value="b" selected>عبوتان — 22[^<]*\(الأوفر\)<\/option>/);
   const css = /<style id="lp-css">([^]*?)<\/style>/.exec(html)![1];
   assert.match(css, /\.fld \.osel select\{[^}]*border:2px solid var\(--accent\)[^}]*background-image:none[^}]*-webkit-appearance:none;-moz-appearance:none;appearance:none/);
   assert.match(css, /\.fld \.osel select\{[^}]*font-size:18px/);
@@ -1043,4 +1048,56 @@ test('chat images: the relay line carries captions and public links in its text,
   assert.match(SYSTEM_PROMPT, /never claim a review says something its caption doesn't/);
   assert.match(CHAT_CSS, /\.zc-gi\{/);
   assert.match(CHAT_CSS, /\.zc-lb\{/);
+});
+
+// ── offers have no gift: the owner's text, the total pieces, the price ──
+const giftProduct = (offers: OmsProduct['offers'], variants: OmsVariants | null = null): OmsProduct => ({ ...product, offers, variants });
+const offerOf = (id: string, name: string, quantity: number, freeQuantity: number, price: number, isDefault = false): OmsProduct['offers'][number] =>
+  ({ id, name, quantity, freeQuantity, price, listPrice: null, compareAtPrice: null, isDefault, deliveryIncluded: false, endsAt: null, sortOrder: 0 });
+const pageWith = (p: OmsProduct, style: 'cards' | 'select' = 'cards') => {
+  const c = buildContent('offer-first', DESIGNS[0].id, p);
+  return renderPage({ ...input({ ...c, sections: c.sections.map((s) => (s.type === 'form' ? { ...s, offerStyle: style } : s)) }), product: p });
+};
+const GIFT_MARKS = [' هدية</small>', ' + 1 هدية', ' + 1 مجانًا', '🎁', '(مجانًا)'];
+
+test('offers: a 3-piece offer shows the owner\'s text and "3 قطعة", asks a choice for each of the 3 pieces, and says 3 to the pixel', () => {
+  const p = giftProduct([offerOf('o1', 'قطعة', 1, 0, 10), offerOf('o3', 'قطعتين + قطعة هدية', 3, 0, 25, true)], VR);
+  for (const style of ['cards', 'select'] as const) {
+    const html = pageWith(p, style);
+    assert.ok(html.includes('قطعتين + قطعة هدية'), `${style}: the owner's text is shown as it is`);
+    for (const m of GIFT_MARKS) assert.ok(!html.includes(m), `${style}: no gift mark «${m}»`);
+  }
+  const cards = pageWith(p);
+  assert.match(cards, /<b>قطعتين \+ قطعة هدية<\/b><small>3 قطعة<\/small>/, 'name as written, pieces from quantity');
+  assert.equal((cards.match(/<fieldset class="fld unp"/g) ?? []).length, 3, 'a picker for each of the three pieces');
+  assert.equal((cards.match(/<legend>القطعة \d<\/legend>/g) ?? []).length, 3, 'none of them called free');
+  assert.match(cards, /"vq":\{"o1":1,"o3":3\}/, 'the page script knows how many pieces to ask for');
+  assert.match(cards, /"q":3/, 'the pixel\'s offer event carries 3');
+  assert.match(pageWith(p, 'select'), /<option value="o3" selected>قطعتين \+ قطعة هدية — 25[^<]*(\(الأوفر\))?<\/option>/);
+});
+
+test('offers: an old payload (quantity 2 + freeQuantity 1) still shows and counts 3, with no gift line', () => {
+  const p = giftProduct([offerOf('o1', 'قطعة', 1, 0, 10), offerOf('old', 'قطعتين + قطعة هدية', 2, 1, 25, true)], VR);
+  assert.equal(piecesOf(p.offers[1]), 3);
+  for (const style of ['cards', 'select'] as const) {
+    const html = pageWith(p, style);
+    for (const m of GIFT_MARKS) assert.ok(!html.includes(m), `${style}: no gift mark «${m}» from the freeQuantity`);
+    assert.ok(!html.includes('2 قطعة'), `${style}: never "2 قطعة" for a 3-piece offer`);
+  }
+  const html = pageWith(p);
+  assert.match(html, /<b>قطعتين \+ قطعة هدية<\/b><small>3 قطعة<\/small>/);
+  assert.equal((html.match(/<fieldset class="fld unp"/g) ?? []).length, 3, 'three pickers, as the OMS wants units for all three pieces');
+  assert.match(html, /"vq":\{"o1":1,"old":3\}/);
+  assert.match(html, /"q":3/);
+  // no freeQuantity at all: the same as 0
+  const bare = giftProduct([{ ...offerOf('x', 'ثلاث قطع', 3, 0, 20, true), freeQuantity: undefined }]);
+  assert.match(pageWith(bare), /<small>3 قطعة<\/small>/);
+  // the hero's offer line carries the owner's text only
+  const hero = renderPage({ ...input(buildContent('offer-first', DESIGNS[0].id, p)), product: p });
+  assert.ok(!/<a class="oline"[^>]*>[^<]*(مجانًا|\+ 1)/.test(hero));
+});
+
+test('offers: best value is the lowest price per piece over the total pieces', () => {
+  const p = giftProduct([offerOf('a', 'قطعة', 1, 0, 10), offerOf('b', 'ثلاث قطع', 3, 0, 24), offerOf('c', 'قطعتين + قطعة', 2, 1, 27)]);
+  assert.match(pageWith(p), /<span class="tag">الأوفر<\/span><b>ثلاث قطع<\/b>/);
 });

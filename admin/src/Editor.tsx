@@ -322,7 +322,7 @@ function PagePanel({ page, doc, products, commit, reload, flash, publicUrl, canP
     <Field label="اسم الصفحة"><input value={name} maxLength={80} onChange={(e) => setName(e.target.value)} onBlur={() => name !== page.name && name.trim() && saveSetting({ name })} /></Field>
     <Field label="الرابط" hint="الرابط القديم يتحول تلقائيًا للجديد ويحتفظ برموز الحملات"><input dir="ltr" value={slug} maxLength={60} onChange={(e) => setSlug(e.target.value.toLowerCase())} onBlur={() => slug !== page.slug && saveSetting({ slug })} /></Field>
     <Field label="المنتج (من نظام الطلبات)"><select value={page.productId ?? ''} onChange={(e) => saveSetting({ productId: e.target.value || null })}><option value="">بدون منتج</option>{products.map((p) => <option key={p.id} value={p.id} disabled={p.status !== 'ACTIVE' || !p.storeActive}>{p.name} — {p.storeName}</option>)}</select></Field>
-    <div className="field"><Toggle on={!!page.showHiddenOffers} onChange={(v) => saveSetting({ showHiddenOffers: v })} label="إظهار العرض المخفي (2 + 1 مجاناً)" /><p className="hint">العرض المخفي ما بيبيّن بالصفحة إلا إذا فعّلت هالزر. البوت بيستعمله بس مع الزبون اللي اشتكى من السعر.</p></div>
+    <div className="field"><Toggle on={!!page.showHiddenOffers} onChange={(v) => saveSetting({ showHiddenOffers: v })} label="إظهار العرض المخفي" /><p className="hint">العرض المخفي ما بيبيّن بالصفحة إلا إذا فعّلت هالزر. البوت بيستعمله بس مع الزبون اللي اشتكى من السعر.</p></div>
     {err && <p className="err-text">{err}</p>}
     <h4>محركات البحث والمشاركة</h4>
     <Field label={`العنوان (${seo.title.length}/70)`}><input value={seo.title} maxLength={70} onChange={(e) => setSeo('title', e.target.value)} /></Field>

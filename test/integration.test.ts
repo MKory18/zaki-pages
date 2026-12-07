@@ -191,7 +191,7 @@ test('variants: the page shows one picker per piece; a product without variants 
   assert.match(html, /<legend>اختر المقاس واللون<\/legend>/, 'the default offer is one piece');
   assert.match(html, /<input type="radio" name="u0-0" value="sz-xl"/);
   assert.match(html, /aria-label="كحلي"/);
-  assert.match(html, /"vq":\{"of-s1":\[1,0\],"of-s2":\[2,0\],"of-s3":\[2,1\]\}/);
+  assert.match(html, /"vq":\{"of-s1":1,"of-s2":2,"of-s3":3,"of-s3-old":3\}/);
   const honey = await (await fetch(`${BASE}/lp/${slug}`)).text();
   assert.ok(!honey.includes('lp-units') && !honey.includes('"vr"'));
 });
@@ -221,11 +221,17 @@ test('variants: the order route refuses missing or miscounted pieces itself, and
   assert.equal(few.status, 200, 'three of the three left');
   const more = await post(shirt, shirtForm({ units: ['v-l-black'] }));
   assert.equal((await j(more)).fieldErrors['units.0'], 'نفد «L · أسود». اختر خيارًا آخر.');
-  // Free pieces count too: 2 paid + 1 free, one of them XL (+2).
+  // «قطعتان + الثالثة هدية» is three pieces (quantity 3, freeQuantity 0): a choice for each, the third too; one of them XL (+2).
+  assert.equal((await post(shirt, shirtForm({ offerId: 'of-s3', units: ['v-s-black', 'v-xl-black'] }))).status, 400, 'two choices are not enough for three pieces');
   const ok = await j(await post(shirt, shirtForm({ offerId: 'of-s3', units: ['v-s-black', 'v-xl-black', 'v-m-navy'] })));
   assert.equal(ok.total, 32);
   const sent = (await mockOrders()).find((o) => o.orderNumber === ok.orderNumber);
   assert.deepEqual(sent.payload.units, [{ variantId: 'v-s-black' }, { variantId: 'v-xl-black' }, { variantId: 'v-m-navy' }]);
+  // The same deal from an older OMS (quantity 2 + freeQuantity 1) still needs, and sends, three.
+  assert.equal((await post(shirt, shirtForm({ offerId: 'of-s3-old', units: ['v-s-black', 'v-xl-black'] }))).status, 400);
+  const old = await j(await post(shirt, shirtForm({ offerId: 'of-s3-old', units: ['v-s-black', 'v-xl-black', 'v-m-navy'] })));
+  assert.equal(old.total, 32);
+  assert.equal((await mockOrders()).find((o) => o.orderNumber === old.orderNumber).payload.units.length, 3);
   // A product without variants never sends units, whatever the browser posts.
   const honey = await j(await post(slug, form({ units: ['x'] })));
   assert.ok(!('units' in (await mockOrders()).find((o) => o.orderNumber === honey.orderNumber).payload));
@@ -2189,7 +2195,9 @@ test('funnel events: Meta custom events from the server with the browser\'s id, 
   assert.equal(od.event_name, 'OfferSelected'); assert.equal(od.action_source, 'website');
   // The OMS's own offer, not what the browser claimed.
   assert.equal(od.custom_data.offer_id, 'of-h2'); assert.equal(od.custom_data.value, 22); assert.equal(od.custom_data.currency, 'JOD');
-  assert.notEqual(od.custom_data.offer_name, 'forged'); assert.ok(od.custom_data.qty >= 2);
+  assert.notEqual(od.custom_data.offer_name, 'forged'); assert.equal(od.custom_data.qty, 2);
+  // «ثلاث عبوات + واحدة هدية»: the OMS says quantity 4, and 4 is what the event carries.
+  assert.equal((await one(await fx('OfferSelected', { offer_id: 'of-h3', qty: 1 }))).body.data[0].custom_data.qty, 4);
   assert.equal(od.user_data.fbp, 'fb.1.1700000000000.42'); assert.equal(od.user_data.fbc, 'fb.1.1700000000000.clk');
   assert.ok(od.user_data.client_user_agent); assert.equal(od.user_data.ph, undefined); assert.equal(od.user_data.fn, undefined);
 

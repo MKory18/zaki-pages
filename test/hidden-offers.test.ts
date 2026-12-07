@@ -85,7 +85,7 @@ test('mock OMS: without include_hidden the products door is unchanged; with it t
   assert.ok(plain.offers.every((o: any) => !('hidden' in o)), 'no new key without the flag');
   const all = await j(await fetch(`${MOCK}/api/v1/landing/products/prod-honey?include_hidden=1`, { headers: h }));
   assert.deepEqual(all.offers.map((o: any) => [o.id, o.hidden]), [['of-h1', false], ['of-h2', false], ['of-h3', false], [HIDDEN, true]]);
-  assert.equal(all.offers.at(-1).freeQuantity, 1);
+  assert.deepEqual([all.offers.at(-1).quantity, all.offers.at(-1).freeQuantity], [3, 0], 'a gift is wording: three pieces in quantity');
   const list = await j(await fetch(`${MOCK}/api/v1/landing/products?include_hidden=1`, { headers: h }));
   assert.ok(list.products.find((p: any) => p.id === 'prod-honey').offers.some((o: any) => o.id === HIDDEN));
   assert.ok(!(await j(await fetch(`${MOCK}/api/v1/landing/products`, { headers: h }))).products.find((p: any) => p.id === 'prod-honey').offers.some((o: any) => o.id === HIDDEN));

@@ -4,7 +4,7 @@ import { fired as fxFired, newFunnelId, shouldFire, type FunnelData, type Funnel
 import { dropChat, mountAsk, mountChat, rememberChat, storedChat, type ChatHandle } from './chat.ts';
 import { mountLooks, mountRails } from './rail.ts';
 import { attrCookie, captureAttribution, DEFAULT_ATTR_DAYS, readAttrCookie } from '../shared/attribution.ts';
-import { canPick, choiceOf, choosePieceMessage, piecesHtml, pieceNote, resizePieces, settle, unitOf, type PieceChoice } from '../shared/variants.ts';
+import { canPick, choiceOf, choosePieceMessage, piecesHtml, piecesOf, pieceNote, resizePieces, settle, unitOf, type PieceChoice } from '../shared/variants.ts';
 import type { OmsVariants } from '../shared/oms-types.ts';
 
 interface Cfg {
@@ -25,9 +25,9 @@ interface Cfg {
   pc?: boolean;
   /** ATTRIBUTION_COOKIE_DAYS. */
   ad?: number;
-  /** Sizes and colours (§1), and each offer's [paid, free] pieces; absent for a product without them. */
+  /** Sizes and colours (§1), and each offer's total pieces; absent for a product without them. */
   vr?: OmsVariants;
-  vq?: Record<string, [number, number]>;
+  vq?: Record<string, number>;
   /** «فتح الكيبورد عند الضغط على اطلب»: 1 on, 0 off; absent on a store page. Sent with the visit and the order. */
   af?: 0 | 1;
   /** The form while typing: m = how it moves when a box is tapped, h = 1 the bar and the chat bubble step aside. Absent = as before. */
@@ -207,14 +207,13 @@ function setOffer(id: string) {
 // ── sizes and colours: one choice per piece of the chosen offer (src/shared/variants.ts) ──
 const vr = c.vr ?? null;
 const unitsBox = $('#lp-units');
-const shapeOf = (id: string) => { const q = c.vq?.[id]; return q ? { quantity: q[0], freeQuantity: q[1] } : null; };
-const countOf = (s: { quantity: number; freeQuantity: number } | null) => (s ? s.quantity + s.freeQuantity : 1);
+const countOf = (id: string) => c.vq?.[id] ?? 1;
 /** Each piece's choice as the radios hold it (a restored form keeps what the visitor picked). */
 function readPieces(root: ParentNode, n: number, ns = ''): PieceChoice[] {
   return Array.from({ length: n }, (_, i) => settle(vr!, vr!.options.map((_, k) => $<HTMLInputElement>(`input[name="${ns}u${i}-${k}"]:checked`, root)?.value ?? null)));
 }
-let pieces: PieceChoice[] = vr && unitsBox ? readPieces(unitsBox, countOf(shapeOf(offer))) : [];
-let drawn = vr ? JSON.stringify(shapeOf(offer)) : '';
+let pieces: PieceChoice[] = vr && unitsBox ? readPieces(unitsBox, countOf(offer)) : [];
+let drawn = vr ? String(countOf(offer)) : '';
 /** The variant ids, paid pieces first; null while any piece is unfinished. */
 function unitIds(list = pieces): string[] | null {
   if (!vr) return null;
@@ -224,11 +223,11 @@ function unitIds(list = pieces): string[] | null {
 /** Redrawn only when the offer's pieces change; earlier pieces keep their choice. */
 function drawUnits() {
   if (!vr || !unitsBox) return;
-  const shape = shapeOf(offer), key = JSON.stringify(shape);
+  const count = countOf(offer), key = String(count);
   if (key === drawn) return;
   drawn = key;
-  pieces = resizePieces(vr, pieces, countOf(shape));
-  unitsBox.innerHTML = `${piecesHtml(vr, shape, pieces, (x) => money(x))}<div class="err" id="e-units"></div>`;
+  pieces = resizePieces(vr, pieces, count);
+  unitsBox.innerHTML = `${piecesHtml(vr, count, pieces, (x) => money(x))}<div class="err" id="e-units"></div>`;
 }
 /** Updates the radios in place, so the keyboard focus stays where it is. */
 function paintUnits(root: ParentNode, list: PieceChoice[], ns = '') {
@@ -619,9 +618,9 @@ function upsell(j: any, then: () => void) {
   const root = document.createElement('div');
   root.className = 'upp'; root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true'); root.setAttribute('aria-label', c.up.t);
   // §5: the order has a size and colour per piece, so the new offer needs one for each of its pieces; the order's own come first.
-  const up = vr && unitIds() ? resizePieces(vr, pieces.map((p) => p.slice()), countOf(o)) : null;
+  const up = vr && unitIds() ? resizePieces(vr, pieces.map((p) => p.slice()), piecesOf(o)) : null;
   const upErr = (k: string, m: string) => { const e = document.getElementById(`e-up${k}`); if (e) e.textContent = m; const w = $(`[data-f="up${k}"]`, root); if (w) m ? w.setAttribute('data-bad', '') : w.removeAttribute('data-bad'); };
-  root.innerHTML = `<div class="upc">${c.up.i ? '<img alt="" decoding="async">' : ''}<h3>${escapeText(c.up.t)}</h3>${c.up.x ? `<p>${escapeText(c.up.x)}</p>` : ''}<div class="upo"><div><b>${escapeText(o.name)}</b><small>${escapeText(c.up.r ?? 'بدل طلبك الحالي، مو فوقه')}</small></div><span>${escapeText(money(o.price, j.currency))}</span></div>${up ? `<div class="un">${piecesHtml(vr!, o, up, (x) => money(x, j.currency), 'up')}</div>` : ''}<div class="gerr" role="alert" hidden></div><button type="button" class="btn wide" data-y>${escapeText(c.up.y)}</button><button type="button" class="more" data-n>${escapeText(c.up.n)}</button></div>`;
+  root.innerHTML = `<div class="upc">${c.up.i ? '<img alt="" decoding="async">' : ''}<h3>${escapeText(c.up.t)}</h3>${c.up.x ? `<p>${escapeText(c.up.x)}</p>` : ''}<div class="upo"><div><b>${escapeText(o.name)}</b><small>${escapeText(c.up.r ?? 'بدل طلبك الحالي، مو فوقه')}</small></div><span>${escapeText(money(o.price, j.currency))}</span></div>${up ? `<div class="un">${piecesHtml(vr!, piecesOf(o), up, (x) => money(x, j.currency), 'up')}</div>` : ''}<div class="gerr" role="alert" hidden></div><button type="button" class="btn wide" data-y>${escapeText(c.up.y)}</button><button type="button" class="more" data-n>${escapeText(c.up.n)}</button></div>`;
   const pic = $<HTMLImageElement>('img', root); if (pic) pic.src = c.up.i;
   const yes = $<HTMLButtonElement>('[data-y]', root)!, err = $('.gerr', root)!;
   const close = () => { root.remove(); document.documentElement.style.overflow = ''; removeEventListener('keydown', onKey); form!.scrollIntoView({ block: 'center' }); then(); };

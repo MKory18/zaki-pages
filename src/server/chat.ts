@@ -97,7 +97,7 @@ const addonOf = (s: Row): string => { try { return JSON.parse(get('SELECT receip
 export function publicOrder(o: ChatOrder) {
   return {
     orderNumber: o.orderNumber, confirmationStatus: o.confirmationStatus, currency: o.currency,
-    items: o.items.map((i) => ({ name: i.name, offerName: i.offerName, quantity: i.quantity, freeQuantity: i.freeQuantity })),
+    items: o.items.map((i) => ({ name: i.name, offerName: i.offerName, quantity: piecesOf(i) })),
     total: o.total, cod: o.cod, deliveryFee: o.deliveryFee, deliveryIncluded: o.deliveryIncluded, feeKnown: o.feeKnown, feeExact: o.feeExact,
     name: o.customer.name, city: o.customer.city, address: o.customer.address,
   };
@@ -403,7 +403,7 @@ const unitLabels = (o: ChatOrder | OmsProduct | null, ids: string[]) => {
 const variantsForModel = (vr: OmsVariants | null) => (vr ? {
   options: vr.options.map((o) => ({ name: o.name, values: o.values.map((x) => x.label) })),
   combinations: vr.combinations.map((c) => ({ variant_id: c.id, label: c.label, in_stock: c.available, ...(c.priceDelta ? { price_delta_per_piece: c.priceDelta } : {}) })),
-  rule: 'One variant_id per piece of the chosen offer (its quantity + freeQuantity pieces), paid pieces first, then the free ones. Only in_stock combinations can be chosen.',
+  rule: 'One variant_id per piece of the chosen offer (its quantity pieces). Only in_stock combinations can be chosen.',
 } : undefined);
 
 /** For the model: which pictures it can still send for this product. Counts only, never a link. */
@@ -472,7 +472,7 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
       const owner = (id ? productInfoOf(s.workspace_id, id) : null) ?? pageInfoOf(s.page_id, !!s.sandbox);
       if (!p && !owner) return { error: 'Product information is not available right now. Offer transfer_to_human for product questions.' };
       return { data: {
-        ...(p ? { name: p.name, description: p.description, store: p.storeName, currency: p.currency, offers: p.offers.map((o) => ({ id: o.id, name: o.name, quantity: o.quantity, freeQuantity: o.freeQuantity, price: o.price, deliveryIncluded: o.deliveryIncluded })) } : {}),
+        ...(p ? { name: p.name, description: p.description, store: p.storeName, currency: p.currency, offers: p.offers.map((o) => ({ id: o.id, name: o.name, quantity: piecesOf(o), price: o.price, deliveryIncluded: o.deliveryIncluded })) } : {}),
         ...(p && variantsOf(p) ? { variants: variantsForModel(variantsOf(p)) } : {}),
         // Written by the store owner for this page: approved to tell customers. Prices still come only from the offers.
         ...(owner ? { from_store_owner: owner } : {}),

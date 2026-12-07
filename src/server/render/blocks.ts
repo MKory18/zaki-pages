@@ -4,7 +4,7 @@ import { moneyText } from '../../shared/money.ts';
 import type { OmsGeo, OmsOffer, OmsProduct } from '../../shared/oms-types.ts';
 import { PHONE_RULES } from '../../shared/phone-rules.ts';
 import { fontByKey } from '../../shared/fonts.ts';
-import { piecesHtml, variantsOf } from '../../shared/variants.ts';
+import { piecesHtml, piecesOf, variantsOf } from '../../shared/variants.ts';
 import { formBoxes } from '../../shared/form-hints.ts';
 
 export interface BlockCtx {
@@ -94,14 +94,15 @@ function bestValueId(offers: OmsOffer[]): string | null {
   if (offers.length < 2) return null;
   let best: OmsOffer | null = null, bestU = Infinity;
   for (const o of offers) {
-    const units = o.quantity + o.freeQuantity;
+    const units = piecesOf(o);
     if (units <= 0) continue;
     const u = o.price / units;
     if (u < bestU) { bestU = u; best = o; }
   }
   return best?.id ?? null;
 }
-const pieces = (o: OmsOffer) => `${o.quantity} قطعة${o.freeQuantity ? ` + ${o.freeQuantity} هدية` : ''}`;
+/** The pieces count under an offer's name: the total, from the offer's numbers only. The owner's wording («قطعتين + قطعة هدية») is the name, shown as it is. */
+const pieces = (o: OmsOffer) => `${piecesOf(o)} قطعة`;
 /** The badge on an offer: «عرض خاص» on a hidden offer (listed only where the page's «إظهار العرض المخفي» is on), else «الأوفر» on the best value. */
 const tagOf = (o: OmsOffer, best: string | null) => (o.hidden === true ? '<span class="tag">عرض خاص</span>' : o.id === best ? '<span class="tag">الأوفر</span>' : '');
 
@@ -128,7 +129,7 @@ const hero: R<'hero'> = (s, c) => {
   const price = s.showPrice && shown > 0
     ? `<div class="price" data-hp><b>${e(money(c, shown))}</b>${was ? `<s>${e(money(c, was))}</s><span class="off">وفّر ${Math.round((1 - shown / was) * 100)}%</span>` : ''}${sel?.deliveryIncluded ? '<span class="ok-del">شامل التوصيل</span>' : ''}</div>` : '';
   const line = sel && s.variant !== 'offerStrip'
-    ? `<a class="oline" href="#lp-form" data-go>${e(sel.name)}${sel.freeQuantity ? ` + ${sel.freeQuantity} مجانًا` : ''}${offers.length > 1 ? ` · ${offers.length} عروض — اختر عرضك` : ''}</a>` : '';
+    ? `<a class="oline" href="#lp-form" data-go>${e(sel.name)}${offers.length > 1 ? ` · ${offers.length} عروض — اختر عرضك` : ''}</a>` : '';
   const strip = s.variant === 'offerStrip' && offers.length
     ? `<div class="ostrip">${offers.map((o) => `<a href="#lp-form" data-offer="${e(o.id)}"${o.id === sel?.id ? ' data-on' : ''}><span>${e(o.name)}</span><b>${e(money(c, o.price))}</b></a>`).join('')}</div>` : '';
   return `<section class="s hero" data-v="${s.variant}" data-sid="${e(s.id)}"${style}><div class="w">
@@ -269,7 +270,7 @@ const form: R<'form'> = (s, c) => {
   if (offers.length) {
     if (s.offerStyle === 'select') {
       // A real dropdown, made to look pressable: the native arrow is hidden and the wrapper draws one chevron in the accent colour.
-      const label = (o: OmsOffer) => `${o.name}${o.freeQuantity ? ' 🎁' : ''} — ${money(c, o.price)}${o.hidden === true ? ' (عرض خاص)' : o.id === best ? ' (الأوفر)' : ''}`;
+      const label = (o: OmsOffer) => `${o.name} — ${money(c, o.price)}${o.hidden === true ? ' (عرض خاص)' : o.id === best ? ' (الأوفر)' : ''}`;
       picker = `<div class="fa" id="lp-form-anchor"><p class="fa-h">اختر الكمية</p></div>${field('offer', '👇 اضغط هنا لاختيار العرض', `<div class="osel"><select id="f-offer" name="offer">${offers.map((o) => `<option value="${e(o.id)}"${o.id === sel?.id ? ' selected' : ''}>${e(label(o))}</option>`).join('')}</select></div>`).replace('class="fld"', 'class="fld ofs"')}`;
     } else {
       picker = `<fieldset class="opk" id="lp-form-anchor"><legend>اختر الكمية</legend>${offers.map((o) => {
@@ -281,7 +282,7 @@ const form: R<'form'> = (s, c) => {
   // Sizes and colours: one picker per piece of the chosen offer; the island redraws them when the offer changes.
   // «مخفي»: none on the page; the team asks on the call.
   const vr = s.variantPicker === 'hidden' ? null : variantsOf(c.product);
-  if (vr) picker += `<div class="un" id="lp-units" data-f="units">${piecesHtml(vr, sel, [], (x) => money(c, x))}<div class="err" id="e-units"></div></div>`;
+  if (vr) picker += `<div class="un" id="lp-units" data-f="units">${piecesHtml(vr, piecesOf(sel), [], (x) => money(c, x))}<div class="err" id="e-units"></div></div>`;
   const city = cityField(c.geo?.regions ?? []);
   // «إرشادات الخانات»: the hint inside the box with the example, under it, or hidden; the country's texts unless the
   // page has its own. A page saved before the choice existed reads as it did (shared/form-hints.ts `formBoxes`).
