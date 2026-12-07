@@ -7,7 +7,7 @@ import { pageStore, rowStore } from './stores.ts';
 import { SYSTEM_PROMPT } from './chat-prompt.ts';
 import type { ChatAction, ChatOrder } from '../shared/oms-types.ts';
 import { cleanInfo, type ProductInfo } from '../shared/product-info.ts';
-import { chooseMessage, comboById, variantsOf } from '../shared/variants.ts';
+import { chooseMessage, comboById, piecesOf, variantsOf } from '../shared/variants.ts';
 
 export const DEFAULT_WELCOME = 'أهلاً وسهلاً فيك ❤️ يعطيك العافية! أنا {الاسم} من فريق خدمة العملاء. وصلني طلبك وحابة أتأكد معك من التفاصيل حتى نجهزه إلك بأسرع وقت. خلينا نراجع الطلب سوا؟';
 export const DEFAULT_QUICK = ['يلا نراجع الطلب', 'عندي سؤال عن المنتج', 'بدي أحكي مع موظف'];
@@ -112,15 +112,15 @@ export async function sandboxOrder(country: string, productId: string, offerId: 
   // Sizes and colours are checked and priced by the real quote (§3), as the real door would.
   const vr = variantsOf(p);
   const q = await oms.quote({ productId, offerId: offer?.id ?? '', city, ...(vr && units.length ? { units } : {}) });
-  const pieces = vr ? units.map((id, i) => ({ variantId: id, label: comboById(vr, id)?.label ?? '', free: i >= (offer?.quantity ?? 1) })) : [];
+  const pieces = vr ? units.map((id, i) => ({ variantId: id, label: comboById(vr, id)?.label ?? '' })) : [];
   const status = keep?.confirmationStatus ?? 'NEW';
   return {
     orderNumber: keep?.orderNumber ?? `TEST-${Math.random().toString(36).slice(2, 7).toUpperCase()}`, createdAt: keep?.createdAt ?? new Date().toISOString(),
     confirmationStatus: status, editable: !['CONFIRMED', 'REJECTED', 'CANCELLED'].includes(status),
     storeName: p.storeName, currency: q.currency, minorUnit: q.minorUnit, paymentMethod: 'COD',
     customer: { name: 'زبون تجريبي', phone: '', city, address, notes: '' },
-    items: [{ productId: p.id, name: p.name, offerId: offer?.id ?? '', offerName: offer?.name ?? '', quantity: offer?.quantity ?? 1, freeQuantity: offer?.freeQuantity ?? 0, price: q.net, units: pieces }],
-    offers: p.offers.map((o) => ({ id: o.id, name: o.name, quantity: o.quantity, freeQuantity: o.freeQuantity, price: o.price })),
+    items: [{ productId: p.id, name: p.name, offerId: offer?.id ?? '', offerName: offer?.name ?? '', quantity: piecesOf(offer), freeQuantity: 0, price: q.net, units: pieces }],
+    offers: p.offers.map((o) => ({ id: o.id, name: o.name, quantity: piecesOf(o), freeQuantity: 0, price: o.price })),
     variants: vr,
     total: q.net, cod: q.cod, deliveryFee: q.deliveryFee, deliveryIncluded: q.deliveryIncluded, feeKnown: q.feeKnown, feeExact: q.feeExact,
   };

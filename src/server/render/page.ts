@@ -5,7 +5,7 @@ import { stripEmoji } from '../../shared/pixel-events.ts';
 import { PHONE_RULES, phoneError } from '../../shared/phone-rules.ts';
 import type { OmsGeo, OmsProduct } from '../../shared/oms-types.ts';
 import { renderSections, type BlockCtx } from './blocks.ts';
-import { variantsOf } from '../../shared/variants.ts';
+import { piecesOf, variantsOf } from '../../shared/variants.ts';
 import { pageCss } from './css.ts';
 import { fontFaces, fontsUsed, themeVars } from './theme.ts';
 
@@ -93,7 +93,7 @@ export function renderPage(i: RenderInput): string {
     id: i.page.id, slug: i.page.slug, v: i.variant,
     p: p ? { id: p.id, name: p.name, base: p.basePrice } : null,
     cur: p?.currency ?? 'USD', lab: CURRENCY_AR[p?.currency ?? ''] ?? p?.currency ?? '', min: p?.minorUnit ?? 2,
-    o: (p?.offers ?? []).map((x) => ({ id: x.id, n: x.name, pr: x.price, d: x.deliveryIncluded, q: x.quantity + (x.freeQuantity ?? 0) })),
+    o: (p?.offers ?? []).map((x) => ({ id: x.id, n: x.name, pr: x.price, d: x.deliveryIncluded, q: piecesOf(x) })),
     ph: rule ? { d: rule.dial, r: rule.national, f: !!rule.acceptsForeign, e: phoneError(p!.country) } : { e: phoneError('') },
     px: i.pixels,
     wa: { on: !!form?.whatsappAfter, l: form?.whatsappLabel ?? '', m: stripEmoji(form?.whatsappMessage ?? ''), n: i.brand.whatsapp },
@@ -115,7 +115,7 @@ export function renderPage(i: RenderInput): string {
   // Sizes and colours: the island redraws one picker per piece. Left out entirely for a product without them, and for a
   // form that hides them (the team asks on the call).
   const vr = form?.variantPicker === 'hidden' ? null : variantsOf(p);
-  if (cfg && vr && p) Object.assign(cfg, { vr, vq: Object.fromEntries(p.offers.map((x) => [x.id, [x.quantity, x.freeQuantity]])) });
+  if (cfg && vr && p) Object.assign(cfg, { vr, vq: Object.fromEntries(p.offers.map((x) => [x.id, piecesOf(x)])) });
   const faces = fontFaces(fontsUsed(i.content.theme, f.html));
   const code = i.mode === 'public' ? i.customCode : undefined;
   const t = i.content.theme;

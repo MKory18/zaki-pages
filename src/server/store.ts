@@ -26,8 +26,8 @@ export function draftOrder(p: OmsProduct, offerId: string): ChatOrder {
     orderNumber: '', createdAt: new Date().toISOString(), confirmationStatus: 'DRAFT', editable: true,
     storeName: p.storeName, currency: p.currency, minorUnit: p.minorUnit, paymentMethod: 'COD',
     customer: { name: '', phone: '', city: '', address: '', notes: '' },
-    items: [{ productId: p.id, name: p.name, offerId: offer?.id ?? '', offerName: offer?.name ?? '', quantity: offer?.quantity ?? 1, freeQuantity: offer?.freeQuantity ?? 0, price: offer?.price ?? p.basePrice, units: [] }],
-    offers: p.offers.map((o) => ({ id: o.id, name: o.name, quantity: o.quantity, freeQuantity: o.freeQuantity, price: o.price })),
+    items: [{ productId: p.id, name: p.name, offerId: offer?.id ?? '', offerName: offer?.name ?? '', quantity: piecesOf(offer), freeQuantity: 0, price: offer?.price ?? p.basePrice, units: [] }],
+    offers: p.offers.map((o) => ({ id: o.id, name: o.name, quantity: piecesOf(o), freeQuantity: 0, price: o.price })),
     variants: variantsOf(p),
     total: offer?.price ?? p.basePrice, cod: offer?.price ?? p.basePrice, deliveryFee: 0, deliveryIncluded: !!offer?.deliveryIncluded, feeKnown: false, feeExact: true,
   };
@@ -78,7 +78,7 @@ export async function placeChatOrder(s: Row, f: IntakeFields): Promise<PlaceResu
       bumpDims(page.id, dims, 'orders', result.kind === 'sent' ? Number(result.receipt.total) || 0 : 0);
       notifyOrder(page.workspace_id, storeOfPage(page), {
         orderNumber: result.kind === 'sent' ? result.receipt.orderNumber : undefined, queued: result.kind === 'queued',
-        product: product.name, offer: vr && f.units && offer ? `${offer.name} (${f.units.map((id) => comboById(vr, id)?.label ?? '؟').join('، ')})` : offer?.name, quantity: offer ? offer.quantity + (offer.freeQuantity ?? 0) : undefined, at: Date.now(), total, currency: product.currency,
+        product: product.name, offer: vr && f.units && offer ? `${offer.name} (${f.units.map((id) => comboById(vr, id)?.label ?? '؟').join('، ')})` : offer?.name, quantity: offer ? piecesOf(offer) : undefined, at: Date.now(), total, currency: product.currency,
         name: f.full_name, phone: f.phone, city: f.city, address: f.address, notes: f.notes || undefined, page: `${page.name} (محادثة)`,
         source: a.utm_source, campaign: a.utm_campaign ?? a.c, country: dims.country, device: dims.device, app: dims.app,
       });

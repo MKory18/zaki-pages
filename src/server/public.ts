@@ -374,7 +374,7 @@ publicApp.post('/lp-api/order/:slug', async (c) => {
       const offer = product.offers.find((o) => o.id === v.offerId);
       notifyOrder(page.workspace_id, storeOfPage(page), {
         orderNumber: result.kind === 'sent' ? result.receipt.orderNumber : undefined, queued: result.kind === 'queued',
-        product: product.name, offer: vr && units && offer ? `${offer.name} (${units.map((u) => comboById(vr, u.variantId)?.label ?? '؟').join('، ')})` : offer?.name, quantity: offer ? offer.quantity + (offer.freeQuantity ?? 0) : undefined, at: Date.now(), total: result.kind === 'sent' ? orderValue(result.receipt) : offer?.price, currency: result.kind === 'sent' ? (result.receipt as any).currency ?? product.currency : product.currency,
+        product: product.name, offer: vr && units && offer ? `${offer.name} (${units.map((u) => comboById(vr, u.variantId)?.label ?? '؟').join('، ')})` : offer?.name, quantity: offer ? piecesOf(offer) : undefined, at: Date.now(), total: result.kind === 'sent' ? orderValue(result.receipt) : offer?.price, currency: result.kind === 'sent' ? (result.receipt as any).currency ?? product.currency : product.currency,
         name: v.full_name, phone: v.phone, city: v.city, address: v.address, notes: v.notes || undefined, page: page.name,
         source: attribution.utm_source, campaign: attribution.utm_campaign ?? attribution.c, country: vd.country, device: vd.device, app: vd.app,
       });
@@ -491,7 +491,7 @@ async function funnelData(page: Row, e: FunnelEvent, d: FunnelData): Promise<Fun
   if (!product) return null;
   if (e === 'OfferSelected') {
     const o = product.offers.find((x) => x.id === d.offer_id);
-    return o ? { offer_id: o.id, offer_name: o.name, qty: o.quantity + (o.freeQuantity ?? 0), value: o.price, currency: product.currency } : null;
+    return o ? { offer_id: o.id, offer_name: o.name, qty: piecesOf(o), value: o.price, currency: product.currency } : null;
   }
   if (e === 'GovernorateSelected') {
     // A governorate from the page's own list goes along; typed text never does.

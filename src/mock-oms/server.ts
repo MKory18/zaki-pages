@@ -49,8 +49,8 @@ export const products: Product[] = [
     offers: [
       O('of-h1', 'عبوة واحدة', 1, 0, 15, { sortOrder: 0 }),
       O('of-h2', 'عبوتان', 2, 0, 25, { discount: 3, isDefault: true, deliveryIncluded: true, sortOrder: 1, endsAt: future }),
-      O('of-h3', 'ثلاث عبوات + واحدة هدية', 3, 1, 45, { deliveryIncluded: true, sortOrder: 2 }),
-      O('of-h-rescue', '2 + 1 مجاناً', 2, 1, 22, { deliveryIncluded: true, sortOrder: 3, hidden: true }),
+      O('of-h3', 'ثلاث عبوات + واحدة هدية', 4, 0, 45, { deliveryIncluded: true, sortOrder: 2 }),
+      O('of-h-rescue', '2 + 1 مجاناً', 3, 0, 22, { deliveryIncluded: true, sortOrder: 3, hidden: true }),
     ] },
   { id: 'prod-lamp', sku: 'LAMP-1', name: 'مصباح القراءة القابل للشحن', description: 'مصباح مكتبي يُشحن بكابل USB مع ثلاث درجات إضاءة.', images: [`${SELF}/img/lamp.svg`], basePrice: 185000, currency: 'SYP', minorUnit: 0, country: 'SY', status: 'ACTIVE', storeActive: true, availableStock: null,
     offers: [O('of-l1', 'قطعة واحدة', 1, 0, 185000, { isDefault: true }), O('of-l2', 'قطعتان', 2, 0, 340000, { sortOrder: 1, deliveryIncluded: true })], variants: null },
@@ -58,7 +58,10 @@ export const products: Product[] = [
     offers: [
       O('of-s1', 'قطعة واحدة', 1, 0, 12, { isDefault: true }),
       O('of-s2', 'قطعتان', 2, 0, 22, { sortOrder: 1 }),
-      O('of-s3', 'قطعتان + الثالثة هدية', 2, 1, 30, { sortOrder: 2, deliveryIncluded: true }),
+      // The gift is only the owner's wording: three pieces in all, and the OMS says so in `quantity` (freeQuantity stays 0).
+      O('of-s3', 'قطعتان + الثالثة هدية', 3, 0, 30, { sortOrder: 2, deliveryIncluded: true }),
+      // The same deal as an older OMS sent it, split 2 + 1: still three pieces.
+      O('of-s3-old', 'قطعتان + الثالثة هدية (قديم)', 2, 1, 30, { sortOrder: 3, deliveryIncluded: true }),
     ], variants: shirtVariants() },
   { id: 'prod-archived', sku: 'OLD-1', name: 'منتج مؤرشف (للاختبار)', description: '', images: [], basePrice: 10, currency: 'JOD', minorUnit: 3, country: 'JO', status: 'ARCHIVED', storeActive: true, availableStock: 0, offers: [] },
 ];
@@ -310,7 +313,7 @@ function chatView(o: Stored) {
   const q = price(p, o.payload.offerId, o.payload.city, o.delta);
   const status = o.status ?? 'NEW';
   const v = p.variants;
-  const units = v ? o.units.map((id, i) => { const cb = v.combos.find((x) => x.id === id); return { variantId: id, label: cb ? comboLabel(v, cb) : '', free: i >= (offer?.quantity ?? 1) }; }) : [];
+  const units = v ? o.units.map((id) => { const cb = v.combos.find((x) => x.id === id); return { variantId: id, label: cb ? comboLabel(v, cb) : '' }; }) : [];
   return {
     orderNumber: o.orderNumber, createdAt: new Date(o.at).toISOString(), confirmationStatus: status, editable: OPEN_STATUSES.has(status),
     storeName: productView(p).storeName, currency: p.currency, minorUnit: p.minorUnit, paymentMethod: 'COD',

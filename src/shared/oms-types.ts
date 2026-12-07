@@ -4,8 +4,10 @@ import type { OmsAttribution } from './attribution.ts';
 export interface OmsOffer {
   id: string;
   name: string;
+  /** The offer's total pieces. A gift is only the owner's wording in `name` («قطعتين + قطعة هدية»), never a separate number. */
   quantity: number;
-  freeQuantity: number;
+  /** Always 0 from the OMS now, still sent for one release; an older OMS may send 2 + 1. Read as pieces on top: `piecesOf` (shared/variants.ts). Nothing shows it. */
+  freeQuantity?: number;
   price: number;
   listPrice: number | null;
   compareAtPrice: number | null;
@@ -136,13 +138,13 @@ export interface OmsOrderInput {
 }
 
 export interface OmsPostOrderOffer {
-  id: string; name: string; quantity: number; freeQuantity: number; price: number; listPrice: number | null;
+  id: string; name: string; quantity: number; freeQuantity?: number; price: number; listPrice: number | null;
 }
 
 /** The order's offer was replaced: `total` is the goods as stored, `cod` what the customer now pays. */
 export interface OmsOfferSwap {
   total: number; added: number; currency: string;
-  offer?: { id: string; name: string; quantity: number; freeQuantity: number; price: number };
+  offer?: { id: string; name: string; quantity: number; freeQuantity?: number; price: number };
   cod?: number; deliveryFee?: number; deliveryIncluded?: boolean; feeKnown?: boolean; feeExact?: boolean;
 }
 
@@ -175,10 +177,10 @@ export interface ChatOrder {
   minorUnit: number;
   paymentMethod: string;
   customer: { name: string; phone: string; city: string; address: string; notes: string };
-  items: { productId: string; name: string; offerId: string; offerName: string; quantity: number; freeQuantity: number; price: number;
+  items: { productId: string; name: string; offerId: string; offerName: string; quantity: number; freeQuantity?: number; price: number;
     /** §8: the choice of every piece (empty when none was made, or the product has no variants). */
-    units?: { variantId: string; label: string; free: boolean }[] }[];
-  offers: { id: string; name: string; quantity: number; freeQuantity: number; price: number }[];
+    units?: { variantId: string; label: string }[] }[];
+  offers: { id: string; name: string; quantity: number; freeQuantity?: number; price: number }[];
   /** §8: the product's §1 variants block, or null. */
   variants?: OmsVariants | null;
   total: number;

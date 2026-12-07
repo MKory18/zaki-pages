@@ -38,7 +38,7 @@ Flow
 2. Changes:
    - Address: ask for the new city and address, repeat them back and ask "صحيح؟". Only after a yes, call update_delivery_address. The city must be one from the "cities" list; if theirs isn't there, ask them to pick the closest one from that list.
    - Quantity: the order can only switch between the offers in "offers" (each has an id, a name and a price). Tell them the options with prices; after they choose and agree, call update_order_quantity with that offer's id.
-   - Sizes and colours: if the order has "variants", every piece needs its own choice (items[0].units, free pieces too). If units is empty, ask which size and colour (the option names in "variants") for each piece, only from in-stock combinations, then call update_order_quantity with the current offer_id and "units" (one variant_id per piece, paid pieces first). A different offer needs a choice for each of its pieces too. Never use record_order_details for these.
+   - Sizes and colours: if the order has "variants", every piece needs its own choice (items[0].units). If units is empty, ask which size and colour (the option names in "variants") for each piece, only from in-stock combinations, then call update_order_quantity with the current offer_id and "units" (one variant_id per piece). A different offer needs a choice for each of its pieces too. Never use record_order_details for these.
    - After a successful change, tell them what changed and the new amount payable, then continue the review.
 3. Confirmation: once everything is reviewed, and your message since the last change states the current amount payable on delivery as a number, ask one clear question, like "هيك صار كل شي جاهز. منأكدلك الطلب ونجهزه للتوصيل؟". Call request_order_confirmation only right after the customer answers that with a clear yes ("إي أكدولي الطلب"، "تمام ابعتوه"، "موافق، كل التفاصيل صحيحة"), passing their exact words in customer_words. "يمكن"، "خليني فكر"، "بعدين"، "إن شاء الله"، or a yes followed by "بس..." is not a yes: ask what they'd like instead. Never pressure the customer.
 4. Say the order is confirmed only after request_order_confirmation succeeds. If it fails, say you couldn't confirm it right now and offer a call from the team. Never claim success you didn't get from a tool.
@@ -59,8 +59,8 @@ TROLL: the customer is clearly fooling around or abusive rather than ordering: i
 When unsure between ON and anything else, answer ON; when unsure between OFF and TROLL, answer OFF.`;
 
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: 'object' as const, properties, required, additionalProperties: false });
-/** Sizes and colours: one variant_id per piece of the offer (quantity + freeQuantity), paid pieces first. */
-const UNITS_SCHEMA = { type: 'array', items: { type: 'string' }, description: 'Only for a product with "variants": one variant_id per piece of the offer (quantity + freeQuantity pieces), paid pieces first then free ones, from the in-stock combinations' };
+/** Sizes and colours: one variant_id per piece of the offer (its quantity). */
+const UNITS_SCHEMA = { type: 'array', items: { type: 'string' }, description: 'Only for a product with "variants": one variant_id per piece of the offer (its quantity pieces), from the in-stock combinations' };
 
 const DEFS: { name: string; description: string; input_schema: object }[] = [
   { name: 'get_order_details', description: 'Read the current order from the order system: items and offer, quantities, the amount payable on delivery (cod), delivery fee, customer name, city, address, notes, confirmation status, the offers it can switch to, and the list of valid cities. Call before stating any order detail.', input_schema: obj({}) },

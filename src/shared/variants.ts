@@ -10,8 +10,12 @@ export function variantsOf(p: Pick<OmsProduct, 'variants'> | null | undefined): 
   return v;
 }
 
-/** Pieces an offer needs a choice for: its paid pieces then its free ones; one when there is no offer. */
-export const piecesOf = (o: { quantity: number; freeQuantity: number } | null | undefined): number => (o ? o.quantity + o.freeQuantity : 1);
+/**
+ * Pieces an offer needs a choice for, and the OMS's own count of units: `quantity` is the total. A gift is only the owner's wording in the
+ * offer's name. `freeQuantity` is always 0 now but may still arrive (an older OMS: 2 + 1): it is read as pieces on top, so 2 + 1 is 3 and 3 + 0 is 3,
+ * never fewer. One piece when there is no offer.
+ */
+export const piecesOf = (o: { quantity: number; freeQuantity?: number } | null | undefined): number => (o ? o.quantity + (o.freeQuantity ?? 0) : 1);
 
 /** «يرجى اختيار المقاس واللون لكل قطعة.»: the option names joined with «و», as the OMS words it. */
 export const chooseMessage = (v: OmsVariants): string => `يرجى اختيار ${v.options.map((o) => o.name).join(' و')} لكل قطعة.`;
@@ -88,13 +92,12 @@ export function pieceNote(c: OmsVariantCombination | null, money: (v: number) =>
  * colour dots where the OMS gives a swatch, text pills otherwise. `ns` keeps two pickers on one page apart.
  * Each piece's error box is `e-<ns>units.<i>`, the key the OMS uses for that piece.
  */
-export function piecesHtml(v: OmsVariants, offer: { quantity: number; freeQuantity: number } | null, pieces: PieceChoice[], money: (x: number) => string, ns = ''): string {
-  const count = piecesOf(offer), paid = offer ? offer.quantity : 1;
+export function piecesHtml(v: OmsVariants, count: number, pieces: PieceChoice[], money: (x: number) => string, ns = ''): string {
   const names = v.options.map((o) => o.name).join(' و');
   return Array.from({ length: count }, (_, i) => {
     const choice = settle(v, pieces[i] ?? []);
     const err = `e-${ns}units.${i}`;
-    const legend = count === 1 ? `اختر ${names}` : `القطعة ${i + 1}${i >= paid ? ' (مجانًا)' : ''}`;
+    const legend = count === 1 ? `اختر ${names}` : `القطعة ${i + 1}`;
     const opts = v.options.map((o, k) => {
       const picked = o.values.find((x) => x.id === choice[k]);
       const taps = o.values.map((val) => {
