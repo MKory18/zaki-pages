@@ -9,6 +9,7 @@ import { all, audit, get, run, uid, type Row } from './db.ts';
 import { hmac, safeEqual, sha256 } from './secrets.ts';
 import { omsFor, OmsRejected, pageShowsHidden, showsHidden } from './oms.ts';
 import { rowStore, storeCountry, storeOfPage, storeOrDefault } from './stores.ts';
+import { rowCountry } from './countries.ts';
 import { esc, notifyText } from './telegram.ts';
 import { INTAKE_PROMPT, INTAKE_TOOLS, LANDING_INTAKE_NOTE, TOOLS, TOPIC_PROMPT } from './chat-prompt.ts';
 import { draftOrder, placeChatOrder, type Visit } from './store.ts';
@@ -73,7 +74,7 @@ function addMsg(sessionId: string, api: LlmMessage, shown: string | null, quick:
 }
 /** The conversation for the model. Notes from the system go in as marked user text: not every server takes a late system message. */
 function history(s: Row): LlmMessage[] {
-  const base = systemPromptFor(profileFor(s.workspace_id, s.page_id, !!s.sandbox), pageNotesOf(s.page_id, !!s.sandbox));
+  const base = systemPromptFor(profileFor(s.workspace_id, s.page_id, !!s.sandbox), pageNotesOf(s.page_id, !!s.sandbox), rowCountry(s));
   const intake = current(s.id).mode === 'intake';
   // Opened with «عندك سؤال؟» on a landing page, not with «اطلب الآن» on a store page.
   const landing = intake && get('SELECT kind FROM pages WHERE id=?', s.page_id)?.kind !== 'store';

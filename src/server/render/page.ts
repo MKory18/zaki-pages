@@ -99,9 +99,9 @@ export function renderPage(i: RenderInput): string {
     wa: { on: !!form?.whatsappAfter, l: form?.whatsappLabel ?? '', m: stripEmoji(form?.whatsappMessage ?? ''), n: i.brand.whatsapp },
     ms: { on: !!form?.messengerAfter, l: form?.messengerLabel ?? '', m: stripEmoji(form?.messengerMessage ?? ''), p: i.brand.messenger ?? '' },
     ty: { t: thanksOn?.title ?? 'تم تسجيل طلبك بنجاح', m: thanksOn?.message ?? 'سنتواصل معك قريبًا لتأكيد الطلب.' },
-    up: { t: thanks?.upsellTitle ?? 'لحظة! عرض خاص قبل ما نجهّز طلبك', x: thanks?.upsellText ?? '', i: thanks?.upsellImage || p?.images?.[0] || '', y: thanks?.upsellYes ?? 'أيوه، بدي العرض', n: thanks?.upsellNo ?? 'لا شكرًا',
+    up: { t: thanks?.upsellTitle ?? 'لحظة! عرض خاص قبل ما نجهّز طلبك', x: thanks?.upsellText ?? '', i: thanks?.upsellImage || p?.images?.[0] || '', y: thanks?.upsellYes ?? (p?.country === 'EG' ? 'أيوه، عايز العرض' : 'أيوه، بدي العرض'), n: thanks?.upsellNo ?? 'لا شكرًا',
       // The line under the bigger offer, in the country's own words.
-      r: p?.country === 'JO' ? 'بدل طلبك، مش فوقه' : 'بدل طلبك الحالي، مو فوقه' },
+      r: p?.country === 'JO' ? 'بدل طلبك، مش فوقه' : p?.country === 'EG' ? 'بدل طلبك، مش زيادة عليه' : 'بدل طلبك الحالي، مو فوقه' },
     cc: !!i.brand.consentRequired,
     ad: i.attrDays ?? 7,
     st: i.page.kind === 'store',

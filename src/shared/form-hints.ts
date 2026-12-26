@@ -41,6 +41,12 @@ const PLACED_DEFAULTS: Record<string, HintTexts> = {
     hintPhone: 'اكتب رقمك هون ☝️', exPhone: 'مثال: 0791234567',
     hintAddress: 'اكتب عنوانك هون ☝️', exAddress: 'مثال: عمّان، طبربور',
   },
+  // Egypt came after `hintPlace`: every page of it places its hints, so it has no entry in DEFAULTS above.
+  EG: {
+    hintName: 'اكتب اسمك هنا ☝️', exName: 'مثال: محمد أحمد',
+    hintPhone: 'اكتب رقمك هنا ☝️', exPhone: 'مثال: 01012345678',
+    hintAddress: 'اكتب عنوانك هنا ☝️', exAddress: 'مثال: القاهرة، مدينة نصر',
+  },
 };
 
 /** The default of one text for a product's country ('' where the country has none). `placed`: the page has `hintPlace`. */
