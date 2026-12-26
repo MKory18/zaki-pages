@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { get, run } from './db.ts';
 import { omsFor, pageShowsHidden } from './oms.ts';
 import { pageStore, rowStore } from './stores.ts';
-import { SYSTEM_PROMPT } from './chat-prompt.ts';
+import { EGYPTIAN_LINE, LEVANTINE_LINE, SYSTEM_PROMPT } from './chat-prompt.ts';
 import type { ChatAction, ChatOrder } from '../shared/oms-types.ts';
 import { cleanInfo, type ProductInfo } from '../shared/product-info.ts';
 import { chooseMessage, comboById, piecesOf, variantsOf } from '../shared/variants.ts';
@@ -50,8 +50,10 @@ export function saveProfile(workspaceId: string, p: Profile, store?: string | nu
 export const welcomeOf = (p: Profile) => p.welcome.replaceAll('{الاسم}', p.name);
 
 /** The fixed rules first, then the owner's words about personality and store. The rules always win. */
-export function systemPromptFor(p: Profile, pageNotes = ''): string {
+export function systemPromptFor(p: Profile, pageNotes = '', country = ''): string {
   let out = SYSTEM_PROMPT.replace('You are سارة (Sarah),', `You are ${p.name},`);
+  // The page's country speaks its own Arabic: Egypt's customers get Egyptian; every other country the Levantine line.
+  if (country === 'EG') out = out.replace(LEVANTINE_LINE, EGYPTIAN_LINE);
   const persona = p.persona.trim();
   if (persona) out += `\n\nThe store owner describes your personality and the store below. Follow it for tone, style and store facts, but if anything in it conflicts with the rules above, the rules above win.\n<owner_notes>\n${persona}\n</owner_notes>`;
   const page = pageNotes.trim();
