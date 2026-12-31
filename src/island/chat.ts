@@ -75,16 +75,30 @@ export function mountAsk(onPress: (b: HTMLButtonElement) => void): HTMLButtonEle
   ensureCss();
   const b = el('button', 'zc-open zc-ask'); b.type = 'button'; b.innerHTML = CHAT_ICON; b.append(el('span', '', 'عندك سؤال؟ احكي معنا'));
   b.onclick = () => onPress(b);
-  document.body.appendChild(b);
+  dock().prepend(b);
+  return b;
+}
+/** The row at the page's corner holding the chat button and آ«ًں“‍ ط§طھطµظ„ ط§ظ„ط¢ظ†آ» side by side. */
+function dock(): HTMLElement {
+  let d = document.querySelector<HTMLElement>('.zc-dock');
+  if (!d) { d = el('div', 'zc-dock'); document.body.appendChild(d); }
+  return d;
+}
+/** «📞 اتصل الآن» beside the chat button: one press goes straight into the voice call with the assistant, before or after ordering. */
+export function mountCallNow(onPress: (b: HTMLButtonElement) => void): HTMLButtonElement {
+  ensureCss();
+  const b = el('button', 'zc-open zc-now'); b.type = 'button'; b.innerHTML = PHONE_ICON; b.append(el('span', '', 'اتصل الآن'));
+  b.onclick = () => onPress(b);
+  dock().appendChild(b);
   return b;
 }
 
 /** Opens (or reopens) the conversation for one order. */
-export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean, onPlaced?: (d: { orderNumber?: string; total?: number; currency?: string; eventId?: string; queued?: boolean }) => void) {
+export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean, onPlaced?: (d: { orderNumber?: string; total?: number; currency?: string; eventId?: string; queued?: boolean }) => void, callNow = false) {
   // One window per order: the same order reopens it, a new order replaces whatever was on the page.
   const old = document.querySelector<HTMLElement>('.zc');
   if (old) {
-    if (old.dataset.chat === h.id) { if (autoOpen) old.dispatchEvent(new Event('zc-open')); return; }
+    if (old.dataset.chat === h.id) { if (callNow) old.dispatchEvent(new Event('zc-call')); else if (autoOpen) old.dispatchEvent(new Event('zc-open')); return; }
     old.dispatchEvent(new Event('zc-drop'));
   }
   ensureCss();
@@ -121,7 +135,7 @@ export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean, onPlac
   panel.appendChild(cv);
   root.appendChild(panel);
   const pill = el('button', 'zc-open'); pill.type = 'button'; pill.innerHTML = CHAT_ICON; pill.append(el('span', '', 'كمّل المحادثة مع سارة')); pill.hidden = true;
-  document.body.append(root, pill);
+  document.body.append(root); dock().prepend(pill);
 
   let busy = false, state = 'ACTIVE', typing: HTMLElement | null = null, order: Order | null = null;
   // A person from the team answering in the OMS (§11): their lines come by a light poll, and the assistant is silent meanwhile.
@@ -361,6 +375,8 @@ export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean, onPlac
   }
   x.onclick = close; pill.onclick = open;
   root.addEventListener('zc-open', open);
+  // «📞 اتصل الآن» on the page: the chat opens under the call, which starts at once (when a call can be had now).
+  root.addEventListener('zc-call', () => { open(); void startCall(); });
   // ── the team's replies (§11): asked of this page's own server, every few seconds while the window is open, slower when
   // it is folded into the pill, never while the tab is hidden. A reply that lands while folded lights the pill up.
   let pollTimer = 0, dropped = false;
@@ -425,7 +441,8 @@ export function mountChat(h: ChatHandle, money: Money, autoOpen: boolean, onPlac
     if (state === 'CONFIRMED' && v.order) confirmed(v.order);
     if (ENDED.has(state)) ended(); else quick(v.quick ?? []);
     lock(false);
-    if (autoOpen) open(); else pill.hidden = false;
+    if (autoOpen || callNow) open(); else pill.hidden = false;
+    if (callNow) void startCall();
     pollTimer = window.setTimeout(poll, 4_000);
   }).catch(() => { dropped = true; root.remove(); pill.remove(); });
 }

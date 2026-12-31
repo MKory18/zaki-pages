@@ -19,6 +19,7 @@ import { isValidPhone, phoneError, phoneForMatching } from '../shared/phone-rule
 import type { PageContent } from '../shared/sections.ts';
 import { escapeHtml } from '../shared/rich-text.ts';
 import { chatEnabled, continueChat, openChat, preChatEnabled, sessionFor } from './chat.ts';
+import { raddOn } from './radd-settings.ts';
 import { cartBecameOrder } from './carts.ts';
 import { omsAttribution } from '../shared/attribution.ts';
 import { omsStatusMoment } from '../shared/pixel-scope.ts';
@@ -130,7 +131,7 @@ function chooseVariant(c: Context, page: Row): { variant: 'a' | 'b'; content: Pa
 export async function buildPublicHtml(page: Row, content: PageContent, canonical = `${config.publicBase}/lp/${page.slug}`, known: { product?: Awaited<ReturnType<Oms['product']>>; customCode?: { head: string; foot: string } } = {}): Promise<string> {
   const product = known.product !== undefined ? known.product : page.product_id ? await pageProduct(page) : null;
   const geo = product ? await omsFor(storeOfPage(page)).geo(product.country).catch(() => null) : null;
-  return renderPage({ mode: 'public', page: page as any, variant: 'a', content, product, geo, brand: brandOf(page.workspace_id), catalog: catalogFor(page.workspace_id, page.id), pixels: pixelsForPage(page.workspace_id, page.id, product?.country), canonical, islandSrc: `/a/${manifest.lp}`, customCode: known.customCode ?? customCodeFor(page), attrDays: config.attributionCookieDays, preChat: preChatEnabled(content, page) });
+  return renderPage({ mode: 'public', page: page as any, variant: 'a', content, product, geo, brand: brandOf(page.workspace_id), catalog: catalogFor(page.workspace_id, page.id), pixels: pixelsForPage(page.workspace_id, page.id, product?.country), canonical, islandSrc: `/a/${manifest.lp}`, customCode: known.customCode ?? customCodeFor(page), attrDays: config.attributionCookieDays, preChat: preChatEnabled(content, page), callNow: raddOn() });
 }
 
 async function servePage(c: Context, page: Row, canonical: string) {

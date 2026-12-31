@@ -2,6 +2,11 @@
 // A messaging-app look customers already know: green bar, warm patterned wall, tailed bubbles, ticks.
 export const CHAT_CSS = `.zc{position:fixed;inset:0;z-index:70;background:#0b141a8c;display:grid;place-items:center;padding:16px;animation:zcf .2s ease;font-family:-apple-system,"Segoe UI",Roboto,"Helvetica Neue","Noto Sans Arabic",Tahoma,Arial,sans-serif}
 .zc[hidden],.zc-open[hidden],.zc-q[hidden],.zc-f[hidden]{display:none}
+.zc-dock{position:fixed;inset-block-end:calc(84px + env(safe-area-inset-bottom,0px));inset-inline:16px;z-index:65;display:flex;flex-wrap:wrap;gap:6px;pointer-events:none}
+.zc-dock>.zc-open{position:static;pointer-events:auto;white-space:nowrap}
+.zc-dock:has(.zc-now)>.zc-open{padding:10px 13px;gap:6px;font-size:14px}
+.zc-open.zc-now{background:#1d5fbf}
+.zc-open.zc-now svg{width:18px;height:18px}
 .zc-p{width:100%;max-width:420px;height:min(720px,92vh);background:#efeae2;color:#111b21;border-radius:14px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 30px 80px -20px #0009;animation:zcu .28s cubic-bezier(.2,.8,.2,1)}
 .zc-h{display:flex;align-items:center;gap:8px;padding:8px 10px;min-height:58px;background:#008069;color:#fff;flex:none}
 .zc-x{flex:none;width:36px;height:36px;border:0;border-radius:50%;background:transparent;color:inherit;display:grid;place-items:center;cursor:pointer}

@@ -234,8 +234,33 @@ test('call: refused without the token, from another site, or past the limit; a s
   assert.equal((await view(ch)).call, false);
 });
 
+test('call now: «اتصل الآن» on the landing page, a call before any order answers about the product and never places an order', async () => {
+  const s = await chatPage();
+  const html = await (await fetch(`${BASE}/lp/${s}`)).text();
+  assert.ok(html.includes('"pc":true') && html.includes('"cl":true'), 'the page offers the call beside the chat button');
+  const ask = await j(await fetch(`${BASE}/lp-api/store-chat/${s}`, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': 'Mozilla/5.0 (iPhone) Mobile', ...ipHdr() }, body: JSON.stringify({ offerId: 'of-h2', variant: 'a' }) }));
+  const ch: Chat = { id: ask.id, token: ask.token, orderNumber: '' };
+  assert.equal((await view(ch)).call, true, 'a call can be had before ordering');
+  raddSays = 'أهلين فيك، معك سارة. شو حابب تعرف عن العسل؟';
+  raddHeard = 'بدي أطلب عبوتين، اسمي خالد ورقمي 0791234567 بعمّان';
+  const ordersBefore = ((await j(await fetch(`${MOCK}/__mock/orders`))).orders as any[]).length;
+  script.push({ tools: [{ name: 'place_order', input: { full_name: 'خالد', phone: '0791234567', city: 'عمّان', address: 'شارع المدينة 7', offer_id: 'of-h2', customer_words: 'بدي أطلب' } }] }, { text: 'تمام! اكتبلي هون اسمك ورقمك وعنوانك ومنسجّل طلبك 🌸' });
+  const res = await dial(ch, { onReady: (ws) => { speak(ws); setTimeout(() => ws.send(JSON.stringify({ t: 'bye' })), 400); } });
+  assert.ok(res.msgs.some((m) => m.t === 'ended'), res.msgs.map((m) => m.t).join(','));
+  const start = raddStarts.at(-1);
+  assert.match(start.instructions, /pressed «📞 اتصل الآن»/);
+  assert.match(start.instructions, /cannot take the order on the call/);
+  assert.ok(start.instructions.includes('of-h2') || start.instructions.includes('عبوت') || start.instructions.includes('price'), 'the offers are there');
+  assert.equal(((await j(await fetch(`${MOCK}/__mock/orders`))).orders as any[]).length, ordersBefore, 'no order from a voice call');
+  const err = modelCalls.at(-1).messages.filter((m: any) => m.role === 'tool').map((m: any) => JSON.parse(m.content).error).find(Boolean);
+  assert.match(String(err), /never placed from a voice call/);
+  const v = await view(ch);
+  assert.ok(v.messages.some((m: any) => m.role === 'user' && m.text.startsWith('📞 بدي أطلب')));
+});
+
 test('call: switched off, the button and the door close; the key can be removed', async () => {
   await admin('/settings/radd', { method: 'PUT', body: JSON.stringify({ url: RADD_URL, enabled: false }) });
+  assert.ok(!(await (await fetch(`${BASE}/lp/${await chatPage()}`)).text()).includes('"cl":true'), 'the page drops «اتصل الآن» at once');
   const ch = await newChat();
   assert.equal((await view(ch)).call, false);
   assert.ok(!(await view(ch)).quick.includes(CALL_LABEL));
