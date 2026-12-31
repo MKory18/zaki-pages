@@ -11,7 +11,9 @@ import { omsFor, OmsRejected, pageShowsHidden, showsHidden } from './oms.ts';
 import { rowStore, storeCountry, storeOfPage, storeOrDefault } from './stores.ts';
 import { rowCountry } from './countries.ts';
 import { esc, notifyText } from './telegram.ts';
-import { INTAKE_PROMPT, INTAKE_TOOLS, LANDING_INTAKE_NOTE, TOOLS, TOPIC_PROMPT } from './chat-prompt.ts';
+import { CALL_NOTE, INTAKE_PROMPT, INTAKE_TOOLS, LANDING_INTAKE_NOTE, TOOLS, TOPIC_PROMPT, VOICE_PROMPT } from './chat-prompt.ts';
+import { raddOn } from './radd-settings.ts';
+import { CALL_LABEL, CALL_MARK, CALL_MAX_SECONDS } from '../shared/call.ts';
 import { draftOrder, placeChatOrder, type Visit } from './store.ts';
 import type { OmsProduct, OmsVariants } from '../shared/oms-types.ts';
 import { comboById, piecesOf, variantsOf } from '../shared/variants.ts';
@@ -78,7 +80,9 @@ function history(s: Row): LlmMessage[] {
   const intake = current(s.id).mode === 'intake';
   // Opened with «عندك سؤال؟» on a landing page, not with «اطلب الآن» on a store page.
   const landing = intake && get('SELECT kind FROM pages WHERE id=?', s.page_id)?.kind !== 'store';
-  const out: LlmMessage[] = [{ role: 'system', content: intake ? `${base}\n\n${INTAKE_PROMPT}${landing ? `\n\n${LANDING_INTAKE_NOTE}` : ''}` : base }];
+  // «مكالمة سارة» on: she may offer the call button (after the rules, which stay the cached prefix).
+  const calls = !intake && !s.sandbox && raddOn() ? `\n\n${CALL_NOTE}` : '';
+  const out: LlmMessage[] = [{ role: 'system', content: intake ? `${base}\n\n${INTAKE_PROMPT}${landing ? `\n\n${LANDING_INTAKE_NOTE}` : ''}` : `${base}${calls}` }];
   for (const r of all('SELECT api, images FROM chat_messages WHERE session_id=? ORDER BY id', s.id)) {
     // A line of pictures sits between a tool call and its result; the result already tells the model what was sent.
     if (r.images) continue;
@@ -229,15 +233,21 @@ export function chatView(s: Row) {
   // Buttons belong to the last words the assistant wrote: a line of pictures after them keeps them.
   const last = msgs.findLast((m) => !m.images);
   const p = profileFor(s.workspace_id, s.page_id, !!s.sandbox);
+  const call = callRefusal(s) === '';
+  const quick: string[] = last?.role === 'assistant' && !s.staff_paused && !ENDED.has(shownState(s)) && last.quick ? JSON.parse(last.quick) : [];
+  // Right after the order, before the customer wrote anything: the call is one of the first choices (the owner, 31/12).
+  // Second, after the first choice, so a phone's row of buttons shows it without scrolling.
+  if (call && !s.user_msgs && !quick.includes(CALL_LABEL)) { quick.splice(1, 0, CALL_LABEL); quick.splice(4); }
   return {
     agent: { name: p.name, subtitle: p.subtitle, avatar: p.avatar, avatarY: p.avatarY },
+    call,
     state: shownState(s), expiresAt: s.expires_at, order: publicOrder(JSON.parse(s.order_json)),
     // The team holds this conversation: the assistant stays silent until they give it back.
     staff: !!s.staff_paused,
     messages: msgs.map((m) => (m.author === 'staff' ? staffLine(m)
       : m.images ? { id: Number(m.id), role: 'assistant' as const, text: '', at: m.at, images: publicImages(parseImages(m.images)) }
       : { id: Number(m.id), role: m.role === 'user' ? 'user' : 'assistant', text: m.shown, at: m.at })),
-    quick: last?.role === 'assistant' && !s.staff_paused && !ENDED.has(shownState(s)) && last.quick ? JSON.parse(last.quick) : [],
+    quick,
   };
 }
 
@@ -256,7 +266,8 @@ export type Emit = (event: string, data: unknown) => void;
 export class ChatBusy extends Error {}
 export class ChatDuplicate extends Error {}
 
-interface Ctx { s: Row; addon: string; userText: string; userMsgId: number; emit: Emit; close: boolean }
+/** `fromCall`: the turn right after a voice call, whose customer words are what the transcription heard. */
+interface Ctx { s: Row; addon: string; userText: string; userMsgId: number; emit: Emit; close: boolean; fromCall?: boolean }
 
 export async function runTurn(s: Row, text: string, cid: string, emit: Emit): Promise<void> {
   const now = Date.now();
@@ -283,6 +294,111 @@ export async function runTurn(s: Row, text: string, cid: string, emit: Emit): Pr
     run(`UPDATE chat_sessions SET busy_until=0, state=CASE WHEN state IN ('PROCESSING','CONFIRMATION_PENDING') THEN 'WAITING_FOR_CUSTOMER' ELSE state END, updated_at=? WHERE id=?`, Date.now(), s.id);
     const after = current(s.id);
     emit('done', { state: shownState(after) });
+  }
+}
+
+// ── «مكالمة سارة»: a voice call with the same assistant, from inside this chat (RADD carries the voice) ──
+/** Calls one conversation may hold: each is a few minutes of a paid voice model. */
+export const MAX_CALLS = 3;
+/** Why this conversation cannot start a call now, in the customer's words; empty when it can. */
+export function callRefusal(s: Row): string {
+  if (!raddOn() || s.sandbox || s.mode !== 'confirm') return 'المكالمة مش متاحة هون.';
+  if (s.blocked_at || ENDED.has(shownState(s))) return 'هالمحادثة انسكّرت.';
+  if (s.staff_paused) return 'فريق الدعم معك هلق بالمحادثة.';
+  if (!OPEN.has(s.state)) return 'طلبك صار عند الفريق، ما في داعي لمكالمة هلق.';
+  let status = '';
+  try { status = (JSON.parse(s.order_json) as ChatOrder).confirmationStatus; } catch { /* unreadable: no call */ }
+  if (!['NEW', 'IN_PROGRESS'].includes(status)) return 'طلبك صار عند الفريق، ما في داعي لمكالمة هلق.';
+  if (Number(s.calls ?? 0) >= MAX_CALLS) return 'وصلنا لحد المكالمات بهالمحادثة، كمّل معنا كتابة.';
+  return '';
+}
+
+/** Takes the conversation for the length of a call (no written turn meanwhile) and counts it. False when it is busy. */
+export function beginCall(id: string): boolean {
+  const now = Date.now();
+  return run('UPDATE chat_sessions SET busy_until=?, calls=calls+1, updated_at=? WHERE id=? AND busy_until<? AND calls<?',
+    now + (CALL_MAX_SECONDS + 150) * 1000, now, id, now, MAX_CALLS).changes === 1;
+}
+/** A call that never reached the voice service: it does not count, and the chat is free again. */
+export function cancelCall(id: string) {
+  run('UPDATE chat_sessions SET busy_until=0, calls=MAX(calls-1,0), updated_at=? WHERE id=?', Date.now(), id);
+}
+
+const LEVANTINE_VOICE = 'Speak natural Syrian Levantine Arabic (شامي), like a friendly shop assistant on the phone: «أهلين فيك»، «تمام، ولا يهمك»، «خليني أتأكد معك». No Modern Standard Arabic, no Gulf or Egyptian words.';
+const EGYPTIAN_VOICE = 'Speak natural Egyptian Arabic (مصري), like a friendly shop assistant on the phone: «أهلاً بيك»، «تمام، ولا يهمك»، «خليني أتأكد معاك». No Modern Standard Arabic, no Syrian or Gulf words.';
+const clip = (v: unknown, n: number) => { const t = typeof v === 'string' ? v : JSON.stringify(v ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
+
+/**
+ * What the voice model is told: the same assistant (name, the page's country Arabic, the owner's and the page's notes),
+ * the order as it stands now and the offers this page sells. Customer data goes to the voice model by the owner's choice
+ * (31/12: «متل سارة»), and nowhere else.
+ */
+export async function callPlan(s: Row): Promise<{ instructions: string; dialect: string; lang: string }> {
+  const addon = addonOf(s);
+  let o = JSON.parse(s.order_json) as ChatOrder;
+  try { o = await doorFor(s, addon).order(); saveOrder(s.id, o); } catch { /* the order as last read */ }
+  const p = profileFor(s.workspace_id, s.page_id, false), eg = rowCountry(s) === 'EG';
+  const hidden = pageShowsHidden(s.page_id), productId = o.items[0]?.productId ?? '';
+  const product = productId ? await omsFor(rowStore(s)).product(productId, hidden).catch(() => null) : null;
+  const offers = (product?.offers ?? o.offers).map((x) => ({ name: x.name, pieces: piecesOf(x), price: x.price, ...('deliveryIncluded' in x && x.deliveryIncluded ? { deliveryIncluded: true } : {}) }));
+  const order = {
+    ...publicOrder(o),
+    pieces: o.items.flatMap((i) => i.units?.map((u) => u.label) ?? []),
+    money: 'cod is what the customer pays on delivery. If feeKnown is false the delivery fee is added when the team confirms (never call it free); if feeExact is false the fee is a maximum.',
+  };
+  const owner = (productId ? productInfoOf(s.workspace_id, productId) : null) ?? pageInfoOf(s.page_id, false);
+  const notes = [p.persona.trim() && `The store owner on your personality and the store (the rules above win):\n${clip(p.persona.trim(), 2000)}`, pageNotesOf(s.page_id, false).trim() && `This page's own notes for its product (the rules above win):\n${clip(pageNotesOf(s.page_id, false).trim(), 2000)}`].filter(Boolean).join('\n\n');
+  const instructions = VOICE_PROMPT
+    .replace('{name}', p.name).replace('{dialect}', eg ? EGYPTIAN_VOICE : LEVANTINE_VOICE).replace('{orderNumber}', o.orderNumber)
+    .replace('{order}', clip(order, 2500)).replace('{offers}', clip(offers, 1500))
+    .replace('{product}', owner ? `\n\n<product>\n${clip({ name: product?.name ?? o.items[0]?.name, ...owner }, 4000)}\n</product>` : '')
+    .replace('{notes}', notes ? `\n\n<owner_notes>\n${notes}\n</owner_notes>` : '');
+  return { instructions, dialect: eg ? 'المصرية' : 'الشامية', lang: eg ? 'ar-EG' : 'ar-Levantine' };
+}
+
+export interface CallLine { role: 'user' | 'assistant'; text: string }
+/** The most lines of one call kept in the chat (a long call keeps its end, where the decision is). */
+const CALL_MAX_LINES = 80;
+const CALL_START_NOTE = (secs: number) => `صار في مكالمة صوتية بينك وبين الزبون من هالمحادثة (${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')} دقيقة). هي سطورها كما انكتبت آليًا من الصوت، وممكن يكون فيها أخطاء تفريغ:`;
+const CALL_END_NOTE = 'خلصت المكالمة، والزبون رجع عالمحادثة المكتوبة. نفّذ هلق بأدواتك اللي اتفقتوا عليه بالمكالمة: تعديل العنوان أو العرض أو المقاسات بعد ما الزبون قال «إي» عليه. إذا وافق الزبون بالمكالمة بوضوح على تأكيد الطلب بعد ما سمع المبلغ، استدعِ request_order_confirmation بكلماته من المكالمة؛ وإذا رفض النظام، اكتب ملخص الطلب مع المبلغ واطلب منه يأكد بكبسة. إذا ما اتفقتوا على شي، لخّص بسطر وين وصلتوا واسأله شو بيحب. رسالة وحدة قصيرة، بلا ما تعيد كل المكالمة.';
+
+/**
+ * The call ended: its lines join the chat (shown with «📞»), then the assistant takes one written turn on them under the
+ * same gates as any other — the amount must have been said, the customer's words a clear yes — so nothing changes the
+ * order that a written chat could not have changed. Runs while the call still holds the conversation; frees it after.
+ */
+export async function endCall(id: string, lines: CallLine[], secs: number, emit: Emit): Promise<void> {
+  try {
+    const s = current(id);
+    const clean = lines.map((l) => ({ role: l.role, text: l.text.replace(/\s+/g, ' ').trim().slice(0, MAX_LEN) })).filter((l) => l.text).slice(-CALL_MAX_LINES);
+    if (!clean.some((l) => l.role === 'user')) return; // the customer said nothing: nothing to keep, nothing to act on
+    if (s.blocked_at || ENDED.has(shownState(s))) return;
+    addMsg(id, { role: 'system', content: CALL_START_NOTE(Math.max(0, Math.round(secs))) }, null);
+    const ids: { role: string; text: string; id: number }[] = [];
+    for (const l of clean) {
+      const shown = `${CALL_MARK} ${l.text}`;
+      ids.push({ ...l, id: addMsg(id, { role: l.role, content: shown }, shown) });
+      emit('line', { role: l.role, text: shown });
+    }
+    run('UPDATE chat_sessions SET user_msgs=user_msgs+1, updated_at=? WHERE id=?', Date.now(), id);
+    if (!s.sandbox) audit(s.workspace_id, 'المساعد الذكي', 'chat.call', s.order_number, { secs: Math.round(secs), lines: clean.length });
+    addMsg(id, { role: 'system', content: CALL_END_NOTE }, null);
+    if (current(id).staff_paused) { emit('staff', {}); return; }
+    // What the customer answered: their words after the assistant last said the amount (else their last few lines).
+    const lastUser = ids.findLast((l) => l.role === 'user')!;
+    const cod = (JSON.parse(current(id).order_json) as ChatOrder).cod;
+    const spokeAt = ids.findLastIndex((l) => l.role === 'assistant' && l.id < lastUser.id && mentionsAmount(l.text, cod));
+    const answer = (spokeAt >= 0 ? ids.slice(spokeAt + 1) : ids).filter((l) => l.role === 'user').slice(spokeAt >= 0 ? -6 : -3);
+    const userText = answer.map((l) => l.text).join('\n').slice(0, MAX_LEN);
+    if (OPEN.has(s.state)) setState(id, 'PROCESSING');
+    const addon = addonOf(s);
+    await noticeOutsideChange(current(id), addon, emit);
+    const ctx: Ctx = { s: current(id), addon, userText, userMsgId: lastUser.id, emit, close: false, fromCall: true };
+    await converse(ctx);
+    if (ctx.close && OPEN.has(current(id).state)) setState(id, 'CLOSED');
+  } finally {
+    run(`UPDATE chat_sessions SET busy_until=0, state=CASE WHEN state IN ('PROCESSING','CONFIRMATION_PENDING') THEN 'WAITING_FOR_CUSTOMER' ELSE state END, updated_at=? WHERE id=?`, Date.now(), id);
+    emit('done', { state: shownState(current(id)) });
   }
 }
 
@@ -644,6 +760,8 @@ async function runTool(name: string, input: unknown, ctx: Ctx): Promise<ToolOut>
       return { data: { ok: true, order: r.order } };
     }
     case 'request_order_cancellation': {
+      // Never from what a call's transcription heard (the owner, 31/12: the call confirms and edits, it does not cancel).
+      if (ctx.fromCall) return { error: 'Not cancelled: an order is never cancelled from a voice call. If the customer wants to cancel, ask them to write it here in the chat.' };
       if (!said(ctx.userText, v.customer_words!) || !explicitCancel(ctx.userText)) return { error: 'Not cancelled: the customer\'s latest message is not a clear wish to cancel. Ask them.' };
       try {
         const r = await door.action('cancel', { reason: v.reason }, `chat-cancel:${s.id}`);

@@ -226,6 +226,8 @@ addColumn('stores', 'oms_store_id', 'TEXT');
 // «إظهار العرض المخفي»: 1 = this page reads its product with the OMS's hidden offers (oms.ts `showsHidden`). 0 on every
 // page saved before and every new page: hidden offers stay off a page until the owner turns this on for it.
 addColumn('pages', 'show_hidden_offers', 'INTEGER NOT NULL DEFAULT 0');
+// «مكالمة سارة»: how many voice calls a conversation started (chat.ts `MAX_CALLS`). 0 on every conversation before.
+addColumn('chat_sessions', 'calls', 'INTEGER NOT NULL DEFAULT 0');
 
 export function tx<T>(fn: () => T): T {
   db.exec('BEGIN IMMEDIATE');
