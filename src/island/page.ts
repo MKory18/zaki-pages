@@ -1,7 +1,7 @@
 // The only JavaScript a shopper downloads. Displays numbers the server returns; computes none.
 import { createCustom, createEngine, metaLoaded, type Params, type Px } from './tracking.ts';
 import { fired as fxFired, newFunnelId, shouldFire, type FunnelData, type FunnelEvent, type FunnelState } from '../shared/funnel.ts';
-import { dropChat, mountAsk, mountChat, rememberChat, storedChat, type ChatHandle } from './chat.ts';
+import { dropChat, mountAsk, mountCallNow, mountChat, rememberChat, storedChat, type ChatHandle } from './chat.ts';
 import { mountLooks, mountRails } from './rail.ts';
 import { attrCookie, captureAttribution, DEFAULT_ATTR_DAYS, readAttrCookie } from '../shared/attribution.ts';
 import { canPick, choiceOf, choosePieceMessage, piecesHtml, piecesOf, pieceNote, resizePieces, settle, unitOf, type PieceChoice } from '../shared/variants.ts';
@@ -23,6 +23,8 @@ interface Cfg {
   st?: boolean;
   /** «عندك سؤال؟»: the assistant is offered on this landing page before the order. */
   pc?: boolean;
+  /** «📞 اتصل الآن»: the assistant's voice call is on, beside «عندك سؤال؟». */
+  cl?: boolean;
   /** ATTRIBUTION_COOKIE_DAYS. */
   ad?: number;
   /** Sizes and colours (§1), and each offer's total pieces; absent for a product without them. */
@@ -151,10 +153,10 @@ let intakeBusy = false;
 function onPlaced(d: { orderNumber?: string; total?: number; currency?: string; eventId?: string }) {
   if (d.orderNumber && d.total != null) purchase({ ids: c.p ? [c.p.id] : undefined, name: c.p?.name, value: d.total, currency: d.currency, orderId: d.orderNumber, eventId: d.eventId });
 }
-async function startIntake(offerId: string, ask = false) {
+async function startIntake(offerId: string, ask = false, call = false) {
   // The same visitor comes back to the same conversation; a new one only for a new visit.
   const earlier = storedChat(c.id);
-  if (earlier) { mountChat(earlier, money, true, onPlaced); askBtn?.remove(); return; }
+  if (earlier) { mountChat(earlier, money, true, onPlaced, call); askBtn?.remove(); return; }
   if (intakeBusy) return;
   intakeBusy = true;
   try {
@@ -168,7 +170,7 @@ async function startIntake(offerId: string, ask = false) {
     if (!ask) ic();
     rememberChat(c.id, j);
     askBtn?.remove(); askBtn = null;
-    mountChat(j, money, true, onPlaced);
+    mountChat(j, money, true, onPlaced, call);
   } catch { storeNote('تعذر الاتصال، تحقق من الإنترنت وجرّب كمان مرة'); } finally { intakeBusy = false; }
 }
 let askBtn: HTMLButtonElement | null = null;
@@ -665,6 +667,9 @@ const earlier = storedChat(c.id);
 if (earlier) mountChat(earlier, money, false, onPlaced);
 // «عندك سؤال؟ احكي معنا» on a landing page, from the first moment; the conversation starts only when pressed.
 else if (c.pc && !c.st && form) askBtn = mountAsk(() => void startIntake(offer, true));
+// «📞 اتصل الآن» beside it: straight into the voice call with the assistant — about the product before ordering, about
+// the order after it (the conversation that carries it is the one remembered).
+if (c.cl && !c.st && form) mountCallNow(() => void startIntake(offer, true, true));
 
 // ── sections rise in as they reach the screen ──
 if (document.body.hasAttribute('data-anim') && 'IntersectionObserver' in window && !matchMedia('(prefers-reduced-motion:reduce)').matches) {
