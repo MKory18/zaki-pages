@@ -4,6 +4,7 @@ import { api, fmt, navigate } from './api.ts';
 import { PagesView, type PageRow } from './PagesView.tsx';
 import { TelegramCard } from './Telegram.tsx';
 import { AiKeyCard } from './AiKey.tsx';
+import { RaddCard } from './RaddCard.tsx';
 import { OmsTokenCard } from './OmsToken.tsx';
 import { SystemTokensCard } from './SystemTokens.tsx';
 import { Field, ImageInput, Toggle } from './Fields.tsx';
@@ -133,6 +134,7 @@ export function Settings({ owner = false }: { owner?: boolean }) {
     {owner && <OmsTokenCard />}
     {owner && <SystemTokensCard />}
     {owner && <AiKeyCard />}
+    {owner && <RaddCard />}
     {owner && <TelegramCard />}
   </div>;
 }

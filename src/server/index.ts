@@ -16,11 +16,13 @@ import './admin-analytics.ts';
 import './admin-telegram.ts';
 import './import-youcan.ts';
 import './chat-routes.ts';
+import { attachCalls } from './chat-call.ts';
 import './admin-assistant.ts';
 import './admin-products.ts';
 import './admin-store.ts';
 import './admin-apps.ts';
 import './admin-system-tokens.ts';
+import './admin-radd.ts';
 import { oauthApp } from './oauth.ts';
 import { apiV1 } from './api-v1.ts';
 import { startJobs } from './services.ts';
@@ -73,4 +75,6 @@ app.route('/', publicApp);
 app.get('/', (c) => c.redirect('/admin/'));
 
 startJobs();
-serve({ fetch: app.fetch, port: config.port }, (i) => console.log(`[zaki-pages] http://localhost:${i.port}/admin/`));
+const server = serve({ fetch: app.fetch, port: config.port }, (i) => console.log(`[zaki-pages] http://localhost:${i.port}/admin/`));
+// «مكالمة سارة»: the chat's voice calls ride the same port (a WebSocket upgrade).
+attachCalls(server as import('node:http').Server);
