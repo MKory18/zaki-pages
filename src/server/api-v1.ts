@@ -2,7 +2,8 @@
 // Workspace-bound bearer tokens from oauth.ts; one scope per endpoint; the OMS's error envelope
 // `{ error: { code, message, details }, request_id }`. NEVER a customer: no name, phone, address, notes, IP or browser.
 // Two token families: OAuth access tokens (zpa_…, oauth.ts) for the three scopes above, and the owner-minted system tokens
-// (zpk_…, system-tokens.ts) for `command.read` only: the door of «مركز القيادة», GET /command/snapshot (command-snapshot.ts).
+// (zpk_…, system-tokens.ts) for `command.read` (the door of «مركز القيادة», GET /command/snapshot, command-snapshot.ts) and
+// `catalog.read` (GET /catalog, catalog.ts: the products, prices and offers that sell now, for «رَدّ»'s call agent).
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { randomUUID } from 'node:crypto';
 import { all, get, rateLimit, type Row } from './db.ts';
@@ -10,6 +11,7 @@ import { CONTRACT_KEYS, LEGACY_KEYS } from '../shared/attribution.ts';
 import { onPrimaryHost, verifyAccess, type Scope } from './oauth.ts';
 import { isSystemToken, verifySystemToken, type SystemScope } from './system-tokens.ts';
 import { MAX_SNAPSHOT_DAYS, SNAPSHOT_PER_MINUTE, snapshot } from './command-snapshot.ts';
+import { CATALOG_PER_MINUTE, catalog } from './catalog.ts';
 
 /** Who is calling, whichever token family it came from: `key` names the connection for rate limits. */
 type Caller = { key: string; workspaceId: string; scopes: string[] };
@@ -230,6 +232,14 @@ apiV1.get('/command/snapshot', need('command.read'), (c) => guard(c, () => {
   if (span + 1 > MAX_SNAPSHOT_DAYS) throw new Bad('from', `at most ${MAX_SNAPSHOT_DAYS} days per call`);
   return c.json(snapshot(c.get('auth').workspaceId, qFrom!, qTo!));
 }));
+
+// ── GET /api/v1/catalog ─────────────────────────────────────────────────
+// What the stores sell now: products, prices, offers, stock, the owner's facts. No customer, no hidden offer (contracts/catalog.v1.json).
+apiV1.get('/catalog', need('catalog.read'), async (c) => {
+  const rl = rateLimit(`catalog:${c.get('auth').key}`, CATALOG_PER_MINUTE, 60_000);
+  if (!rl.ok) { c.header('Retry-After', String(rl.retryAfter)); return fail(c, 429, 'RATE_LIMITED', `at most ${CATALOG_PER_MINUTE} catalog reads a minute per token`, { retry_after: rl.retryAfter }); }
+  return c.json({ ...(await catalog(c.get('auth').workspaceId)), request_id: c.get('rid') });
+});
 
 // Registered last: anything else under /api/v1 is answered in the envelope, never by the public pages.
 apiV1.all('*', (c) => fail(c, 404, 'NOT_FOUND', 'no such endpoint'));

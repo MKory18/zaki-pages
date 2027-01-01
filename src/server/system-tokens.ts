@@ -1,6 +1,7 @@
 // System tokens: a long-lived read token the OWNER mints on «الإعدادات ← توكنات الأنظمة» for one consuming Zaki system
 // (the OMS model in contracts/pages-mediabuyer.v1.json: named scope, expiry, shown once, pasted once into the other
-// system). Today the only scope is `command.read`, the door of «مركز القيادة» (contracts/command-snapshot.v1.json).
+// system). Two scopes: `command.read`, the door of «مركز القيادة» (contracts/command-snapshot.v1.json), and
+// `catalog.read`, the products, prices and offers «رَدّ»'s call agent answers from (contracts/catalog.v1.json).
 //
 // Only the SHA-256 of a token is stored (plus its last 4 characters, to tell tokens apart on the screen). Nothing here is
 // read from an environment variable, and no token is ever logged or audited. These tokens are a separate family from the
@@ -19,6 +20,7 @@ CREATE INDEX IF NOT EXISTS system_tokens_ws ON system_tokens(workspace_id, creat
 /** What a system token may read, in the words the settings screen uses. */
 export const SYSTEM_SCOPES = {
   'command.read': 'مركز القيادة: أرقام يومية مجمّعة لكل صفحة (زيارات، طلبات، سلات مهجورة). ولا مرة اسم الزبون أو رقمه أو عنوانه',
+  'catalog.read': 'رَدّ (وكيل المكالمات): المنتجات والأسعار والعروض، المقاسات والألوان، المخزون، ومعلوماتك عن كل منتج. ولا مرة زبون، ولا عرض مخفي',
 } as const;
 export type SystemScope = keyof typeof SYSTEM_SCOPES;
 const SCOPE_NAMES = Object.keys(SYSTEM_SCOPES) as SystemScope[];

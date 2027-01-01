@@ -1,0 +1,54 @@
+{
+  "contract": "catalog",
+  "version": "v1",
+  "status": "IMPLEMENTED on branch feat/catalog-for-radd (src/server/catalog.ts, the `catalog.read` scope in src/server/system-tokens.ts, the route in src/server/api-v1.ts; tests in test/catalog.test.ts).",
+  "system": {
+    "name": "Zaki Pages",
+    "id": "pages",
+    "role": "One read door for «رَدّ» (RADD, radd.zakiai.io): its call agent answers callers about products, prices and offers from this list, and never from memory."
+  },
+  "direction": "PULL: RADD calls Pages (at most once a minute, cached on its side). Pages never calls RADD for this.",
+  "endpoint": {
+    "method": "GET",
+    "path": "/api/v1/catalog",
+    "base_url": "https://pages.zakiai.io",
+    "query": {},
+    "host_rule": "Answers on the deployment's own host only (PUBLIC_BASE_URL). A customer's custom page domain answers 404."
+  },
+  "auth": {
+    "model": "System token (zpk_…): the owner mints it on «الإعدادات ← توكنات الأنظمة» with the permission «رَدّ (catalog.read)», copies it once and pastes it once into RADD's settings («ربط Zaki Pages»).",
+    "header": "Authorization: Bearer zpk_…",
+    "scope": "catalog.read",
+    "errors": "The /api/v1 envelope { error: { code, message, details }, request_id }: 401 TOKEN_MISSING / TOKEN_INVALID, 403 SCOPE_MISSING (a command.read token), 429 RATE_LIMITED (30 a minute per token, Retry-After)."
+  },
+  "data_rules": [
+    "Never a customer: no order, name, phone, address or conversation.",
+    "Only products that sell now: status ACTIVE and their store on.",
+    "Never a hidden offer (the OMS is asked without include_hidden, and an offer it marks hidden is dropped), never a post-order offer, never an offer whose ends_at has passed.",
+    "Money is the OMS's own numbers, in the product's currency, as the landing pages show them. Pages computes nothing."
+  ],
+  "response_example": {
+    "generated_at": "2027-01-01T10:00:00.000Z",
+    "stores": [{ "id": "JO", "name": "المتجر الرئيسي", "country": "JO" }],
+    "products": [{
+      "id": "prod-honey", "store": "JO", "name": "عسل السدر الجبلي", "description": "عسل سدر من مناحل جبلية…", "currency": "JOD", "price": 15,
+      "in_stock": true,
+      "offers": [{ "name": "عبوتان", "pieces": 2, "price": 22, "list_price": 25, "delivery_included": true, "ends_at": "2027-01-08T00:00:00.000Z", "default": true }],
+      "options": [{ "name": "المقاس", "values": ["S", "M", "L"] }],
+      "info": { "features": "…", "shipping": "…", "faq": [{ "q": "…", "a": "…" }] }
+    }],
+    "partial": false,
+    "request_id": "zp_…"
+  },
+  "fields": {
+    "price": "The product's base price (one piece, no offer).",
+    "offers[].pieces": "The offer's total pieces (a gift is only in the owner's wording of name).",
+    "offers[].price": "What the offer costs, after any discount.",
+    "offers[].list_price": "The price before the discount, when there is one; else null.",
+    "offers[].delivery_included": "Delivery is free with this offer. When false the fee depends on the city and is told when the team confirms.",
+    "offers[].ends_at": "When the offer ends (ISO), or null.",
+    "in_stock": "true/false from the OMS stock, or null when the OMS does not count stock for it.",
+    "info": "The store owner's own facts from «المنتجات» (description, features, usage, ingredients, shipping, warranty, faq), written to be told to customers; null when none.",
+    "partial": "true when a store's products could not be read from the OMS (and never were): that store's products are missing."
+  }
+}
