@@ -162,7 +162,7 @@ async function startIntake(offerId: string, ask = false, call = false) {
   try {
     const r = await fetch(`/lp-api/store-chat/${c.slug}`, {
       method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'omit',
-      body: JSON.stringify({ offerId, attr: attrOut(), variant: c.v }),
+      body: JSON.stringify({ offerId, attr: attrOut(), variant: c.v, ...(call ? { call: true } : {}) }),
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.id) { storeNote(j.error || 'تعذر فتح المحادثة، جرّب كمان مرة'); return; }

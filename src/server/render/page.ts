@@ -109,7 +109,7 @@ export function renderPage(i: RenderInput): string {
     st: i.page.kind === 'store',
     ...(i.preChat && i.page.kind !== 'store' ? { pc: true } : {}),
     // «📞 اتصل الآن» beside «عندك سؤال؟»: Sarah's voice call (RADD) is on, so the visitor can talk before and after ordering.
-    ...(i.preChat && i.callNow && i.page.kind !== 'store' ? { cl: true } : {}),
+    ...(i.callNow && i.page.kind !== 'store' ? { cl: true } : {}),
     // «فتح الكيبورد عند الضغط على اطلب»: 1/0 on a landing page (the visit and the order are counted under it); absent on a store page.
     ...(i.page.kind !== 'store' ? { af: form?.autoFocus === true ? 1 : 0 } : {}),
     // The form while the customer types: how it moves, and whether the bar and the chat bubble step aside. Absent on a

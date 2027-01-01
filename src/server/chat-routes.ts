@@ -8,7 +8,7 @@ import { storeOfPage } from './stores.ts';
 import { config } from './config.ts';
 import { omsAttribution } from '../shared/attribution.ts';
 import { clientIp, publicApp, sameOrigin, servedContent } from './public.ts';
-import { ChatBusy, ChatDuplicate, chatView, closeChat, ENDED, MAX_LEN, MAX_USER_MSGS, openIntake, preChatEnabled, runTurn, sessionFor, shownState, staffSince } from './chat.ts';
+import { callNowEnabled, ChatBusy, ChatDuplicate, chatView, closeChat, ENDED, MAX_LEN, MAX_USER_MSGS, openIntake, preChatEnabled, runTurn, sessionFor, shownState, staffSince } from './chat.ts';
 
 const CID = /^[A-Za-z0-9-]{8,64}$/;
 /** Messages a customer may send while a person from the team holds the conversation (no model is asked meanwhile). */
@@ -74,11 +74,12 @@ publicApp.post('/lp-api/store-chat/:slug', async (c) => {
   const slug = c.req.param('slug');
   const page = /^[a-z0-9-]{2,60}$/.test(slug) ? get(`SELECT * FROM pages WHERE slug=? AND status='published'`, slug) : undefined;
   if (!page?.product_id) return c.json({ error: 'الصفحة غير موجودة' }, 404);
-  const b = await c.req.json().catch(() => ({})) as { offerId?: unknown; attr?: unknown; variant?: unknown };
-  // A landing page opens it only where the served version of its form leaves it on.
+  const b = await c.req.json().catch(() => ({})) as { offerId?: unknown; attr?: unknown; variant?: unknown; call?: unknown };
+  // A landing page opens it only where the served version of its form leaves it on — or for «📞 اتصل الآن» where
+  // Sarah's call is on for the page.
   if (page.kind !== 'store') {
     let on = false;
-    try { on = preChatEnabled(servedContent(page, b.variant), page); } catch { /* an unreadable page: off */ }
+    try { const served = servedContent(page, b.variant); on = preChatEnabled(served, page) || (b.call === true && callNowEnabled(served, page)); } catch { /* an unreadable page: off */ }
     if (!on) return c.json({ error: 'الصفحة غير موجودة' }, 404);
   }
   const product = await omsFor(storeOfPage(page)).product(page.product_id, showsHidden(page)).catch(() => null);

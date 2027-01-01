@@ -258,6 +258,22 @@ test('call now: «اتصل الآن» on the landing page, a call before any ord
   assert.ok(v.messages.some((m: any) => m.role === 'user' && m.text.startsWith('📞 بدي أطلب')));
 });
 
+test('call now: shown where Sarah is on even with «عندك سؤال؟» off; the chat opens only for the call', async () => {
+  const c = await j(await admin('/pages', { method: 'POST', body: JSON.stringify({ name: 'عسل بلا سؤال', slug: 'honey-noask', productId: 'prod-honey', structure: 'offer-first', design: 'cod-clean' }) }));
+  const d = await j(await admin(`/pages/${c.id}`));
+  d.content.sections = d.content.sections.map((s: any) => (s.type === 'form' ? { ...s, aiChat: true, preChat: false } : s));
+  assert.equal((await admin(`/pages/${c.id}/draft`, { method: 'PUT', body: JSON.stringify({ content: d.content, baseRev: d.rev }) })).status, 200);
+  assert.equal((await admin(`/pages/${c.id}/publish`, { method: 'POST' })).status, 200);
+  const html = await (await fetch(`${BASE}/lp/${c.slug}`)).text();
+  assert.ok(!html.includes('"pc":true') && html.includes('"cl":true'), 'no «عندك سؤال؟», but «اتصل الآن»');
+  const open = (call: boolean) => fetch(`${BASE}/lp-api/store-chat/${c.slug}`, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': 'Mozilla/5.0 (iPhone) Mobile', ...ipHdr() }, body: JSON.stringify({ offerId: 'of-h2', variant: 'a', ...(call ? { call: true } : {}) }) });
+  assert.equal((await open(false)).status, 404, 'a question chat stays off on this page');
+  const r = await open(true);
+  assert.equal(r.status, 200);
+  const ch = await j(r);
+  assert.equal((await view({ id: ch.id, token: ch.token, orderNumber: '' })).call, true);
+});
+
 test('call: switched off, the button and the door close; the key can be removed', async () => {
   await admin('/settings/radd', { method: 'PUT', body: JSON.stringify({ url: RADD_URL, enabled: false }) });
   assert.ok(!(await (await fetch(`${BASE}/lp/${await chatPage()}`)).text()).includes('"cl":true'), 'the page drops «اتصل الآن» at once');

@@ -66,6 +66,12 @@ export function preChatEnabled(content: PageContent | null | undefined, page: { 
   return !!content?.sections.some((s) => s.type === 'form' && s.enabled && (s as { preChat?: boolean }).preChat !== false);
 }
 
+/** «📞 اتصل الآن» on a landing page: Sarah's voice call is on and the page has Sarah — with or without «عندك سؤال؟». */
+export function callNowEnabled(content: PageContent | null | undefined, page: Row): boolean {
+  if (!raddOn() || page.kind === 'store' || !page.product_id) return false;
+  return chatEnabled(content, String(page.workspace_id), storeOfPage(page)) || preChatEnabled(content, page);
+}
+
 // ── storage: every row is one message exactly as the model saw it ──
 function addMsg(sessionId: string, api: LlmMessage, shown: string | null, quick: string[] = [], cid: string | null = null, images: ChatImage[] | null = null): number {
   const id = Number(run('INSERT INTO chat_messages(session_id,role,api,shown,quick,cid,at,images) VALUES(?,?,?,?,?,?,?,?)',
