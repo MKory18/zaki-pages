@@ -4,6 +4,7 @@
 import type { Context, Next } from 'hono';
 import { WebSocket } from 'ws';
 import { adminApp } from './admin.ts';
+import { purgePage } from './services.ts';
 import { audit, rateLimit } from './db.ts';
 import { clearRadd, normRaddUrl, RADD_MODELS, raddKeyProblem, raddLiveUrl, raddSettings, raddUrlProblem, raddView, raddVoiceProblem, saveRadd } from './radd-settings.ts';
 
@@ -27,6 +28,7 @@ adminApp.put('/settings/radd', async (c) => {
   const problem = raddUrlProblem(url) || (typed ? raddKeyProblem(typed) : key ? '' : raddKeyProblem('')) || raddVoiceProblem(voice) || (model && !RADD_MODELS.includes(model) ? 'اختار موديل من القائمة' : '');
   if (problem) return c.json({ error: problem }, 400);
   saveRadd({ url, key, enabled, voice, model });
+  purgePage(); // the pages' call button follows the switch
   audit(u.workspace_id, u.email, 'settings.radd', undefined, { enabled, url, keyChanged: !!typed });
   noStore(c);
   return c.json(raddView());
@@ -35,6 +37,7 @@ adminApp.put('/settings/radd', async (c) => {
 adminApp.delete('/settings/radd', (c) => {
   const u = c.get('user');
   clearRadd();
+  purgePage();
   audit(u.workspace_id, u.email, 'settings.radd', undefined, { cleared: true });
   return c.json(raddView());
 });
