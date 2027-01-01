@@ -65,6 +65,7 @@ https:// {
 | `src/island` | جافاسكربت الزائر الوحيد، ومعاينة المحرر |
 | `src/server/oms.ts` | الوحدة الوحيدة التي تكلم OMS |
 | `src/server/command-snapshot.ts` | باب «مركز القيادة»: `GET /api/v1/command/snapshot`، أرقام يومية مجمّعة وقراءة بس (`contracts/command-snapshot.v1.json`). توكنه من «الإعدادات ← توكنات الأنظمة» (`system-tokens.ts`) |
+| `src/server/catalog.ts` | باب «رَدّ»: `GET /api/v1/catalog`، المنتجات اللي عم تنباع هلق مع أسعارها وعروضها ومعلومات صاحب المتجر، ليحكي عنها وكيل المكالمات. ولا زبون ولا عرض مخفي (`contracts/catalog.v1.json`). توكنه بصلاحية `catalog.read` |
 | `src/server/services.ts` | النشر، طابور الطلبات، التحويلات، الأحداث، النطاقات |
 | `src/mock-oms` | OMS وهمي يطبّق العقد للتطوير والاختبار |
 | `admin/` | لوحة الإدارة والمحرر |
